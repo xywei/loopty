@@ -253,6 +253,12 @@ def _emit_bundle_header(
                 f"sha256={item.evidence.c_source_sha256[:16]} */"
             )
             lines.append(f"{item.evidence.c_signature};")
+            if item.entry_check_fn_name:
+                lines.append(
+                    f"int32_t {item.entry_check_fn_name}("
+                    "const uintptr_t *ptrs, const int64_t *extents, "
+                    "const int64_t *strides, const int64_t *size_scalars);"
+                )
     lines.extend(
         [
             "",
@@ -375,6 +381,8 @@ def _emit_bundle_c_source(
             f"[{labels}] sha256={item.evidence.c_source_sha256[:16]} --- */"
         )
         lines.append(body)
+        if item.entry_check_c:
+            lines.append(item.entry_check_c)
         lines.append("")
 
     return "\n".join(lines)
@@ -492,6 +500,8 @@ def _emit_bundle_wasm_c(
     for item, body in kernel_bodies:
         lines.append(f"/* --- WASM Kernel: {item.evidence.name} --- */")
         lines.append(body)
+        if item.entry_check_wasm_c:
+            lines.append(item.entry_check_wasm_c)
         lines.append("")
 
     return "\n".join(lines)

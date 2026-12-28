@@ -132,6 +132,64 @@ class Prepared:
             return self._bound
         return None
 
+    def replace(self, **updates: Any) -> Prepared:
+        """Return a new :class:`Prepared` call with same-layout host arrays swapped.
+
+        Verifies identical shape, strides, dtype (including byte order),
+        writeability, and contiguity without copying, and re-runs address
+        overlap checks against all written outputs.
+        """
+        if not updates:
+            return self
+        from loopty.backends.call_plan import (
+            array_layout_key,
+            check_address_overlap,
+            compute_byte_span_rel,
+        )
+
+        new_call = dict(self._call)
+        new_results = dict(self.results)
+        for nm, arr in updates.items():
+            if nm not in new_call or not isinstance(new_call[nm], np.ndarray):
+                raise TypeError(
+                    f"{self._name}.prepare.replace() got unknown buffer {nm!r}"
+                )
+            old_arr = new_call[nm]
+            old_key = array_layout_key(old_arr)
+            new_key = array_layout_key(arr)
+            if old_key != new_key:
+                raise ValueError(
+                    f"{self._name}.prepare.replace(): replacement for {nm!r} has "
+                    f"layout {new_key}, expected {old_key}"
+                )
+            new_call[nm] = arr
+            if nm in new_results:
+                new_results[nm] = arr
+
+        buf_names = [nm for nm, v in new_call.items() if isinstance(v, np.ndarray)]
+        buf_arrs = [new_call[nm] for nm in buf_names]
+        buf_spans = [
+            compute_byte_span_rel(a.shape, a.strides, a.itemsize) for a in buf_arrs
+        ]
+        written_idx = [i for i, nm in enumerate(buf_names) if nm in new_results]
+        check_address_overlap(buf_names, buf_arrs, buf_spans, written_idx)
+
+        replaced = Prepared(
+            self._name,
+            self._executor,
+            new_call,
+            self._flags,
+            self._checks,
+            (),
+            new_results,
+            self._context,
+        )
+        replaced._heap = self._heap
+        replaced._plain = self._plain
+        replaced._layout_only = self._layout_only
+        replaced._bound = _bind_host(self._executor, new_call)
+        return replaced
+
     def __call__(self) -> dict[str, Any]:
         """Run the kernel again on the prepared arrays; return the outputs."""
         # Plain direct kernels have neither heap to clear nor live program

@@ -331,6 +331,31 @@ class CallContract:
         family = counts_family(typ) if isinstance(typ, ArrType) else None
         return _properties(typ, family is not None and family in self.types)
 
+    def classify(
+        self,
+        *,
+        written: Iterable[str] = (),
+        size_conditions: Iterable[Any] = (),
+        const_values: Mapping[str, Any] | None = None,
+        check_contract: bool = True,
+        extra_checks: Iterable[tuple[str, Any, str | None, str]] = (),
+    ) -> Any:
+        """Split checks into compile-time, layout, address, and value classes.
+
+        Any check whose class is unclear defaults conservatively to ``value``.
+        """
+        from loopty.backends.call_plan import classify_contract_checks
+
+        return classify_contract_checks(
+            self.types,
+            written,
+            size_conditions=tuple(size_conditions),
+            const_values=const_values,
+            static_inputs=self.once,
+            check_contract=check_contract,
+            extra_checks=tuple(extra_checks),
+        )
+
 
     def _proof_inputs(
         self,

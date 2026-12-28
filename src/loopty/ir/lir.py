@@ -310,10 +310,15 @@ class LIRType:
             }
             if name in mapping:
                 return mapping[name]
+        # Unwrap lanky Refined types (T & prop) to their base sort.
+        if not isinstance(dtype, type):
+            base = getattr(dtype, "base", None)
+            if base is not None and base is not dtype:
+                return cls.from_dtype(base)
         # Loopty Fin[...], Distinct[...], or Python builtin types.
         cls_name = type(dtype).__name__
-        if cls_name in ("Fin", "Distinct", "IndexSort"):
-            return I64
+        if cls_name in ("Fin", "FinType", "Distinct", "IndexSort"):
+            return I32
         if dtype is float:
             return F64
         if dtype is complex:

@@ -770,6 +770,10 @@ class CachedLIRCKernel:
         written_names: frozenset[str] = frozenset(),
         contract: Any = None,
         static_inputs: frozenset[str] = frozenset(),
+        size_conditions: tuple[Any, ...] = (),
+        const_values: Mapping[str, Any] | None = None,
+        entry_check_artifact: Any = None,
+        max_layout_entries: int = 64,
         basis: Any = None,
         evidence: tuple[str, ...] = (),
         readback_report: Any = None,
@@ -800,35 +804,97 @@ class CachedLIRCKernel:
         self._written_names = frozenset(written_names)
         self._contract = contract
         self._static_inputs = frozenset(static_inputs)
+        self._size_conditions = tuple(size_conditions)
+        self._const_values = dict(const_values or {})
+        self._entry_check_artifact = entry_check_artifact
+        self.call_count: int = 0
 
         # Configure ctypes argtypes & restype from LIR params.
         argtypes: list[Any] = []
         param_meta: list[tuple[str, bool, str, Any, bool]] = []
+        buf_names: list[str] = []
+        buf_dtypes: list[str] = []
+        buf_c_arg_positions: list[int] = []
+        size_scalar_user_params: list[str] = []
         for p in lir_kernel.params:
             dt_key = getattr(p.dtype, "scalar", str(p.dtype))
             np_dt = _LIR_DTYPE_TO_NUMPY.get(dt_key, "float64")
             if p.is_buffer:
                 ctype = ctypes.c_void_p
+                buf_c_arg_positions.append(len(argtypes))
                 argtypes.append(ctype)
+                buf_names.append(p.name)
+                buf_dtypes.append(np_dt)
             elif np_dt in ("complex64", "complex128"):
                 ctype = ctypes.c_float if np_dt == "complex64" else ctypes.c_double
                 argtypes.extend((ctype, ctype))
             else:
                 ctype = _NUMPY_TO_CTYPES.get(np_dt, ctypes.c_double)
                 argtypes.append(ctype)
+                if np_dt.startswith(("int", "uint")):
+                    size_scalar_user_params.append(p.name)
             param_meta.append(
                 (p.name, bool(p.is_buffer), np_dt, ctype, bool(p.readonly))
             )
 
         self._param_meta = tuple(param_meta)
+        self._buf_dtypes = tuple(buf_dtypes)
         self._lir_param_names = frozenset(p.name for p in lir_kernel.params)
         self._allowed_kw_names = (
-            frozenset(self._user_param_names) | self._lir_param_names
+            frozenset(self._user_param_names)
+            | self._lir_param_names
+            | frozenset(self._const_values)
+        )
+        self._written_user_positions = tuple(
+            (pname, idx)
+            for idx, pname in enumerate(self._user_param_names)
+            if pname in self._written_names
+            or any(
+                m[0] == pname and m[1] and not m[4] for m in self._param_meta
+            )
         )
         fn = shared.fn
         fn.restype = None
         fn.argtypes = argtypes
         self._c_fn = fn
+
+        from loopty.backends._lir_call_plan import execute_lir_kernel
+        from loopty.backends.call_plan import CallPlan
+        from loopty.backends.hooks import CONTRACT_SINK
+
+        self._execute_lir = execute_lir_kernel
+        self._contract_sink = CONTRACT_SINK
+        self._call_plan = CallPlan(
+            name=name,
+            user_param_names=self._user_param_names,
+            buffer_names=tuple(buf_names),
+            term_params=self._term_params,
+            written_names=self._written_names
+            | frozenset(m[0] for m in self._param_meta if m[1] and not m[4]),
+            contract=self._contract,
+            check_contract=True,
+            size_conditions=self._size_conditions,
+            const_values=self._const_values,
+            static_inputs=self._static_inputs,
+            lib=shared.lib,
+            entry_check_artifact=entry_check_artifact,
+            size_scalar_user_params=tuple(size_scalar_user_params),
+            buf_c_arg_positions=tuple(buf_c_arg_positions),
+            max_layout_entries=max_layout_entries,
+        )
+        self._fast_try_call = (
+            self._call_plan._fast_plan.try_call
+            if (
+                self._call_plan._fast_plan is not None
+                and not self._call_plan._has_once_value_checks
+            )
+            else None
+        )
+        self._single_written = (
+            self._written_user_positions[0]
+            if len(self._written_user_positions) == 1
+            else None
+        )
 
         # Expose inspect.signature matching user-facing kernel parameters.
         self.__signature__ = inspect.Signature(
@@ -837,6 +903,22 @@ class CachedLIRCKernel:
                 for pname in self._user_param_names
             ]
         )
+
+    @property
+    def call_plan(self) -> Any:
+        """Shared :class:`~loopty.backends.call_plan.CallPlan` for this kernel."""
+        return self._call_plan
+
+    @property
+    def entry_check_c_source(self) -> str:
+        """Generated companion C99 entry-check source, or empty string."""
+        if self._entry_check_artifact is None:
+            return ""
+        return str(self._entry_check_artifact.c_source)
+
+    def check_report(self) -> dict[str, Any]:
+        """Structured report of classified checks and layout-table statistics."""
+        return self._call_plan.report()
 
     @property
     def static_inputs(self) -> frozenset[str]:
@@ -863,6 +945,9 @@ class CachedLIRCKernel:
             written_names=self._written_names,
             contract=new_contract,
             static_inputs=self._static_inputs | frozenset(target_names),
+            size_conditions=self._size_conditions,
+            const_values=self._const_values,
+            entry_check_artifact=self._entry_check_artifact,
             basis=self.basis,
             evidence=self.evidence,
             readback_report=self.readback_report,
@@ -898,115 +983,40 @@ class CachedLIRCKernel:
             bound[k] = v
         return bound
 
+    def bind(self, *args: Any, **kwargs: Any) -> Any:
+        """Bind fixed host arrays once and return a zero-overhead callable.
+
+        Supports zero-copy same-layout buffer swaps via ``bound(rhs=new_rhs)``
+        and ``bound.replace(rhs=new_rhs)``, re-running address overlap and
+        value checks cleanly without copying.
+        """
+        from loopty.backends._lir_call_plan import bind_lir_kernel
+
+        return bind_lir_kernel(self, args, kwargs)
+
     def __call__(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
-        import numpy as np
-
-        bound = self._bind_args(args, kwargs)
-
-        # Unwrap loopty Arr wrappers if passed.
-        unwrapped: dict[str, Any] = {}
-        for k, v in bound.items():
-            if (
-                hasattr(v, "numpy")
-                and callable(v.numpy)
-                and not isinstance(v, np.ndarray)
-            ):
-                unwrapped[k] = v.numpy()
-            else:
-                unwrapped[k] = v
-
-        # Run Loopty runtime CallContract if attached (checks Fin bounds, etc.).
-        if self._contract is not None and self._term_params:
-            supplied = {
-                pname: unwrapped[pname]
-                for pname in self._term_params
-                if pname in unwrapped
-            }
-            self._contract.check(
-                self._term_params,
-                supplied,
-                {},
-                self._written_names,
-            )
-
-        # Infer implicit size scalars from NumPy buffer shapes.
-        sizes = _solve_symbolic_sizes_from_shapes(self.lir_kernel.params, unwrapped)
-
-        # Strict runtime array-rank & per-axis shape validation BEFORE touching C!
-        from loopty.ir._lir_shapes import validate_lir_buffer_shapes
-
-        validate_lir_buffer_shapes(
-            self.name, self.lir_kernel.params, unwrapped, sizes
-        )
-        if self._term_params:
-            from loopty.ir.contract import shape_checks
-
-            supplied_for_shape = {
-                pname: unwrapped[pname]
-                for pname in self._term_params
-                if pname in unwrapped
-            }
-            shape_checks(self._term_params, supplied_for_shape, sizes)
-
-        c_args: list[Any] = []
-        keepalive: list[Any] = []
-        outputs: dict[str, Any] = {}
-
-        for pname, is_buf, np_dt, ctype, readonly in self._param_meta:
-            if is_buf:
-                if pname not in unwrapped:
-                    raise TypeError(
-                        f"{self.name}() missing required buffer argument {pname!r}"
-                    )
-                arr = unwrapped[pname]
-                if not isinstance(arr, np.ndarray):
-                    arr = np.asarray(arr, dtype=np.dtype(np_dt))
-                want_dt = np.dtype(np_dt)
-                if arr.dtype != want_dt:
-                    if not readonly:
-                        raise TypeError(
-                            f"{self.name}(): output buffer {pname!r} has dtype "
-                            f"{arr.dtype}, expected {want_dt}"
-                        )
-                    arr = np.ascontiguousarray(arr, dtype=want_dt)
-                    keepalive.append(arr)
-                elif not arr.flags.c_contiguous:
-                    if not readonly:
-                        raise ValueError(
-                            f"{self.name}(): output buffer {pname!r} must be "
-                            "C-contiguous"
-                        )
-                    arr = np.ascontiguousarray(arr)
-                    keepalive.append(arr)
-                elif not readonly and not arr.flags.writeable:
-                    raise ValueError(
-                        f"{self.name}(): output buffer {pname!r} must be writeable"
-                    )
-                ptr = _dummy_ptr(np_dt) if arr.size == 0 else int(arr.ctypes.data)
-                c_args.append(ctypes.c_void_p(ptr))
-                if not readonly:
-                    outputs[pname] = arr
-            else:
-                if pname in unwrapped:
-                    val = unwrapped[pname]
-                elif pname in sizes:
-                    val = sizes[pname]
-                else:
-                    raise TypeError(
-                        f"{self.name}() missing required scalar argument {pname!r}"
-                    )
-                if np_dt in ("complex64", "complex128"):
-                    cval = complex(val)
-                    c_args.extend((ctype(cval.real), ctype(cval.imag)))
-                elif np_dt == "bool":
-                    c_args.append(ctype(bool(val)))
-                elif np_dt.startswith(("int", "uint")):
-                    c_args.append(ctype(int(val)))
-                else:
-                    c_args.append(ctype(float(val)))
-
-        self._c_fn(*c_args)
-        return outputs
+        fast = self._fast_try_call
+        fast_rc: int | None = None
+        if fast is not None and self._contract_sink.get() is None:
+            fast_rc = fast(*args, **kwargs) if kwargs else fast(*args)
+            if fast_rc >= 0:
+                plan = self._call_plan
+                plan.layout_table.hits += 1
+                if plan._has_active_value_checks:
+                    plan._record_value_check_runs()
+                self.call_count += 1
+                sw = self._single_written
+                if sw is not None:
+                    nm, pos = sw
+                    return {nm: args[pos] if pos < len(args) else kwargs[nm]}
+                n_pos = len(args)
+                return {
+                    nm: args[pos] if pos < n_pos else kwargs[nm]
+                    for nm, pos in self._written_user_positions
+                }
+        result = self._execute_lir(self, args, kwargs, fast_rc=fast_rc)
+        self.call_count += 1
+        return result
 
     def launch(
         self,
@@ -1081,32 +1091,17 @@ def _build_lir_contract(
         static_set |= ro
         once_names |= ro
 
-    # Check whether any parameter requires runtime element/domain contract checks.
-    from loopty.ir.contract import _base_sort, _index_sort, truth_sort
-    from loopty.ir.idx import Distinct
+    # Always construct the full CallContract for parity with compiled() —
+    # checks shapes, disjointness, writeable outputs, scalars, and values.
+    from loopty.backends.device_contract import CallContract
     from loopty.ir.term import ArrType
 
     params_map = dict(term.params)
-    needs_contract = False
     for typ in params_map.values():
-        if isinstance(typ, ArrType):
-            if any(typ.ragged):
-                raise LIRCFallbackNeeded(
-                    "Ragged Arr parameters require LoopyBackend/Rows runtime"
-                )
-            base = _base_sort(typ.dtype)
-            if (
-                isinstance(base, Distinct)
-                or _index_sort(typ.dtype)
-                or getattr(base, "name", None) == "Nat"
-                or truth_sort(typ.dtype)
-            ):
-                needs_contract = True
-
-    if not needs_contract and not once_names:
-        return None, frozenset(static_set), written
-
-    from loopty.backends.device_contract import CallContract
+        if isinstance(typ, ArrType) and any(typ.ragged):
+            raise LIRCFallbackNeeded(
+                "Ragged Arr parameters require LoopyBackend/Rows runtime"
+            )
 
     contract = CallContract(params_map, queue=None, once=once_names)
     return contract, frozenset(static_set), written
@@ -1359,8 +1354,30 @@ def compile_lir_c_cached(
                     f"{getattr(plain_readback_report, 'reason', '')}"
                 )
 
+    size_conditions: tuple[Any, ...] = ()
+    const_values: dict[str, Any] = {}
+    if is_schedule:
+        size_conditions = tuple(getattr(target, "_size_conditions", ()) or ())
+        src_obj = getattr(target, "_source", None)
+        cv_fn = getattr(src_obj, "_effective_const_values", None)
+        if callable(cv_fn):
+            const_values = dict(cv_fn() or {})
+
+    from loopty.backends.entry_check import build_entry_check_lir
+
+    ec_artifact = build_entry_check_lir(
+        lir_kernel.name,
+        lir_kernel,
+        term_params=term_params,
+        written_names=written,
+        size_conditions=size_conditions,
+        static_inputs=static_set,
+        emit_trampoline=True,
+    )
+    compiled_c_source = c_source + "\n" + ec_artifact.c_source
+
     shared = compile_c_source_cached(
-        c_source,
+        compiled_c_source,
         entry_name=lir_kernel.name,
         openmp=openmp,
         native=native,
@@ -1380,6 +1397,9 @@ def compile_lir_c_cached(
         written_names=written,
         contract=contract,
         static_inputs=static_set,
+        size_conditions=size_conditions,
+        const_values=const_values,
+        entry_check_artifact=ec_artifact,
         basis=basis,
         evidence=tuple(evidence),
         readback_report=readback_report,

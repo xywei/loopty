@@ -899,11 +899,21 @@ class BoundNativeCKernel:
     """Zero-overhead bound :class:`NativeCKernel` invocation over fixed buffers.
 
     Verifies live buffer addresses, shapes, strides, dtypes, and writeability
-    via :func:`loopty.backends.compiled.check_buffers` before invoking the compiled C
-    function pointer directly.
+    (and any non-static value checks) before invoking the compiled C function
+    pointer directly. Supports zero-copy same-layout buffer swaps via
+    ``bound(rhs=new_rhs)`` and ``bound.replace(rhs=new_rhs)``.
     """
 
-    __slots__ = ("_buffers", "_c_args", "_c_fn", "_kernel", "_lib", "_keepalive")
+    __slots__ = (
+        "_buffers",
+        "_c_args",
+        "_c_fn",
+        "_fast_bound_call",
+        "_keepalive",
+        "_kernel",
+        "_lib",
+        "_plan_bound",
+    )
 
     def __init__(
         self,
@@ -911,6 +921,7 @@ class BoundNativeCKernel:
         c_args: tuple[Any, ...],
         buffers: list[tuple[Any, ...]],
         keepalive: tuple[Any, ...],
+        plan_bound: Any = None,
     ) -> None:
         self._kernel = kernel
         self._lib = kernel._lib
@@ -918,12 +929,46 @@ class BoundNativeCKernel:
         self._c_args = c_args
         self._buffers = buffers
         self._keepalive = keepalive
+        self._plan_bound = plan_bound
+        self._fast_bound_call = (
+            plan_bound._fast_bound_call
+            if (plan_bound is not None and not plan_bound._has_value_checks)
+            else None
+        )
 
     @property
     def name(self) -> str:
         return self._kernel.name
 
-    def __call__(self) -> None:
+    def replace(self, **updates: Any) -> BoundNativeCKernel:
+        """Return a new bound call with one or more same-layout buffers swapped."""
+        if self._plan_bound is None:
+            raise ValueError(
+                f"{self.name}.bind.replace() is only supported for direct host buffers"
+            )
+        new_pb = self._plan_bound.replace(**updates)
+        return BoundNativeCKernel(
+            self._kernel,
+            new_pb._c_args,
+            self._buffers,
+            new_pb._keepalive,
+            plan_bound=new_pb,
+        )
+
+    def __call__(self, **overrides: Any) -> None:
+        if not overrides:
+            fast = self._fast_bound_call
+            if fast is not None:
+                if fast() == 0:
+                    self._kernel.call_count += 1
+                    return
+        if self._plan_bound is not None:
+            self._plan_bound(**overrides)
+            return
+        if overrides:
+            raise TypeError(
+                f"{self.name}.bind() cannot swap buffers on ragged/heap-temp bindings"
+            )
         from loopty.backends.compiled import check_buffers
 
         check_buffers(self._buffers)
@@ -972,6 +1017,8 @@ class NativeCKernel:
         const_values: Mapping[str, Any] | None = None,
         unused_names: tuple[str, ...] = (),
         wide_indices: frozenset[str] = frozenset(),
+        entry_check_artifact: Any = None,
+        max_layout_entries: int = 64,
     ) -> None:
         #: What the kernel requires of its sizes, and what its schedule assumed;
         #: no default, so that no way of making a kernel can leave it out.
@@ -1218,8 +1265,85 @@ class NativeCKernel:
                 *self._unused_names,
             }
         )
-        # Single-slot shape-binding fast-path cache: (shape_sig, cached_scalars_map)
-        self._last_shape_plan: tuple[Any, dict[str, Any], dict[str, int]] | None = None
+        # Shared CallPlan with bounded LRU layout table + compiled entry check
+        self._entry_check_artifact = entry_check_artifact
+        self._max_layout_entries = int(max_layout_entries)
+        buf_c_positions: list[int] = []
+        c_arg_pos = 0
+        for kind, _cn, _dt, _ic, _sn, _ax, _ct in self._dispatch:
+            if kind == 0:
+                buf_c_positions.append(c_arg_pos)
+                c_arg_pos += 1
+            elif kind == 5:
+                c_arg_pos += 2
+            else:
+                c_arg_pos += 1
+        self._buf_c_arg_positions = tuple(buf_c_positions)
+        size_scalar_user_params = tuple(
+            nm
+            for nm in term_param_names
+            if nm in self._affine_scalar_deps
+            or (
+                nm in self._term_params
+                and not isinstance(self._term_params[nm], ArrType)
+                and nm in self._required_size_params
+            )
+        )
+        from loopty.backends.call_plan import CallPlan
+        from loopty.backends.hooks import CONTRACT_SINK
+
+        self._contract_sink = CONTRACT_SINK
+        self._call_plan = CallPlan(
+            name=self.name,
+            user_param_names=self._term_param_names,
+            buffer_names=self._array_param_order,
+            term_params=self._term_params,
+            written_names=self._written_names,
+            contract=self._contract,
+            check_contract=self._check_contract,
+            size_conditions=self._size_conditions,
+            const_values=self._const_values,
+            static_inputs=(
+                frozenset(self._contract.once)
+                if self._contract is not None
+                else frozenset()
+            ),
+            lib=self._lib,
+            entry_check_artifact=(
+                entry_check_artifact
+                if (not self._heap_temps and not self._offset_to_ragged)
+                else None
+            ),
+            size_scalar_user_params=size_scalar_user_params,
+            buf_c_arg_positions=self._buf_c_arg_positions,
+            max_layout_entries=self._max_layout_entries,
+        )
+        self._fast_try_call = (
+            self._call_plan._fast_plan.try_call
+            if (
+                self._call_plan._fast_plan is not None
+                and not self._call_plan._has_once_value_checks
+            )
+            else None
+        )
+        # Most-recent LayoutEntry reference (updated on every hit/miss).
+        self._last_shape_plan: Any = None
+
+    @property
+    def call_plan(self) -> Any:
+        """Shared :class:`~loopty.backends.call_plan.CallPlan` for this kernel."""
+        return self._call_plan
+
+    @property
+    def entry_check_c_source(self) -> str:
+        """Generated companion C99 entry-check source, or empty string."""
+        if self._entry_check_artifact is None:
+            return ""
+        return str(self._entry_check_artifact.c_source)
+
+    def check_report(self) -> dict[str, Any]:
+        """Structured report of classified checks and layout-table statistics."""
+        return self._call_plan.report()
 
     @property
     def contract(self) -> CallContract | None:
@@ -1267,6 +1391,8 @@ class NativeCKernel:
             const_values=self._const_values,
             unused_names=self._unused_names,
             wide_indices=self._wide_indices,
+            entry_check_artifact=self._entry_check_artifact,
+            max_layout_entries=self._max_layout_entries,
         )
         clone.basis = self.basis
         clone._unit = self._unit
@@ -1717,27 +1843,41 @@ class NativeCKernel:
         kwargs: Mapping[str, Any],
         *,
         for_bind: bool = False,
+        skip_layout_cache: bool = False,
     ) -> tuple[list[Any], list[Any], list[tuple[Any, ...]]]:
         import numpy as np
 
+        from loopty.backends.call_plan import (
+            LayoutEntry,
+            array_layout_key,
+            check_address_overlap,
+            compute_byte_span_rel,
+            handle_entry_check_failure,
+            run_compiled_entry_check_py,
+        )
         from loopty.ir.contract import (
             argument_array,
+            disjoint_arguments,
+            no_tables,
+            scalar_parameters,
             shape_checks,
             stated_shapes,
             stored_number,
+            writeable_outputs,
         )
 
         if self._before_first is not None:
             before, self._before_first = self._before_first, None
             before()
         self._check_names(kwargs)
-        if self._has_contract_checks:
-            self._validate_contract(kwargs)
 
-        # Unwrap host array / Rows / Arr arguments once.
+        # Unwrap host array / Rows / Arr arguments once and construct the
+        # pure-value layout key BEFORE running any layout checks!
         unwrapped: dict[str, tuple[Any, Any | None]] = {}
         has_overrides = bool(self._explicit_override_names.intersection(kwargs))
-        shape_sig_parts: list[Any] | None = [] if not has_overrides else None
+        shape_sig_parts: list[Any] | None = (
+            [] if (not has_overrides and not skip_layout_cache) else None
+        )
 
         for pname in self._array_param_order:
             if pname not in kwargs:
@@ -1748,36 +1888,152 @@ class NativeCKernel:
             arr, off = _unwrap_host_array(val)
             unwrapped[pname] = (arr, off)
             if shape_sig_parts is not None:
-                if isinstance(arr, np.ndarray):
-                    off_shape = off.shape if isinstance(off, np.ndarray) else None
-                    shape_sig_parts.append(
-                        (
-                            arr.shape,
-                            arr.strides,
-                            arr.dtype,
-                            arr.flags.writeable,
-                            off_shape,
-                            getattr(val, "domain", None),
-                        )
-                    )
-                else:
+                lk = array_layout_key(arr, off, val)
+                if lk is None:
                     shape_sig_parts = None
+                else:
+                    shape_sig_parts.append(lk)
 
-        if shape_sig_parts is not None and self._affine_scalar_deps:
-            shape_sig_parts.append(
-                tuple(kwargs.get(s) for s in self._affine_scalar_deps)
-            )
+        # Include all scalar parameter types/values that layout checks depend on.
+        if shape_sig_parts is not None:
+            for kind, _cname, expected_dt, _ic, src_name, _ax, _ct in self._dispatch:
+                if kind in (3, 5):
+                    if src_name not in kwargs:
+                        shape_sig_parts = None
+                        break
+                    sv = kwargs[src_name]
+                    if (
+                        kind == 3
+                        and expected_dt.kind == "f"
+                        and type(sv) in (float, int)
+                    ):
+                        shape_sig_parts.append(("f", type(sv)))
+                    elif kind == 5 and type(sv) in (complex, float, int):
+                        shape_sig_parts.append(("c", type(sv)))
+                    elif isinstance(sv, (int, bool, np.integer, np.bool_)):
+                        shape_sig_parts.append(("i", type(sv), int(sv)))
+                    else:
+                        shape_sig_parts = None
+                        break
+            if shape_sig_parts is not None and self._affine_scalar_deps:
+                dep_vals = []
+                for s in self._affine_scalar_deps:
+                    sv = kwargs.get(s)
+                    if sv is None or isinstance(sv, (int, bool, np.integer, np.bool_)):
+                        dep_vals.append((type(sv), int(sv) if sv is not None else None))
+                    else:
+                        shape_sig_parts = None
+                        break
+                if shape_sig_parts is not None:
+                    shape_sig_parts.append(tuple(dep_vals))
+            if shape_sig_parts is not None and self._const_values:
+                shape_sig_parts.append(
+                    tuple((k, kwargs.get(k)) for k in sorted(self._const_values))
+                )
 
-        # Shape-binding fast path: reuse precomputed ctypes size & stride objects
-        # whenever array shapes/strides/dtypes match the previous call.
-        cached_scalars: dict[str, Any] | None = None
-        sizes_map: dict[str, int] | None = None
+        # Step 2: Bounded thread-safe multi-slot LRU layout lookup BEFORE layout checks!
+        plan = self._call_plan
         shape_sig = tuple(shape_sig_parts) if shape_sig_parts is not None else None
-        plan = self._last_shape_plan
-        if shape_sig is not None and plan is not None and plan[0] == shape_sig:
-            cached_scalars = plan[1]
-            sizes_map = plan[2]
+        hit_entry = (
+            plan.layout_table.lookup(shape_sig)
+            if (shape_sig is not None and not for_bind and not skip_layout_cache)
+            else None
+        )
+
+        cached_scalars: Mapping[str, Any] | None = None
+        sizes_map: dict[str, int]
+        if hit_entry is not None:
+            cached_scalars = hit_entry.cached_scalars
+            sizes_map = dict(hit_entry.sizes)
+
+            # ADDRESS-dependent check on EVERY call (never skipped!)
+            buf_arrays_hit = [unwrapped[nm][0] for nm in self._array_param_order]
+            ragged_offs_hit = [
+                (nm, unwrapped[nm][1])
+                for nm in self._array_param_order
+                if unwrapped[nm][1] is not None
+            ]
+            if self._check_contract:
+                check_address_overlap(
+                    self._array_param_order,
+                    buf_arrays_hit,
+                    hit_entry.buf_spans,
+                    plan.written_indices,
+                    ragged_offsets=ragged_offs_hit,
+                )
+
+            # VALUE-dependent checks on EVERY call (unless explicitly static & proven!)
+            if self._has_contract_checks:
+                supplied_hit = self._supplied(kwargs)
+                once_ok = True
+                if self._contract is not None and self._contract.once:
+                    from loopty.ir.contract import axis_extents
+
+                    ext_hit = axis_extents(self._term_params, supplied_hit)
+                    assumed_hit, _k = self._contract._assumed(
+                        supplied_hit, self._ragged_map, (), sizes_map, ext_hit, False
+                    )
+                    for nm in self._contract.once:
+                        if (
+                            nm in supplied_hit
+                            and self._contract.properties(nm)
+                            and nm not in assumed_hit
+                        ):
+                            once_ok = False
+                            break
+                if not once_ok:
+                    self._validate_contract(kwargs)
+                elif plan._has_active_value_checks:
+                    if (
+                        hit_entry.direct_buffers_ok
+                        and plan._ec_ctypes_fn is not None
+                        and not self._offset_to_ragged
+                    ):
+                        ptrs_hit = [
+                            _dummy_ptr(arr.dtype)
+                            if sp[0] == 0
+                            else int(arr.ctypes.data)
+                            for arr, sp in zip(
+                                buf_arrays_hit, hit_entry.buf_spans, strict=True
+                            )
+                        ]
+                        rc = run_compiled_entry_check_py(
+                            plan._ec_ctypes_fn,
+                            ptrs_hit,
+                            hit_entry.extents_flat,
+                            hit_entry.strides_flat,
+                            hit_entry.ec_sizes,
+                        )
+                        if rc != 0:
+                            handle_entry_check_failure(
+                                self.name,
+                                rc,
+                                slow_check=lambda: self._validate_contract(kwargs),
+                                buf_names=self._array_param_order,
+                                arrays=buf_arrays_hit,
+                                written_indices=plan.written_indices,
+                            )
+                        else:
+                            plan._record_value_check_runs()
+                    else:
+                        self._validate_contract(kwargs)
+            self._last_shape_plan = hit_entry
+            plan._last_entry = hit_entry
         else:
+            # Layout MISS (or bind / overrides): run FULL slow reference validation!
+            # Any failure raises before inserting into layout_table or touching C.
+            no_tables(kwargs)
+            if self._has_contract_checks:
+                self._validate_contract(kwargs)
+            elif self._check_contract:
+                supplied_miss = self._supplied(kwargs)
+                buf_only = {
+                    nm: unwrapped[nm][0] for nm in self._array_param_order
+                }
+                disjoint_arguments(buf_only, self._written_names)
+                writeable_outputs(self._term_params, buf_only, self._written_names)
+                if self._term_params:
+                    scalar_parameters(self._term_params, supplied_miss)
             if not has_overrides:
                 self._verify_size_consistency(unwrapped)
             sizes_map = self._resolve_inferred_sizes(kwargs, unwrapped)
@@ -1786,25 +2042,34 @@ class NativeCKernel:
                 stated_shapes(self._term_params, supplied, self._const_values)
             shape_checks(self._term_params, supplied, sizes_map)
 
-        if self._size_conditions:
-            from loopty.ir.contract import resolve_sizes
-            from loopty.ir.size_conditions import check_size_conditions
+            if self._size_conditions:
+                from loopty.ir.contract import resolve_sizes
+                from loopty.ir.size_conditions import check_size_conditions
 
-            cond_sizes = dict(resolve_sizes(self._term_params, kwargs))
-            cond_sizes.update(sizes_map)
-            check_size_conditions(
-                self.name,
-                self._size_conditions,
-                cond_sizes,
-            )
+                cond_sizes = dict(resolve_sizes(self._term_params, kwargs))
+                cond_sizes.update(sizes_map)
+                check_size_conditions(
+                    self.name,
+                    self._size_conditions,
+                    cond_sizes,
+                )
 
         c_args: list[Any] = []
         keepalive: list[Any] = []
         bound_arrays: dict[str, Any] = {}
         bound_buffers: list[tuple[Any, ...]] = []
         new_cached_scalars: dict[str, Any] | None = (
-            {} if (shape_sig is not None and cached_scalars is None) else None
+            {}
+            if (shape_sig is not None and cached_scalars is None and not for_bind)
+            else None
         )
+        direct_buffers_ok = True
+        buf_arrays_ordered: list[Any] = []
+        buf_spans_ordered: list[tuple[int, int, int]] = []
+        buf_ptrs_ordered: list[int] = []
+        dummy_ptrs_ordered: list[int] = []
+        i64_vals: list[int] = []
+        f64_vals: list[float] = []
 
         for (
             kind,
@@ -1819,11 +2084,12 @@ class NativeCKernel:
                 arr, _off = unwrapped[src_name]
                 axes = self._stride_axes_by_array.get(src_name, {})
                 if not (
-                    isinstance(arr, np.ndarray)
+                    type(arr) is np.ndarray
                     and arr.dtype == expected_dt
                     and (is_const or arr.flags.writeable)
                     and _strides_compatible(arr, axes)
                 ):
+                    direct_buffers_ok = False
                     arr = argument_array(
                         self.name, src_name, arr, expected_dt,
                         written=not is_const,
@@ -1845,11 +2111,16 @@ class NativeCKernel:
                             bool(arr.flags.writeable and arr.flags.c_contiguous),
                         )
                     )
-                ptr = (
-                    _dummy_ptr(expected_dt) if arr.size == 0 else int(arr.ctypes.data)
-                )
+                dptr = _dummy_ptr(expected_dt)
+                dummy_ptrs_ordered.append(dptr)
+                span = compute_byte_span_rel(arr.shape, arr.strides, arr.itemsize)
+                ptr = dptr if span[0] == 0 else int(arr.ctypes.data)
                 c_args.append(ptr)
+                buf_arrays_ordered.append(arr)
+                buf_spans_ordered.append(span)
+                buf_ptrs_ordered.append(ptr)
             elif kind == 1:
+                direct_buffers_ok = False
                 if cname in kwargs:
                     off_arr = kwargs[cname]
                 else:
@@ -1893,16 +2164,21 @@ class NativeCKernel:
                 c_args.append(ptr)
             elif kind == 2:
                 if cached_scalars is not None and cname in cached_scalars:
-                    c_args.append(cached_scalars[cname])
+                    cval = cached_scalars[cname]
+                    c_args.append(cval)
+                    i64_vals.append(int(sizes_map[cname]))
                 else:
                     sz = sizes_map[cname]
                     cval = ctype(sz)
                     if new_cached_scalars is not None:
                         new_cached_scalars[cname] = cval
                     c_args.append(cval)
+                    i64_vals.append(int(sz))
             elif kind == 4:
                 if cached_scalars is not None and cname in cached_scalars:
-                    c_args.append(cached_scalars[cname])
+                    cval = cached_scalars[cname]
+                    c_args.append(cval)
+                    i64_vals.append(int(cval.value))
                 else:
                     if cname in kwargs:
                         st_val = int(kwargs[cname])
@@ -1916,6 +2192,7 @@ class NativeCKernel:
                     if new_cached_scalars is not None:
                         new_cached_scalars[cname] = cval
                     c_args.append(cval)
+                    i64_vals.append(int(st_val))
             elif kind == 5:
                 if src_name not in kwargs:
                     raise TypeError(
@@ -1924,7 +2201,9 @@ class NativeCKernel:
                 cpx_val = complex(kwargs[src_name])
                 c_args.append(ctype(cpx_val.real))
                 c_args.append(ctype(cpx_val.imag))
+                f64_vals.extend((float(cpx_val.real), float(cpx_val.imag)))
             elif kind == 6:
+                direct_buffers_ok = False
                 if cname in kwargs:
                     tmp_arr = kwargs[cname]
                     if (
@@ -1971,13 +2250,90 @@ class NativeCKernel:
                 if expected_dt.kind in ("i", "u"):
                     whole = stored_number(src_name, scalar_val, expected_dt)
                     c_args.append(ctype(whole))
+                    i64_vals.append(int(whole))
                 elif expected_dt.kind == "b":
-                    c_args.append(ctype(bool(scalar_val)))
+                    bval = bool(scalar_val)
+                    c_args.append(ctype(bval))
+                    i64_vals.append(1 if bval else 0)
                 else:
-                    c_args.append(ctype(float(scalar_val)))
+                    fval = float(scalar_val)
+                    c_args.append(ctype(fval))
+                    f64_vals.append(fval)
 
+        # On a miss, also run compiled entry-check if available (fail-closed!),
+        # then insert pure-value LayoutEntry into bounded LRU table.
         if new_cached_scalars is not None and shape_sig is not None:
-            self._last_shape_plan = (shape_sig, new_cached_scalars, sizes_map)
+            art = plan.entry_check_artifact
+            extents_flat = tuple(
+                int(d) for arr in buf_arrays_ordered for d in arr.shape
+            )
+            strides_flat = tuple(
+                int(s) for arr in buf_arrays_ordered for s in arr.strides
+            )
+            ec_sizes = (
+                tuple(int(sizes_map.get(nm, 0)) for nm in art.size_scalar_names)
+                if art is not None
+                else ()
+            )
+            if (
+                plan._ec_ctypes_fn is not None
+                and direct_buffers_ok
+                and art is not None
+                and len(extents_flat) == sum(art.buffer_ranks)
+                and self._check_contract
+            ):
+                rc = run_compiled_entry_check_py(
+                    plan._ec_ctypes_fn,
+                    buf_ptrs_ordered,
+                    extents_flat,
+                    strides_flat,
+                    ec_sizes,
+                )
+                if rc != 0:
+                    handle_entry_check_failure(
+                        self.name,
+                        rc,
+                        slow_check=lambda: None,
+                        buf_names=self._array_param_order,
+                        arrays=buf_arrays_ordered,
+                        written_indices=plan.written_indices,
+                    )
+            new_entry = LayoutEntry(
+                key=shape_sig,
+                sizes=dict(sizes_map),
+                cached_scalars=new_cached_scalars,
+                buf_spans=tuple(buf_spans_ordered),
+                direct_buffers_ok=direct_buffers_ok,
+                extents_flat=extents_flat,
+                strides_flat=strides_flat,
+                ec_sizes=ec_sizes,
+                i64_base=tuple(i64_vals),
+                f64_base=tuple(f64_vals),
+            )
+            plan.layout_table.store(shape_sig, new_entry)
+            plan._last_entry = new_entry
+            self._last_shape_plan = new_entry
+            if direct_buffers_ok:
+                key_scalar_vals = tuple(
+                    int(kwargs[nm]) if nm in kwargs else int(sizes_map[nm])
+                    for nm in plan._key_scalar_order
+                )
+                plan.register_fast_layout(
+                    new_entry,
+                    buf_arrays_ordered,
+                    key_scalar_vals,
+                    dummy_ptrs_ordered,
+                )
+
+        if for_bind:
+            self._last_bind_meta = (
+                direct_buffers_ok,
+                tuple(buf_arrays_ordered),
+                tuple(dummy_ptrs_ordered),
+                tuple(i64_vals),
+                tuple(f64_vals),
+                dict(sizes_map),
+            )
 
         return c_args, keepalive, bound_buffers
 
@@ -1986,7 +2342,8 @@ class NativeCKernel:
 
         The callable reads and writes the arrays where they are, so it sees what is
         written into them later. An input that a call would convert, because its
-        type or its strides are not the kernel's, is refused.
+        type or its strides are not the kernel's, is refused. Supports zero-copy
+        same-layout swaps via ``bound(rhs=new_rhs)`` and ``bound.replace(...)``.
         """
         merged = self._normalize_call_kwargs(args, kwargs)
         off_ov, idx_ov = self._detect_dtype_overrides(merged)
@@ -1995,15 +2352,124 @@ class NativeCKernel:
         c_args, keepalive, bound_buffers = self._prepare_invocation(
             merged, for_bind=True
         )
+        plan_bound: Any = None
+        meta = getattr(self, "_last_bind_meta", None)
+        if meta is not None and not self._heap_temps and not self._offset_to_ragged:
+            direct_ok, buf_arrs, dummy_ptrs, i64_vals, f64_vals, sizes_map = meta
+            if direct_ok and len(buf_arrs) == len(self._array_param_order):
+                from loopty.backends.call_plan import BoundCallPlan
+
+                plan = self._call_plan
+                art = plan.entry_check_artifact
+                extents_flat = tuple(int(d) for a in buf_arrs for d in a.shape)
+                strides_flat = tuple(int(s) for a in buf_arrs for s in a.strides)
+                ec_sizes = (
+                    tuple(int(sizes_map.get(nm, 0)) for nm in art.size_scalar_names)
+                    if art is not None
+                    else ()
+                )
+                scalar_snapshot = {
+                    k: v
+                    for k, v in merged.items()
+                    if k not in set(self._array_param_order)
+                }
+
+                def _slow_val(buf_map: Mapping[str, Any]) -> None:
+                    self._prepare_invocation(
+                        {**scalar_snapshot, **buf_map},
+                        for_bind=True,
+                        skip_layout_cache=True,
+                    )
+
+                once_tokens: list[tuple[str, Any]] = []
+                if self._contract is not None and self._contract.once:
+                    from loopty.backends.device_contract import (
+                        _CHECK_CACHE_LOCK,
+                        _owner_of,
+                        _token_for_owner,
+                    )
+
+                    with _CHECK_CACHE_LOCK:
+                        for nm in sorted(self._contract.once):
+                            if self._contract.properties(nm) and nm in merged:
+                                arr_u, _ = _unwrap_host_array(merged[nm])
+                                tok = _token_for_owner(_owner_of(arr_u), create=True)
+                                once_tokens.append((nm, tok))
+
+                plan_bound = BoundCallPlan(
+                    kernel=self,
+                    call_plan=plan,
+                    lib=self._lib,
+                    c_fn=self._c_fn,
+                    buf_names=self._array_param_order,
+                    bound_arrays=buf_arrs,
+                    written_names=self._written_names,
+                    c_args=tuple(c_args),
+                    keepalive=tuple(buf_arrs) + tuple(keepalive),
+                    i64_args=i64_vals,
+                    f64_args=f64_vals,
+                    dummy_ptrs=dummy_ptrs,
+                    extents_flat=extents_flat,
+                    strides_flat=strides_flat,
+                    ec_sizes=ec_sizes,
+                    has_value_checks=plan._has_active_value_checks
+                    and self._check_contract,
+                    return_outputs=False,
+                    slow_validator=_slow_val,
+                    once_tokens=tuple(once_tokens),
+                )
         return BoundNativeCKernel(
             self,
             tuple(c_args),
             bound_buffers,
             tuple(keepalive),
+            plan_bound=plan_bound,
         )
 
     def __call__(self, *args: Any, **kwargs: Any) -> None:
         """Invoke the compiled native-C kernel in place on host NumPy buffers."""
+        fast = self._fast_try_call
+        if (
+            fast is not None
+            and self._before_first is None
+            and self._contract_sink.get() is None
+        ):
+            fast_rc = fast(*args, **kwargs) if kwargs else fast(*args)
+            if fast_rc >= 0:
+                plan = self._call_plan
+                plan.layout_table.hits += 1
+                entry = plan._slot_entries.get(fast_rc)
+                if entry is not None:
+                    plan._last_entry = entry
+                    self._last_shape_plan = entry
+                if plan._has_active_value_checks:
+                    plan._record_value_check_runs()
+                self.call_count += 1
+                return
+            if fast_rc <= -100:
+                from loopty.backends.call_plan import handle_entry_check_failure
+
+                merged_err = self._normalize_call_kwargs(args, kwargs)
+                ec_code = -(fast_rc + 100)
+                buf_list = [
+                    _unwrap_host_array(merged_err[nm])[0]
+                    for nm in self._array_param_order
+                    if nm in merged_err
+                ]
+                handle_entry_check_failure(
+                    self.name,
+                    ec_code,
+                    slow_check=lambda: self._prepare_invocation(
+                        merged_err, for_bind=False, skip_layout_cache=True
+                    ),
+                    buf_names=self._array_param_order,
+                    arrays=buf_list,
+                    written_indices=self._call_plan.written_indices,
+                )
+            skip_cache = fast_rc == -2
+        else:
+            skip_cache = False
+
         merged = self._normalize_call_kwargs(args, kwargs)
         off_ov, idx_ov = self._detect_dtype_overrides(merged)
         if off_ov or idx_ov:
@@ -2011,7 +2477,9 @@ class NativeCKernel:
             variant(**merged)
             self.call_count += 1
             return
-        c_args, _keepalive, _buffers = self._prepare_invocation(merged, for_bind=False)
+        c_args, _keepalive, _buffers = self._prepare_invocation(
+            merged, for_bind=False, skip_layout_cache=skip_cache
+        )
         self._c_fn(*c_args)
         self.call_count += 1
 
@@ -2229,6 +2697,8 @@ class _Unit:
     flags: tuple[str, ...]
     #: Of the text, the flags, the compiler and the processor.
     key: str
+    #: Companion compiled entry-check + uniform-ABI trampoline artifact (optional).
+    entry_check_artifact: Any = None
 
 
 #: A loaded library, its function, its file, and the flags it was built with.
@@ -2298,6 +2768,20 @@ def _unit_of(
     symbol, shim, argtypes = _called(name, c_params)
 
     from loopty.backends.disk_cache import native_lib_key
+    from loopty.backends.entry_check import build_entry_check_from_c_params
+    from loopty.ir.size_conditions import assumed as _assumed_size_conds
+
+    written_names = frozenset(getattr(sched.lowering, "results", ()) or ())
+    ec_artifact = build_entry_check_from_c_params(
+        name,
+        c_params,
+        term_params=dict(sched.term.params),
+        written_names=written_names,
+        size_conditions=_assumed_size_conds(sched.term, sched.assumptions),
+        call_symbol=symbol,
+        emit_trampoline=True,
+    )
+    compiled_source = c_source + shim + "\n" + ec_artifact.c_source
 
     return _Unit(
         schedule=sched,
@@ -2306,12 +2790,12 @@ def _unit_of(
         c_params=c_params,
         name=name,
         symbol=symbol,
-        compiled_source=c_source + shim,
+        compiled_source=compiled_source,
         argtypes=argtypes,
         flags=flags,
         key=native_lib_key(
             cc=caps.compiler,
-            c_source=c_source + shim,
+            c_source=compiled_source,
             cflags=flags,
             libraries=("m",),
             fn_name=symbol,
@@ -2323,6 +2807,7 @@ def _unit_of(
                 "backend": backend,
             },
         ),
+        entry_check_artifact=ec_artifact,
     )
 
 
@@ -2528,6 +3013,7 @@ def _handle(
         const_values=_constants_of(sched),
         unused_names=(*sched.term.sizes, *(name for name, _ in sched.term.temporaries)),
         wide_indices=wide_indices,
+        entry_check_artifact=unit.entry_check_artifact,
     )
     made.basis = basis_of(sched)
     made._unit = unit
