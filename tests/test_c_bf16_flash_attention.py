@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import platform
 import subprocess
 import sys
@@ -163,49 +164,87 @@ assert hasattr(m, "CCompiledBF16FlashAttention")
 # ---------------------------------------------------------------------------
 
 
+@functools.cache
+def _cached_fa(
+    *,
+    is_causal: bool = False,
+    window_size: int | tuple[int, int] | None = None,
+    native: bool = True,
+    openmp: bool = True,
+    extra_flags: tuple[str, ...] = (),
+) -> CCompiledBF16FlashAttention:
+    return compile_c_bf16_flash_attention(
+        is_causal=is_causal,
+        window_size=window_size,
+        native=native,
+        openmp=openmp,
+        extra_flags=extra_flags,
+    )
+
+
+_FA_PARITY_GROUPS = [
+    (
+        "dense",
+        False,
+        None,
+        [
+            ("dense_64", (2, 4, 64, 64), 4, 64),
+            ("dense_128", (1, 4, 96, 128), 4, 96),
+            ("gqa_dense", (2, 8, 80, 64), 2, 80),
+            ("tail_n17_m35_d64", (2, 4, 17, 64), 4, 35),
+            ("tail_d48", (1, 4, 41, 48), 4, 67),
+        ],
+    ),
+    (
+        "causal",
+        True,
+        None,
+        [
+            ("causal_64", (2, 4, 96, 64), 4, 96),
+            ("causal_128", (1, 2, 128, 128), 2, 128),
+            ("gqa_causal", (2, 8, 96, 128), 2, 96),
+            ("tail_n17_m35_d128_causal", (2, 4, 17, 128), 4, 35),
+        ],
+    ),
+    (
+        "sliding_win_64",
+        True,
+        64,
+        [("sliding_win_64", (2, 4, 140, 64), 4, 140)],
+    ),
+    (
+        "sliding_win_13_gqa",
+        False,
+        13,
+        [("sliding_win_13_gqa", (1, 8, 75, 64), 2, 75)],
+    ),
+    (
+        "symmetric_win",
+        False,
+        (12, 12),
+        [("symmetric_win", (1, 4, 70, 64), 4, 70)],
+    ),
+    (
+        "tail_odd_d33_gqa",
+        True,
+        20,
+        [("tail_odd_d33_gqa", (1, 6, 39, 33), 2, 71)],
+    ),
+]
+
+
 @pytest.mark.parametrize(
-    ("name", "shape_q", "h_kv", "m", "is_causal", "window_size"),
-    [
-        ("dense_64", (2, 4, 64, 64), 4, 64, False, None),
-        ("dense_128", (1, 4, 96, 128), 4, 96, False, None),
-        ("causal_64", (2, 4, 96, 64), 4, 96, True, None),
-        ("causal_128", (1, 2, 128, 128), 2, 128, True, None),
-        ("gqa_dense", (2, 8, 80, 64), 2, 80, False, None),
-        ("gqa_causal", (2, 8, 96, 128), 2, 96, True, None),
-        ("sliding_win_64", (2, 4, 140, 64), 4, 140, True, 64),
-        ("sliding_win_13_gqa", (1, 8, 75, 64), 2, 75, False, 13),
-        ("symmetric_win", (1, 4, 70, 64), 4, 70, False, (12, 12)),
-        ("tail_n17_m35_d64", (2, 4, 17, 64), 4, 35, False, None),
-        ("tail_n17_m35_d128_causal", (2, 4, 17, 128), 4, 35, True, None),
-        ("tail_odd_d33_gqa", (1, 6, 39, 33), 2, 71, True, 20),
-        ("tail_d48", (1, 4, 41, 48), 4, 67, False, None),
-    ],
+    ("group_name", "is_causal", "window_size", "cases"),
+    _FA_PARITY_GROUPS,
+    ids=[g[0] for g in _FA_PARITY_GROUPS],
 )
 def test_bf16_flash_attention_accuracy_and_portable_parity(
-    name: str,
-    shape_q: tuple[int, int, int, int],
-    h_kv: int,
-    m: int,
+    group_name: str,
     is_causal: bool,
     window_size: int | tuple[int, int] | None,
+    cases: list[tuple[str, tuple[int, int, int, int], int, int]],
 ) -> None:
-    b, h, n, d = shape_q
-    rng = np.random.default_rng(zlib.crc32(name.encode("utf-8")) & 0x7FFFFFFF)
-    q_f32 = (rng.standard_normal((b, h, n, d)) * 0.7).astype(np.float32)
-    k_f32 = (rng.standard_normal((b, h_kv, m, d)) * 0.7).astype(np.float32)
-    v_f32 = (rng.standard_normal((b, h_kv, m, d)) * 0.7).astype(np.float32)
-    q_u16 = encode_bf16_u16(q_f32)
-    k_u16 = encode_bf16_u16(k_f32)
-    v_u16 = encode_bf16_u16(v_f32)
-
-    ref_fp64 = _fp64_attention_ref(
-        q_u16, k_u16, v_u16, is_causal=is_causal, window_size=window_size
-    )
-    ref_fp64_unrounded = _fp64_attention_ref(
-        q_f32, k_f32, v_f32, is_causal=is_causal, window_size=window_size
-    )
-
-    fa_nat = compile_c_bf16_flash_attention(
+    fa_nat = _cached_fa(
         is_causal=is_causal, window_size=window_size, native=True, openmp=True
     )
     assert isinstance(fa_nat, CCompiledBF16FlashAttention)
@@ -216,7 +255,7 @@ def test_bf16_flash_attention_accuracy_and_portable_parity(
         if _IS_X86_64
         else ()
     )
-    fa_port = compile_c_bf16_flash_attention(
+    fa_port = _cached_fa(
         is_causal=is_causal,
         window_size=window_size,
         native=False,
@@ -225,24 +264,43 @@ def test_bf16_flash_attention_accuracy_and_portable_parity(
     )
     assert fa_port.isa_label == "portable"
 
-    out_nat = fa_nat(q_u16, k_u16, v_u16)
-    out_port = fa_port(q_u16, k_u16, v_u16)
-    assert out_nat.dtype == np.float32
-    assert out_nat.shape == (b, h, n, d)
-    assert np.all(np.isfinite(out_nat))
-    assert np.all(np.isfinite(out_port))
+    for name, shape_q, h_kv, m in cases:
+        b, h, n, d = shape_q
+        rng = np.random.default_rng(zlib.crc32(name.encode("utf-8")) & 0x7FFFFFFF)
+        q_f32 = (rng.standard_normal((b, h, n, d)) * 0.7).astype(np.float32)
+        k_f32 = (rng.standard_normal((b, h_kv, m, d)) * 0.7).astype(np.float32)
+        v_f32 = (rng.standard_normal((b, h_kv, m, d)) * 0.7).astype(np.float32)
+        q_u16 = encode_bf16_u16(q_f32)
+        k_u16 = encode_bf16_u16(k_f32)
+        v_u16 = encode_bf16_u16(v_f32)
 
-    # Accuracy vs FP64 reference (both BF16-encoded and original FP32 inputs)
-    max_err_bf16_ref = float(np.max(np.abs(out_nat.astype(np.float64) - ref_fp64)))
-    cos_bf16_ref = _cos_sim(out_nat, ref_fp64)
-    cos_f32_ref = _cos_sim(out_nat, ref_fp64_unrounded)
-    assert max_err_bf16_ref < 3e-3, f"{name}: max_err={max_err_bf16_ref}"
-    assert cos_bf16_ref > 0.9999, f"{name}: cos_sim={cos_bf16_ref}"
-    assert cos_f32_ref > 0.9999, f"{name}: cos_sim_unrounded={cos_f32_ref}"
+        ref_fp64 = _fp64_attention_ref(
+            q_u16, k_u16, v_u16, is_causal=is_causal, window_size=window_size
+        )
+        ref_fp64_unrounded = _fp64_attention_ref(
+            q_f32, k_f32, v_f32, is_causal=is_causal, window_size=window_size
+        )
 
-    # Native (AVX-512 BF16 or AVX2) vs portable C99 strict parity (< 1e-4)
-    parity_err = float(np.max(np.abs(out_nat - out_port)))
-    assert parity_err < 1e-4, f"{name}: native vs portable diff={parity_err}"
+        out_nat = fa_nat(q_u16, k_u16, v_u16)
+        out_port = fa_port(q_u16, k_u16, v_u16)
+        assert out_nat.dtype == np.float32
+        assert out_nat.shape == (b, h, n, d)
+        assert np.all(np.isfinite(out_nat))
+        assert np.all(np.isfinite(out_port))
+
+        # Accuracy vs FP64 reference (both BF16-encoded and original FP32 inputs)
+        max_err_bf16_ref = float(
+            np.max(np.abs(out_nat.astype(np.float64) - ref_fp64))
+        )
+        cos_bf16_ref = _cos_sim(out_nat, ref_fp64)
+        cos_f32_ref = _cos_sim(out_nat, ref_fp64_unrounded)
+        assert max_err_bf16_ref < 3e-3, f"{name}: max_err={max_err_bf16_ref}"
+        assert cos_bf16_ref > 0.9999, f"{name}: cos_sim={cos_bf16_ref}"
+        assert cos_f32_ref > 0.9999, f"{name}: cos_sim_unrounded={cos_f32_ref}"
+
+        # Native (AVX-512 BF16 or AVX2) vs portable C99 strict parity (< 1e-4)
+        parity_err = float(np.max(np.abs(out_nat - out_port)))
+        assert parity_err < 1e-4, f"{name}: native vs portable diff={parity_err}"
 
 
 # ---------------------------------------------------------------------------
@@ -256,7 +314,7 @@ def test_bf16_flash_attention_io_modes_and_edge_cases() -> None:
     k = (rng.standard_normal((2, 2, 51, 64)) * 0.5).astype(np.float32)
     v = (rng.standard_normal((2, 2, 51, 64)) * 0.5).astype(np.float32)
 
-    fa = compile_c_bf16_flash_attention()
+    fa = _cached_fa()
 
     # FP32 inputs auto-encoded in C should match pre-encoded uint16 inputs bit-for-bit
     q_u16 = fa.encode_bf16(q)
@@ -314,7 +372,7 @@ def test_bf16_flash_attention_extreme_logits_stability() -> None:
         (rng.standard_normal((b, h, m, d)) * 0.5).astype(np.float32)
     )
 
-    fa = compile_c_bf16_flash_attention()
+    fa = _cached_fa()
     for mag in (20.0, 100.0):
         q_u16 = encode_bf16_u16(
             (rng.standard_normal((b, h, n, d)) * mag).astype(np.float32)

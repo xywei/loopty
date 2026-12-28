@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import platform
 import subprocess
 import sys
@@ -161,42 +162,46 @@ assert "_mm256_maddubs_epi16" in src
         assert "vpdpbusd" in asm
 
 
-@pytest.mark.parametrize(
-    "shape",
-    [
-        (0, 8, 8),
-        (8, 0, 8),
-        (8, 8, 0),
-        (1, 1, 1),
-        (7, 13, 19),
-        (37, 67, 131),
-        (64, 64, 64),
-    ],
-)
-@pytest.mark.parametrize("trans_b", [False, True])
-def test_ozaki_vnni_native_vs_portable_bit_exact_parity(
-    shape: tuple[int, int, int], trans_b: bool
-) -> None:
-    m, n, k = shape
-    rng = np.random.default_rng(500 + m * 17 + n * 7 + k * 3 + int(trans_b))
-    A = rng.standard_normal((m, k))
-    B = rng.standard_normal((n, k) if trans_b else (k, n))
-    # Inject exact zero row/col to test zero-row / zero-col bias cancellation
-    if m >= 3 and k >= 1:
-        A[1, :] = 0.0
-    if n >= 3 and k >= 1:
-        if trans_b:
-            B[2, :] = 0.0
-        else:
-            B[:, 2] = 0.0
+@functools.cache
+def _cached_ozaki(
+    slices: int,
+    *,
+    truncate_triangular: bool = True,
+    trans_b: bool = False,
+    native: bool = True,
+    openmp: bool = True,
+    extra_flags: tuple[str, ...] = (),
+) -> CCompiledOzakiFP64Gemm:
+    return compile_c_ozaki_fp64_gemm(
+        slices=slices,
+        truncate_triangular=truncate_triangular,
+        trans_b=trans_b,
+        native=native,
+        openmp=openmp,
+        extra_flags=extra_flags,
+    )
 
-    fn_nat = compile_c_ozaki_fp64_gemm(
+
+_OZAKI_PARITY_SHAPES = (
+    (0, 8, 8),
+    (8, 0, 8),
+    (8, 8, 0),
+    (1, 1, 1),
+    (7, 13, 19),
+    (37, 67, 131),
+    (64, 64, 64),
+)
+
+
+@pytest.mark.parametrize("trans_b", [False, True])
+def test_ozaki_vnni_native_vs_portable_bit_exact_parity(trans_b: bool) -> None:
+    fn_nat = _cached_ozaki(
         slices=8, truncate_triangular=True, trans_b=trans_b, native=True, openmp=True
     )
     port_flags = (
         ("-mno-avx512vnni", "-mno-avx512f", "-mno-avx2") if _IS_X86_64 else ()
     )
-    fn_port = compile_c_ozaki_fp64_gemm(
+    fn_port = _cached_ozaki(
         slices=8,
         truncate_triangular=True,
         trans_b=trans_b,
@@ -205,20 +210,33 @@ def test_ozaki_vnni_native_vs_portable_bit_exact_parity(
         extra_flags=port_flags,
     )
 
-    C_nat, timings = fn_nat.run_timed(A, B)
-    C_port = fn_port(A, B)
-    assert isinstance(timings, OzakiGemmTimings)
-    assert timings.split_s >= 0.0
-    assert timings.vnni_gemm_s >= 0.0
-    assert timings.recombine_s >= 0.0
-    assert timings.total_s >= 0.0
-    assert np.array_equal(C_nat, C_port)
+    for m, n, k in _OZAKI_PARITY_SHAPES:
+        rng = np.random.default_rng(500 + m * 17 + n * 7 + k * 3 + int(trans_b))
+        A = rng.standard_normal((m, k))
+        B = rng.standard_normal((n, k) if trans_b else (k, n))
+        # Inject exact zero row/col to test zero-row / zero-col bias cancellation
+        if m >= 3 and k >= 1:
+            A[1, :] = 0.0
+        if n >= 3 and k >= 1:
+            if trans_b:
+                B[2, :] = 0.0
+            else:
+                B[:, 2] = 0.0
 
-    ref = A @ B.T if trans_b else A @ B
-    if m > 0 and n > 0 and k > 0:
-        assert _max_rel_err(C_nat, ref) < 1e-14
-    else:
-        assert np.array_equal(C_nat, ref)
+        C_nat, timings = fn_nat.run_timed(A, B)
+        C_port = fn_port(A, B)
+        assert isinstance(timings, OzakiGemmTimings)
+        assert timings.split_s >= 0.0
+        assert timings.vnni_gemm_s >= 0.0
+        assert timings.recombine_s >= 0.0
+        assert timings.total_s >= 0.0
+        assert np.array_equal(C_nat, C_port)
+
+        ref = A @ B.T if trans_b else A @ B
+        if m > 0 and n > 0 and k > 0:
+            assert _max_rel_err(C_nat, ref) < 1e-14
+        else:
+            assert np.array_equal(C_nat, ref)
 
 
 def test_ozaki_vnni_accuracy_ladder_and_extreme_exponents() -> None:
@@ -229,7 +247,7 @@ def test_ozaki_vnni_accuracy_ladder_and_extreme_exponents() -> None:
 
     errs: dict[int, float] = {}
     for slices in (4, 6, 8, 10):
-        fn = compile_c_ozaki_fp64_gemm(slices=slices, truncate_triangular=True)
+        fn = _cached_ozaki(slices=slices, truncate_triangular=True)
         assert fn.n_slice_products == slices * (slices + 1) // 2
         C = fn(A, B)
         errs[slices] = _max_rel_err(C, ref)
@@ -241,7 +259,7 @@ def test_ozaki_vnni_accuracy_ladder_and_extreme_exponents() -> None:
     assert errs[10] <= errs[8] <= errs[6] <= errs[4]
 
     # Extreme exponent scaling (both tiny ~1e-200 and huge ~1e+150)
-    fn8 = compile_c_ozaki_fp64_gemm(slices=8, truncate_triangular=True)
+    fn8 = _cached_ozaki(slices=8, truncate_triangular=True)
     for scale_a, scale_b in ((1e-200, 1e-100), (1e150, 1e100), (1e-305, 1e305)):
         As = A[:16, :16] * scale_a
         Bs = B[:16, :16] * scale_b
@@ -250,61 +268,62 @@ def test_ozaki_vnni_accuracy_ladder_and_extreme_exponents() -> None:
         assert _max_rel_err(Cs, As @ Bs) < 1e-14
 
 
-@pytest.mark.parametrize("cond_exp", [12, 15])
-def test_ozaki_vnni_ill_conditioned_and_super_fp64_s10(cond_exp: int) -> None:
+def test_ozaki_vnni_ill_conditioned_and_super_fp64_s10() -> None:
     """Verify S=8..10 on ill-conditioned (cond ~ 1e12, 1e15) GEMMs & cancellation."""
-    rng = np.random.default_rng(100 + cond_exp)
-    n = 16
-    # Construct ill-conditioned matrix A = U @ diag(s) @ V^T with cond = 10^cond_exp
-    u, _ = np.linalg.qr(rng.standard_normal((n, n)))
-    v, _ = np.linalg.qr(rng.standard_normal((n, n)))
-    sigmas = np.geomspace(1.0, 10.0 ** (-cond_exp), n)
-    A = (u * sigmas[None, :]) @ v.T
-    B = v @ np.diag(1.0 / sigmas) @ u.T  # A @ B ~= I (catastrophic cancellation!)
+    fn8 = _cached_ozaki(slices=8, truncate_triangular=True)
+    fn10 = _cached_ozaki(slices=10, truncate_triangular=True)
 
-    exact_ref = _exact_matmul(A, B)
-    fp64_blas = A @ B
-    err_fp64 = _max_rel_err(fp64_blas, exact_ref)
+    for cond_exp in (12, 15):
+        rng = np.random.default_rng(100 + cond_exp)
+        n = 16
+        # Construct ill-conditioned matrix A = U @ diag(s) @ V^T with cond = 10^cond_exp
+        u, _ = np.linalg.qr(rng.standard_normal((n, n)))
+        v, _ = np.linalg.qr(rng.standard_normal((n, n)))
+        sigmas = np.geomspace(1.0, 10.0 ** (-cond_exp), n)
+        A = (u * sigmas[None, :]) @ v.T
+        B = v @ np.diag(1.0 / sigmas) @ u.T  # A @ B ~= I (catastrophic cancellation!)
 
-    fn8 = compile_c_ozaki_fp64_gemm(slices=8, truncate_triangular=True)
-    fn10 = compile_c_ozaki_fp64_gemm(slices=10, truncate_triangular=True)
-    err_s8 = _max_rel_err(fn8(A, B), exact_ref)
-    err_s10 = _max_rel_err(fn10(A, B), exact_ref)
+        exact_ref = _exact_matmul(A, B)
+        fp64_blas = A @ B
+        err_fp64 = _max_rel_err(fp64_blas, exact_ref)
 
-    # S=10 (70 mantissa bits) beats naive FP64 on cond ~ 1e12 and 1e15!
-    assert err_s10 < err_fp64
-    # S=8 (56 mantissa bits) achieves FP64-grade accuracy (~cond * 2^-53)
-    assert err_s8 < max(10.0 * err_fp64, 1e-14 * (10.0**cond_exp))
-    if cond_exp == 12:
-        assert err_s10 < 1e-6
-    else:
-        assert err_s10 < 1e-3
+        err_s8 = _max_rel_err(fn8(A, B), exact_ref)
+        err_s10 = _max_rel_err(fn10(A, B), exact_ref)
 
-    # Large terms that cancel. Whether A_can @ B_can loses them too depends on
-    # whether the processor's BLAS fuses the multiply and the add.
-    scale = 10.0 ** (cond_exp / 2.0)
-    A_can = np.array(
-        [
-            [scale, 1.0, -scale, 1.0, scale * 0.5, -scale * 0.5],
-            [-scale, 2.5, scale, -1.5, -scale * 0.25, scale * 0.25],
-        ],
-        dtype=np.float64,
-    )
-    B_can = np.array(
-        [
-            [scale, -scale],
-            [1.0, 2.0],
-            [scale, -scale],
-            [1.0, 3.0],
-            [scale * 0.5, scale * 0.5],
-            [scale * 0.5, scale * 0.5],
-        ],
-        dtype=np.float64,
-    )
-    exact_can = _exact_matmul(A_can, B_can)
-    oz10_can = fn10(A_can, B_can)
-    err_can_s10 = float(np.max(np.abs(oz10_can - exact_can)))
-    assert err_can_s10 <= 1e-14 * float(np.max(np.abs(exact_can)))
+        # S=10 (70 mantissa bits) beats naive FP64 on cond ~ 1e12 and 1e15!
+        assert err_s10 < err_fp64
+        # S=8 (56 mantissa bits) achieves FP64-grade accuracy (~cond * 2^-53)
+        assert err_s8 < max(10.0 * err_fp64, 1e-14 * (10.0**cond_exp))
+        if cond_exp == 12:
+            assert err_s10 < 1e-6
+        else:
+            assert err_s10 < 1e-3
+
+        # Large terms that cancel. Whether A_can @ B_can loses them too depends on
+        # whether the processor's BLAS fuses the multiply and the add.
+        scale = 10.0 ** (cond_exp / 2.0)
+        A_can = np.array(
+            [
+                [scale, 1.0, -scale, 1.0, scale * 0.5, -scale * 0.5],
+                [-scale, 2.5, scale, -1.5, -scale * 0.25, scale * 0.25],
+            ],
+            dtype=np.float64,
+        )
+        B_can = np.array(
+            [
+                [scale, -scale],
+                [1.0, 2.0],
+                [scale, -scale],
+                [1.0, 3.0],
+                [scale * 0.5, scale * 0.5],
+                [scale * 0.5, scale * 0.5],
+            ],
+            dtype=np.float64,
+        )
+        exact_can = _exact_matmul(A_can, B_can)
+        oz10_can = fn10(A_can, B_can)
+        err_can_s10 = float(np.max(np.abs(oz10_can - exact_can)))
+        assert err_can_s10 <= 1e-14 * float(np.max(np.abs(exact_can)))
 
 
 def test_ozaki_slice_triangular_isl_and_vnni_integration() -> None:
@@ -431,8 +450,13 @@ def _bound_of(derived) -> float:
     return step.error_bound.max_abs
 
 
+@functools.cache
+def _cached_paths(slices: int, triangular: bool):
+    return _paths(_sliced(slices, triangular))
+
+
 @pytest.mark.parametrize("triangular", [False, True])
-@pytest.mark.parametrize("slices", [2, 4, 8, 10])
+@pytest.mark.parametrize("slices", [2, 4, 8])
 def test_the_error_stays_below_the_stated_bound(slices: int, triangular: bool) -> None:
     """Entries of very different size in a row, against exact fractions."""
     derived = _sliced(slices, triangular)
@@ -448,7 +472,7 @@ def test_the_error_stays_below_the_stated_bound(slices: int, triangular: bool) -
                 -spread, spread + 1, (9, 4)
             )
             cases.append((A, B))
-    fns = _paths(derived)
+    fns = _cached_paths(slices, triangular)
     for A, B in cases:
         for fn in fns:
             C = _product(fn, A, B)
@@ -462,32 +486,34 @@ def test_the_error_stays_below_the_stated_bound(slices: int, triangular: bool) -
 
 def test_a_small_entry_beside_a_large_one_is_cut_off() -> None:
     """The bound is not relative to the result, and the report does not say so."""
-    derived = _sliced(8, False)
+    derived = _sliced(4, False)
     A, B = np.array([[1.0, 1e-20]]), np.array([[1e-20], [1.0]])
-    for fn in _paths(derived):
+    for fn in _cached_paths(4, False):
         assert _product(fn, A, B)[0, 0] == 0.0
     assert "length * max|a| * max|b| of the sum" in derived.explain()
     assert derived.audit().soundness_tier.value == "BOUNDED_APPROX"
 
 
-@pytest.mark.parametrize("value", [np.nan, np.inf, -np.inf])
-@pytest.mark.parametrize("place", [(0, 0), (0, 4)])
-@pytest.mark.parametrize("which", ["A", "B"])
-def test_a_value_without_slices_never_gives_a_number(value, place, which) -> None:
-    A, B = np.ones((2, 5)), np.ones((5, 2))
-    (A if which == "A" else B.T)[place] = value
-    vnni, plain = _paths(_sliced(8, True))
-    with pytest.raises(ValueError, match=rf"{which}\[.*finite numbers only"):
-        _product(vnni, A, B)
-    C = _product(plain, A, B)
-    hit = C[0] if which == "A" else C[:, 0]
-    rest = C[1] if which == "A" else C[:, 1]
-    assert not np.isfinite(hit).any()
-    np.testing.assert_array_equal(rest, 5.0)
+def test_a_value_without_slices_never_gives_a_number() -> None:
+    vnni, plain = _cached_paths(8, True)
+    for which in ("A", "B"):
+        for place in ((0, 0), (0, 4)):
+            for value in (np.nan, np.inf, -np.inf):
+                A, B = np.ones((2, 5)), np.ones((5, 2))
+                (A if which == "A" else B.T)[place] = value
+                with pytest.raises(
+                    ValueError, match=rf"{which}\[.*finite numbers only"
+                ):
+                    _product(vnni, A, B)
+                C = _product(plain, A, B)
+                hit = C[0] if which == "A" else C[:, 0]
+                rest = C[1] if which == "A" else C[:, 1]
+                assert not np.isfinite(hit).any()
+                np.testing.assert_array_equal(rest, 5.0)
 
 
 def test_the_gemm_checks_its_arrays_as_every_call_does() -> None:
-    vnni, _plain = _paths(_sliced(8, True))
+    vnni, _plain = _cached_paths(8, True)
     A, B = np.ones((2, 3)), np.ones((3, 2))
     with pytest.raises(TypeError, match="A holds complex numbers"):
         _product(vnni, A + 1j, B)

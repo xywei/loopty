@@ -1027,37 +1027,40 @@ def test_sorting_network_branchless_zero_one_principle_and_c() -> None:
         assert np.array_equal(y_out, np.sort(x_in, axis=1))
 
 
-@pytest.mark.parametrize("modulus", [998244353, 1000000007, 2013265921])
-def test_montgomery_mul_division_free_exact(modulus: int) -> None:
-    rng = np.random.default_rng(302 + modulus % 17)
-    res_m = montgomery_mul(modulus=modulus)
+def test_montgomery_mul_division_free_exact() -> None:
+    moduli = (998244353, 1000000007, 2013265921)
+    res0 = montgomery_mul(modulus=moduli[0])
     _assert_valid_evidence(
-        res_m, expected_name="montgomery_mul", expected_tier="Exact"
+        res0, expected_name="montgomery_mul", expected_tier="Exact"
     )
-    c_code = emit_code(res_m.schedule())
+    c_code = emit_code(res0.schedule())
     assert " / " not in c_code and " % " not in c_code
 
-    M_u = res_m.auxiliary["modulus"]
-    mp_u = res_m.auxiliary["m_prime"]
-    r2_u = res_m.auxiliary["r2_mod_m"]
-    to_m = Schedule(res_m.auxiliary["to_domain_kernel"]).compiled()
-    mul_m = res_m.compile()
-    from_m = Schedule(res_m.auxiliary["from_domain_kernel"]).compiled()
+    to_m = Schedule(res0.auxiliary["to_domain_kernel"]).compiled()
+    mul_m = res0.compile()
+    from_m = Schedule(res0.auxiliary["from_domain_kernel"]).compiled()
 
-    a_u = rng.integers(0, modulus, size=64, dtype=np.uint32)
-    b_u = rng.integers(0, modulus, size=64, dtype=np.uint32)
-    am = np.zeros(64, dtype=np.uint32)
-    bm = np.zeros(64, dtype=np.uint32)
-    cm = np.zeros(64, dtype=np.uint32)
-    c_out = np.zeros(64, dtype=np.uint32)
-    to_m(x=a_u, modulus=M_u, m_prime=mp_u, r2_mod_m=r2_u, x_mont=am)
-    to_m(x=b_u, modulus=M_u, m_prime=mp_u, r2_mod_m=r2_u, x_mont=bm)
-    mul_m(a_mont=am, b_mont=bm, modulus=M_u, m_prime=mp_u, out_mont=cm)
-    from_m(x_mont=cm, modulus=M_u, m_prime=mp_u, x_out=c_out)
-    expected = (
-        a_u.astype(np.uint64) * b_u.astype(np.uint64) % np.uint64(modulus)
-    ).astype(np.uint32)
-    assert np.array_equal(c_out, expected)
+    for modulus in moduli:
+        rng = np.random.default_rng(302 + modulus % 17)
+        res_m = res0 if modulus == moduli[0] else montgomery_mul(modulus=modulus)
+        M_u = res_m.auxiliary["modulus"]
+        mp_u = res_m.auxiliary["m_prime"]
+        r2_u = res_m.auxiliary["r2_mod_m"]
+
+        a_u = rng.integers(0, modulus, size=64, dtype=np.uint32)
+        b_u = rng.integers(0, modulus, size=64, dtype=np.uint32)
+        am = np.zeros(64, dtype=np.uint32)
+        bm = np.zeros(64, dtype=np.uint32)
+        cm = np.zeros(64, dtype=np.uint32)
+        c_out = np.zeros(64, dtype=np.uint32)
+        to_m(x=a_u, modulus=M_u, m_prime=mp_u, r2_mod_m=r2_u, x_mont=am)
+        to_m(x=b_u, modulus=M_u, m_prime=mp_u, r2_mod_m=r2_u, x_mont=bm)
+        mul_m(a_mont=am, b_mont=bm, modulus=M_u, m_prime=mp_u, out_mont=cm)
+        from_m(x_mont=cm, modulus=M_u, m_prime=mp_u, x_out=c_out)
+        expected = (
+            a_u.astype(np.uint64) * b_u.astype(np.uint64) % np.uint64(modulus)
+        ).astype(np.uint32)
+        assert np.array_equal(c_out, expected)
 
 
 def test_bit_reversal_permute_involutive_and_exact() -> None:

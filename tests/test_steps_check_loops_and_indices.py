@@ -146,28 +146,26 @@ def _triangular(w: np.ndarray, x: np.ndarray) -> np.ndarray:
 
 
 @pytest.mark.parametrize("executor", [None, "c"])
-@pytest.mark.parametrize("count", range(1, 9))
-def test_waterfall_keeps_accepting_separate_cells(count, executor) -> None:
-    x = _data(count, seed=1)
-    y = np.zeros(count)
-    Schedule(one_cell_each).tile_waterfall("i", widths=(4, 2, 1)).run(
-        x=x, y=y, executor=executor
-    )
-    np.testing.assert_array_equal(y, 2.0 * x + x[0])
+def test_waterfall_keeps_accepting_separate_cells(executor) -> None:
+    s_one = Schedule(one_cell_each).tile_waterfall("i", widths=(4, 2, 1))
+    s_init = Schedule(init_then_add).tile_waterfall("t", widths=(4, 2, 1))
+    s_tri = Schedule(triangular_in_place).tile_waterfall("t", widths=(4, 2, 1))
 
-    w, x = _data("n", "m", seed=2), _data(count, "m", seed=3)
-    y = np.zeros((count, SIZES["n"]))
-    Schedule(init_then_add).tile_waterfall("t", widths=(4, 2, 1)).run(
-        w=w, x=x, y=y, executor=executor
-    )
-    np.testing.assert_array_equal(y, x @ w.T)
+    for count in range(1, 9):
+        x = _data(count, seed=1)
+        y = np.zeros(count)
+        s_one.run(x=x, y=y, executor=executor)
+        np.testing.assert_array_equal(y, 2.0 * x + x[0])
 
-    w, x = _data("n", seed=4), _data(count, "n", seed=5)
-    want = _triangular(w, x)
-    Schedule(triangular_in_place).tile_waterfall("t", widths=(4, 2, 1)).run(
-        w=w, x=x, executor=executor
-    )
-    np.testing.assert_array_equal(x, want)
+        w, x = _data("n", "m", seed=2), _data(count, "m", seed=3)
+        y = np.zeros((count, SIZES["n"]))
+        s_init.run(w=w, x=x, y=y, executor=executor)
+        np.testing.assert_array_equal(y, x @ w.T)
+
+        w, x = _data("n", seed=4), _data(count, "n", seed=5)
+        want = _triangular(w, x)
+        s_tri.run(w=w, x=x, executor=executor)
+        np.testing.assert_array_equal(x, want)
 
 
 # }}}

@@ -229,78 +229,80 @@ def test_c_bf16_linear_codegen_verification_and_asm() -> None:
         assert "vcvtne2ps2bf16" in asm
 
 
-@pytest.mark.parametrize(
-    "shape",
-    [
-        (0, 16, 32),
-        (1, 17, 33),
-        (7, 19, 37),
-        (16, 64, 64),
-        (35, 130, 67),
-    ],
+_BF16_LINEAR_SHAPES = (
+    (0, 16, 32),
+    (1, 17, 33),
+    (7, 19, 37),
+    (16, 64, 64),
+    (35, 130, 67),
 )
-def test_c_bf16_linear_native_and_portable_parity(shape: tuple[int, int, int]) -> None:
-    nt, k, m = shape
-    rng = np.random.default_rng(1000 + nt * 7 + k * 3 + m)
-    x = (rng.standard_normal((nt, k)) * 0.5).astype(np.float32)
-    w = (rng.standard_normal((m, k)) * 0.5).astype(np.float32)
-    b = (rng.standard_normal((m,)) * 0.1).astype(np.float32)
 
-    # Exact BF16-inputs + FP32-accumulation reference
-    x_bf = _round_bf16_f32(x)
-    w_bf = _round_bf16_f32(w)
-    ref_fp32_out = x_bf @ w_bf.T + b[None, :]
-    ref_bf16_out = _round_bf16_f32(ref_fp32_out)
 
-    # 1. Mixed BF16 inputs/weights + FP32 output (full FP32 accum preserved)
+def test_c_bf16_linear_native_and_portable_parity() -> None:
+    # 1. Mixed BF16 inputs/weights + FP32 output (compiled once for all shapes)
     sched_f32out = Schedule(ml.linear, target="c").precision(
         {"x": "bf16", "w": "bf16", "b": "fp32", "out": "fp32"},
         accum="fp32",
         bounds={"x": (-4.0, 4.0), "w": (-4.0, 4.0), "b": (-1.0, 1.0)},
         tol=0.1,
-        reduction_len=max(k, 1),
+        reduction_len=130,
     )
     compiled = sched_f32out.compiled()
     assert isinstance(compiled.c_bf16, CCompiledBF16Linear)
 
-    # Native build
-    out_nat = np.full((nt, m), np.nan, dtype=np.float32)
-    compiled(x=x, w=w, b=b, out=out_nat)
-    assert np.all(np.isfinite(out_nat))
-
     # Forced portable fallback build (no AVX-512 BF16)
     port_flags = ("-mno-avx512bf16", "-mno-avx512f") if _IS_X86_64 else ()
     fn_port = compiled.compile_c(native=False, openmp=True, extra_flags=port_flags)
-    out_port = np.full((nt, m), np.nan, dtype=np.float32)
-    fn_port(x=x, w=w, b=b, out=out_port)
-    assert np.all(np.isfinite(out_port))
 
-    # Pre-packed BF16 weights + uint16 BF16 activations (zero conversion path)
-    w_packed = compiled.c_bf16.pack_weights(w)
-    x_u16 = compiled.c_bf16.encode_activations(x)
-    out_pk = np.full((nt, m), np.nan, dtype=np.float32)
-    compiled.c_bf16.run_packed(x_u16, w_packed, bias=b, out=out_pk)
-    assert np.all(np.isfinite(out_pk))
-
-    if nt > 0:
-        np.testing.assert_allclose(out_nat, ref_fp32_out, rtol=1e-4, atol=1e-4)
-        np.testing.assert_allclose(out_port, ref_fp32_out, rtol=1e-4, atol=1e-4)
-        np.testing.assert_allclose(out_pk, ref_fp32_out, rtol=1e-4, atol=1e-4)
-        assert _cos_sim(out_nat, x @ w.T + b[None, :]) > 0.999
-
-    # 2. Uniform BF16 storage + FP32 accumulation
+    # 2. Uniform BF16 storage + FP32 accumulation (compiled once for all shapes)
     sched_u = Schedule(ml.linear, target="c").precision(
         "bf16",
         accum="fp32",
         bounds={"x": (-4.0, 4.0), "w": (-4.0, 4.0), "b": (-1.0, 1.0)},
         tol=0.1,
-        reduction_len=max(k, 1),
+        reduction_len=130,
     )
-    out_u = np.full((nt, m), np.nan, dtype=np.float32)
-    sched_u.compiled()(x=x, w=w, b=b, out=out_u)
-    assert np.all(np.isfinite(out_u))
-    if nt > 0:
-        np.testing.assert_allclose(out_u, ref_bf16_out, rtol=2e-2, atol=2e-2)
+    compiled_u = sched_u.compiled()
+
+    for nt, k, m in _BF16_LINEAR_SHAPES:
+        rng = np.random.default_rng(1000 + nt * 7 + k * 3 + m)
+        x = (rng.standard_normal((nt, k)) * 0.5).astype(np.float32)
+        w = (rng.standard_normal((m, k)) * 0.5).astype(np.float32)
+        b = (rng.standard_normal((m,)) * 0.1).astype(np.float32)
+
+        # Exact BF16-inputs + FP32-accumulation reference
+        x_bf = _round_bf16_f32(x)
+        w_bf = _round_bf16_f32(w)
+        ref_fp32_out = x_bf @ w_bf.T + b[None, :]
+        ref_bf16_out = _round_bf16_f32(ref_fp32_out)
+
+        # Native build
+        out_nat = np.full((nt, m), np.nan, dtype=np.float32)
+        compiled(x=x, w=w, b=b, out=out_nat)
+        assert np.all(np.isfinite(out_nat))
+
+        out_port = np.full((nt, m), np.nan, dtype=np.float32)
+        fn_port(x=x, w=w, b=b, out=out_port)
+        assert np.all(np.isfinite(out_port))
+
+        # Pre-packed BF16 weights + uint16 BF16 activations (zero conversion path)
+        w_packed = compiled.c_bf16.pack_weights(w)
+        x_u16 = compiled.c_bf16.encode_activations(x)
+        out_pk = np.full((nt, m), np.nan, dtype=np.float32)
+        compiled.c_bf16.run_packed(x_u16, w_packed, bias=b, out=out_pk)
+        assert np.all(np.isfinite(out_pk))
+
+        if nt > 0:
+            np.testing.assert_allclose(out_nat, ref_fp32_out, rtol=1e-4, atol=1e-4)
+            np.testing.assert_allclose(out_port, ref_fp32_out, rtol=1e-4, atol=1e-4)
+            np.testing.assert_allclose(out_pk, ref_fp32_out, rtol=1e-4, atol=1e-4)
+            assert _cos_sim(out_nat, x @ w.T + b[None, :]) > 0.999
+
+        out_u = np.full((nt, m), np.nan, dtype=np.float32)
+        compiled_u(x=x, w=w, b=b, out=out_u)
+        assert np.all(np.isfinite(out_u))
+        if nt > 0:
+            np.testing.assert_allclose(out_u, ref_bf16_out, rtol=2e-2, atol=2e-2)
 
 
 def test_c_bf16_transposed_gemm_gemv_and_tcb_gate_refusal() -> None:
@@ -382,54 +384,54 @@ def test_c_w7a8_and_q8_0_codegen_and_avx512_vnni_asm() -> None:
             assert "vpdpbusd" in asm
 
 
-@pytest.mark.parametrize(
-    ("nt", "m", "k"),
-    [
-        (0, 16, 64),
-        (1, 16, 64),
-        (5, 20, 64),
-        (6, 16, 128),
-        (13, 28, 96),
-        (51, 36, 128),
-    ],
+_W7A8_K16_SHAPES = (
+    (0, 16, 64),
+    (1, 16, 64),
+    (5, 20, 64),
+    (6, 16, 128),
+    (13, 28, 96),
+    (51, 36, 128),
 )
-def test_c_w7a8_k16_bit_exact_parity_native_avx2_and_portable(
-    nt: int, m: int, k: int
-) -> None:
-    rng = np.random.default_rng(2000 + nt * 11 + m * 5 + k)
-    W = rng.standard_normal((m, k)).astype(np.float32)
-    X = rng.standard_normal((nt, k)).astype(np.float32)
-    bias = rng.standard_normal(m).astype(np.float32)
 
+
+def test_c_w7a8_k16_bit_exact_parity_native_avx2_and_portable() -> None:
     qsched = Schedule(ml.linear, target="c").quantize("w", "W7A8", k_tile=16)
     assert all(f.status is not Status.REFUTED for f in qsched.facts())
-    packed = qsched.pack_weights(W)
-    assert packed.layout.isl_proved is True
-    qact = qsched.quantize_activations(X)
 
-    y_native = qsched.run(packed, qact, bias=bias, executor="native")
-    y_c = qsched.run(packed, qact, bias=bias, executor="c")
-    assert y_c.shape == (nt, m)
-    if nt == 0:
-        return
-    assert float(np.max(np.abs(y_c - y_native))) == 0.0
-
-    # Compiled callable direct invocation + portable scalar fallback (no SIMD)
     c_nat = qsched.compile_c(native=True, openmp=True)
     assert isinstance(c_nat, CCompiledQuantized)
-    y_nat2 = c_nat(packed, qact, bias=bias)
-    assert float(np.max(np.abs(y_nat2 - y_native))) == 0.0
-
     port_flags = (
         ("-mno-avx512vnni", "-mno-avx512f", "-mno-avx2") if _IS_X86_64 else ()
     )
     c_port = qsched.compile_c(native=False, openmp=True, extra_flags=port_flags)
-    y_port = c_port(packed, qact, bias=bias)
-    assert float(np.max(np.abs(y_port - y_native))) == 0.0
 
-    # Verify cosine similarity against FP32 ground truth
-    ref_fp32 = X @ W.T + bias[None, :]
-    assert _cos_sim(y_c, ref_fp32) > 0.999
+    for nt, m, k in _W7A8_K16_SHAPES:
+        rng = np.random.default_rng(2000 + nt * 11 + m * 5 + k)
+        W = rng.standard_normal((m, k)).astype(np.float32)
+        X = rng.standard_normal((nt, k)).astype(np.float32)
+        bias = rng.standard_normal(m).astype(np.float32)
+
+        packed = qsched.pack_weights(W)
+        assert packed.layout.isl_proved is True
+        qact = qsched.quantize_activations(X)
+
+        y_native = qsched.run(packed, qact, bias=bias, executor="native")
+        y_c = qsched.run(packed, qact, bias=bias, executor="c")
+        assert y_c.shape == (nt, m)
+        if nt == 0:
+            continue
+        assert float(np.max(np.abs(y_c - y_native))) == 0.0
+
+        # Compiled callable direct invocation + portable scalar fallback (no SIMD)
+        y_nat2 = c_nat(packed, qact, bias=bias)
+        assert float(np.max(np.abs(y_nat2 - y_native))) == 0.0
+
+        y_port = c_port(packed, qact, bias=bias)
+        assert float(np.max(np.abs(y_port - y_native))) == 0.0
+
+        # Verify cosine similarity against FP32 ground truth
+        ref_fp32 = X @ W.T + bias[None, :]
+        assert _cos_sim(y_c, ref_fp32) > 0.999
 
 
 def test_c_w7a8_r4k_odd_k_gemv_and_q8_0_bit_exact_parity() -> None:

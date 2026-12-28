@@ -763,10 +763,9 @@ RUNS = [
 
 
 @pytest.mark.parametrize(("name", "packable"), RUNS)
-@pytest.mark.parametrize("storage", ["box", "packed"])
 @pytest.mark.parametrize("pack", [False, True])
 def test_each_kind_runs_on_the_c_target_and_agrees_with_the_native_run(
-    name: str, packable: tuple[str, ...], storage: str, pack: bool
+    name: str, packable: tuple[str, ...], pack: bool
 ) -> None:
     from loopty.backends.executor import LoopyExecutor
 
@@ -774,8 +773,10 @@ def test_each_kind_runs_on_the_c_target_and_agrees_with_the_native_run(
     schedule = Schedule(kernel)
     if pack:
         schedule = schedule.pack(*(getattr(kernel, array) for array in packable))
-    fact = LoopyExecutor().differential(kernel, schedule, _arguments(name, storage))
-    assert fact.status is Status.TESTED, fact.provenance
+    ex = LoopyExecutor()
+    for storage in ("box", "packed"):
+        fact = ex.differential(kernel, schedule, _arguments(name, storage))
+        assert fact.status is Status.TESTED, (storage, fact.provenance)
 
 
 def test_an_argument_in_another_box_runs_compiled_in_the_declared_one() -> None:

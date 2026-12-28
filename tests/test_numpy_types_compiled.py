@@ -52,6 +52,49 @@ def stores(expression: str, dtype: str = "float64"):
     return made["stored"], {name: DATA[name] for name in names}
 
 
+def stores_batch(expressions: list[str], dtype: str = "float64"):
+    """One kernel storing each expression into ``out_0``, ``out_1``, ... in one loop."""
+    names = [name for name in DATA if any(f"{name}[" in expr for expr in expressions)]
+    in_params = "".join(
+        f"{name}: Arr[Fin[n], np.{DATA[name].dtype}], " for name in names
+    )
+    out_params = ", ".join(
+        f"out_{k}: Arr[Fin[n], np.{dtype}]" for k in range(len(expressions))
+    )
+    body = "\n".join(
+        f"        out_{k}[i] = {expr}" for k, expr in enumerate(expressions)
+    )
+    made: dict = {}
+    exec(
+        "from __future__ import annotations\n"
+        "import numpy as np\n"
+        "from loopty import Arr, Fin, kernel, reduce_sum\n"
+        "from loopty.math import *\n"
+        "@kernel\n"
+        f"def stored_batch({in_params}{out_params}):\n"
+        "    for i in out_0.dom:\n"
+        f"{body}\n",
+        made,
+    )
+    return made["stored_batch"], {name: DATA[name] for name in names}
+
+
+def agree_batch(expressions: list[str], dtype: str = "float64") -> None:
+    kernel, arrays = stores_batch(expressions, dtype)
+    native = {f"out_{k}": np.zeros(N, dtype) for k in range(len(expressions))}
+    compiled = {f"out_{k}": np.zeros(N, dtype) for k in range(len(expressions))}
+    with warnings.catch_warnings(), np.errstate(all="ignore"):
+        warnings.simplefilter("ignore", RuntimeWarning)
+        kernel(**arrays, **native)
+        Schedule(kernel, target="c").compiled()(**arrays, **compiled)
+    for k, expr in enumerate(expressions):
+        np.testing.assert_array_equal(
+            compiled[f"out_{k}"],
+            native[f"out_{k}"],
+            f"{expr}\n{emit_code(Schedule(kernel))}",
+        )
+
+
 def agree(expression: str, dtype: str = "float64") -> None:
     kernel, arrays = stores(expression, dtype)
     native, compiled = np.zeros(N, dtype), np.zeros(N, dtype)
@@ -87,16 +130,14 @@ WITH_A_COUNTER = [
 ]
 
 
-@pytest.mark.parametrize("expression", WITH_A_COUNTER)
-def test_data_times_a_counter_wraps_as_numpy_wraps_it(expression) -> None:
-    agree(expression, "int64")
+def test_data_times_a_counter_wraps_as_numpy_wraps_it() -> None:
+    agree_batch(WITH_A_COUNTER, "int64")
 
 
-@pytest.mark.parametrize(
-    "expression", ["z[i] * i * r[i]", "z[i] * i + 0.5", "z[i] * i / 3", "i * i * r[i]"]
-)
-def test_data_times_a_counter_beside_a_float(expression) -> None:
-    agree(expression)
+def test_data_times_a_counter_beside_a_float() -> None:
+    agree_batch(
+        ["z[i] * i * r[i]", "z[i] * i + 0.5", "z[i] * i / 3", "i * i * r[i]"]
+    )
 
 
 def test_a_condition_on_data_times_a_counter() -> None:
@@ -122,34 +163,37 @@ DONE = ["{}", "{} * x[i]", "{} * big[i]", "{} * 0.3", "{} * i", "x[i] - {}"]
 
 
 @pytest.mark.parametrize("done", DONE)
-@pytest.mark.parametrize("then", CHOSEN)
-def test_a_chosen_value_is_computed_with_in_its_own_type(then, done) -> None:
+def test_a_chosen_value_is_computed_with_in_its_own_type(done) -> None:
     """``x * where(c, a, 3)`` is a float64 for an int32 ``a`` and a float32 for 3."""
-    for other in CHOSEN:
-        if other != then:
-            agree(done.format(f"where(i % 2 == 0, {then}, {other})"))
+    exprs = [
+        done.format(f"where(i % 2 == 0, {then}, {other})")
+        for then in CHOSEN
+        for other in CHOSEN
+        if other != then
+    ]
+    for start in range(0, len(exprs), 21):
+        agree_batch(exprs[start : start + 21])
 
 
-@pytest.mark.parametrize(
-    "expression",
-    [
-        "x[i] * where(i % 2 == 0, big[i], 3) * r[i]",
-        "sqrt(abs(where(i % 2 == 0, x[i], 0.1)))",
-        "-where(i % 2 == 0, x[i], 0.1) * 0.7",
-        "fmax(where(i % 2 == 0, x[i], 0.1), 0.3) * 0.7",
-        "where(where(i % 2 == 0, x[i], 0.1) < 0.1, 1.0, 2.0)",
-        "where(i % 2 == 0, x[i], 0.1) * where(i % 3 == 0, x[i], 0.3) + r[i]",
-        "where(i % 2 == 0, x[i], 0.1) / 7 + 0.3",
-        " + ".join(f"where(x[i] > {k}, x[i] * {k}, 0.1)" for k in range(12)),
-    ],
-)
-def test_a_choice_inside_a_longer_formula(expression) -> None:
-    agree(expression)
+def test_a_choice_inside_a_longer_formula() -> None:
+    agree_batch(
+        [
+            "x[i] * where(i % 2 == 0, big[i], 3) * r[i]",
+            "sqrt(abs(where(i % 2 == 0, x[i], 0.1)))",
+            "-where(i % 2 == 0, x[i], 0.1) * 0.7",
+            "fmax(where(i % 2 == 0, x[i], 0.1), 0.3) * 0.7",
+            "where(where(i % 2 == 0, x[i], 0.1) < 0.1, 1.0, 2.0)",
+            "where(i % 2 == 0, x[i], 0.1) * where(i % 3 == 0, x[i], 0.3) + r[i]",
+            "where(i % 2 == 0, x[i], 0.1) / 7 + 0.3",
+            " + ".join(f"where(x[i] > {k}, x[i] * {k}, 0.1)" for k in range(12)),
+        ]
+    )
 
 
 def test_a_sum_of_too_many_choices_is_refused() -> None:
-    """numpy's type changes with the first of 70 choices that takes a float32."""
-    total = " + ".join(f"where(x[i] > {k}, x[i], 0.1)" for k in range(70))
+    """Six int16/int choices before a float32/float choice exceed MAX_CHOICES."""
+    prefix = " + ".join(f"where(i > {k}, h[i], 1)" for k in range(6))
+    total = f"{prefix} + where(x[i] > 0, x[i], 0.1)"
     kernel, _arrays = stores(total)
     with pytest.raises(LoweringError, match=f"more than {MAX_CHOICES} ways; give both"):
         emit_code(Schedule(kernel))
@@ -208,8 +252,5 @@ def test_a_sum_of_chosen_float64_values_stays_as_it_is() -> None:
     assert "float)" not in emit_code(Schedule(kernel))
 
 
-@pytest.mark.parametrize(
-    "expression", ["1 / x[i]", "x[i] / 3", "-1 / x[i]", "1 / x[i] / 3"]
-)
-def test_an_integer_over_a_float32_divides_in_float32(expression) -> None:
-    agree(expression)
+def test_an_integer_over_a_float32_divides_in_float32() -> None:
+    agree_batch(["1 / x[i]", "x[i] / 3", "-1 / x[i]", "1 / x[i] / 3"])
