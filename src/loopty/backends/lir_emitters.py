@@ -51,6 +51,7 @@ from loopty.ir.lir import (
     LIRAtomic,
     LIRBarrier,
     LIRBinary,
+    LIRBufferSlice,
     LIRCall,
     LIRCast,
     LIRConst,
@@ -61,6 +62,7 @@ from loopty.ir.lir import (
     LIRKernelCall,
     LIRLet,
     LIRLoad,
+    LIRReturn,
     LIRSelect,
     LIRStmt,
     LIRStore,
@@ -247,7 +249,13 @@ def analyze_kernel_features(kernel: LIRKernel) -> KernelFeatures:
                 walk_stmts(stmt.body)
             elif isinstance(stmt, LIRKernelCall):
                 for arg in stmt.args:
-                    if not isinstance(arg, str):
+                    if isinstance(arg, LIRBufferSlice):
+                        walk_expr(arg.offset)
+                        for ix in arg.indices:
+                            walk_expr(ix)
+                        for ex in arg.extent:
+                            walk_expr(ex)
+                    elif not isinstance(arg, str):
                         walk_expr(arg)
                 note_type(stmt.result_dtype)
             elif isinstance(stmt, LIRAffineRegion):
@@ -255,6 +263,9 @@ def analyze_kernel_features(kernel: LIRKernel) -> KernelFeatures:
             elif isinstance(stmt, LIRBarrier):
                 uses_barriers = True
                 note_space(stmt.scope)
+            elif isinstance(stmt, LIRReturn):
+                if stmt.value is not None:
+                    walk_expr(stmt.value)
 
     note_type(kernel.return_type)
     for p in kernel.params:
@@ -1311,6 +1322,15 @@ class _OpenCLEmitter(_SplitComplexMixin):
                 )
                 out.append(f"{pad}barrier({fence});")
 
+            elif isinstance(stmt, LIRReturn):
+                if stmt.value is None:
+                    out.append(f"{pad}return;")
+                else:
+                    rpre: list[str] = []
+                    rc = self._emit_expr(stmt.value, rpre, pad)
+                    out.extend(rpre)
+                    out.append(f"{pad}return {rc};")
+
             else:
                 raise TypeError(
                     f"Unsupported LIRStmt in emit_opencl: {type(stmt).__name__}"
@@ -2032,6 +2052,15 @@ class _CUDAEmitter(_SplitComplexMixin):
                 if stmt.scope is AddressSpace.GLOBAL:
                     out.append(f"{pad}__threadfence();")
                 out.append(f"{pad}__syncthreads();")
+
+            elif isinstance(stmt, LIRReturn):
+                if stmt.value is None:
+                    out.append(f"{pad}return;")
+                else:
+                    rpre = []
+                    rc = self._emit_expr(stmt.value, rpre, pad)
+                    out.extend(rpre)
+                    out.append(f"{pad}return {rc};")
 
             else:
                 raise TypeError(
@@ -2879,6 +2908,15 @@ class _WasmCEmitter(_SplitComplexMixin):
             elif isinstance(stmt, LIRBarrier):
                 out.append(f"{pad}/* lir.barrier({stmt.scope.value}) */")
 
+            elif isinstance(stmt, LIRReturn):
+                if stmt.value is None:
+                    out.append(f"{pad}return;")
+                else:
+                    rpre = []
+                    rc = self._emit_expr(stmt.value, rpre, pad)
+                    out.extend(rpre)
+                    out.append(f"{pad}return {rc};")
+
             else:
                 raise TypeError(
                     f"Unsupported LIRStmt in emit_wasm_c: {type(stmt).__name__}"
@@ -3387,6 +3425,16 @@ class _WasmWATEmitter:
 
             elif isinstance(stmt, LIRBarrier):
                 out.append(f"{pad};; lir.barrier({stmt.scope.value})")
+
+            elif isinstance(stmt, LIRReturn):
+                raise LIRCapabilityError(
+                    self.kernel.name,
+                    "wasm-wat",
+                    [
+                        "LIRReturn is not supported in minimal WAT emitter; "
+                        "use emit_wasm_c()"
+                    ],
+                )
 
             elif isinstance(stmt, LIRAtomic):
                 raise LIRCapabilityError(

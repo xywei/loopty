@@ -18,6 +18,12 @@ from loopy.target import ASTBuilderBase
 from loopy.target.c import c_symbol_mangler, get_c_callables
 from pymbolic.mapper.stringifier import PREC_NONE
 
+from loopty.backends.lir_target._ast_passes import (
+    prune_unused_pure_lets as _prune_unused_pure_lets,
+)
+from loopty.backends.lir_target._ast_passes import (
+    sink_private_allocs_into_parallel_loops as _sink_private_allocs_into_parallel_loops,
+)
 from loopty.backends.lir_target.expr_mapper import (
     ExpressionToLIRExprMapper,
     coerce_expr,
@@ -41,6 +47,7 @@ from loopty.ir.lir import (
     LIRAtomic,
     LIRBarrier,
     LIRBinary,
+    LIRBufferSlice,
     LIRCall,
     LIRCast,
     LIRConst,
@@ -52,6 +59,7 @@ from loopty.ir.lir import (
     LIRLet,
     LIRLoad,
     LIRParam,
+    LIRReturn,
     LIRSelect,
     LIRStmt,
     LIRStore,
@@ -59,6 +67,7 @@ from loopty.ir.lir import (
     LIRUnary,
     LIRVar,
     LIRWhile,
+    _affine_linear_form,
     emit_c,
 )
 
@@ -189,9 +198,45 @@ class _LIRASTModule:
 
 
 def _add_one(expr: LIRExpr, idx_dt: LIRType) -> LIRExpr:
-    """Compute ``expr + 1`` for inclusive->half-open loop bound conversion."""
-    # Simplify common (-1 + x) + 1 -> x patterns before casting to idx_dt.
+    """Compute ``expr + 1`` for inclusive->half-open loop bound conversion.
+
+    Canonicalizes ISL ``loopy`` ternary min bounds like
+    ``(((expr - C) >= 0) ? (C - 1) : (expr - 1)) + 1`` directly into
+    ``min(C, expr)`` so downstream LIR passes (full-tile specialization,
+    register-accumulator promotion) match cleanly.
+    """
     raw = expr.expr if isinstance(expr, LIRCast) else expr
+    if isinstance(raw, LIRSelect):
+        t1 = _add_one(raw.then_val, idx_dt)
+        e1 = _add_one(raw.else_val, idx_dt)
+        if (
+            isinstance(raw.cond, LIRBinary)
+            and raw.cond.op == ">="
+            and isinstance(raw.cond.right, LIRConst)
+            and raw.cond.right.dtype.is_int
+            and not isinstance(raw.cond.right.value, bool)
+            and int(raw.cond.right.value) == 0
+        ):
+            cf = _affine_linear_form(raw.cond.left)
+            tf = _affine_linear_form(t1)
+            ef = _affine_linear_form(e1)
+            if cf is not None and tf is not None and ef is not None:
+                if (
+                    not tf[1]
+                    and tf[0] > 0
+                    and cf[1] == ef[1]
+                    and cf[0] == ef[0] - tf[0]
+                ):
+                    return LIRBinary("min", LIRConst(tf[0], idx_dt), e1, idx_dt)
+                if (
+                    not ef[1]
+                    and ef[0] > 0
+                    and {k: -v for k, v in cf[1].items()} == tf[1]
+                    and cf[0] == ef[0] - tf[0]
+                ):
+                    return LIRBinary("min", LIRConst(ef[0], idx_dt), t1, idx_dt)
+        return LIRSelect(raw.cond, t1, e1, idx_dt)
+    # Simplify common (-1 + x) + 1 -> x patterns before casting to idx_dt.
     if isinstance(raw, LIRBinary):
         if raw.op == "-" and isinstance(raw.right, LIRConst) and raw.right.value == 1:
             return coerce_expr(raw.left, idx_dt)
@@ -199,6 +244,17 @@ def _add_one(expr: LIRExpr, idx_dt: LIRType) -> LIRExpr:
             return coerce_expr(raw.left, idx_dt)
         if raw.op == "+" and isinstance(raw.left, LIRConst) and raw.left.value == -1:
             return coerce_expr(raw.right, idx_dt)
+        if (
+            raw.op == "+"
+            and isinstance(raw.left, LIRBinary)
+            and raw.left.op == "+"
+            and isinstance(raw.left.left, LIRConst)
+            and raw.left.left.value == -1
+        ):
+            # ((-1 + x) + y) + 1 -> x + y
+            return coerce_expr(
+                LIRBinary("+", raw.left.right, raw.right, raw.dtype), idx_dt
+            )
     e = coerce_expr(expr, idx_dt)
     if (
         isinstance(e, LIRConst)
@@ -319,12 +375,31 @@ def _rename_stmts(
             )
         elif isinstance(stmt, LIRKernelCall):
             new_args = tuple(
-                (cur.get(a, a) if isinstance(a, str) else _rename_expr(a, cur))
+                (
+                    cur.get(a, a)
+                    if isinstance(a, str)
+                    else (
+                        LIRBufferSlice(
+                            buffer=a.buffer,
+                            offset=_rename_expr(a.offset, cur),
+                            indices=tuple(_rename_expr(ix, cur) for ix in a.indices),
+                            extent=tuple(_rename_expr(ex, cur) for ex in a.extent),
+                        )
+                        if isinstance(a, LIRBufferSlice)
+                        else _rename_expr(a, cur)
+                    )
+                )
                 for a in stmt.args
             )
             out.append(replace(stmt, args=new_args))
         elif isinstance(stmt, LIRAffineRegion):
             out.append(replace(stmt, body=_rename_stmts(stmt.body, cur)))
+        elif isinstance(stmt, LIRReturn):
+            out.append(
+                LIRReturn(_rename_expr(stmt.value, cur))
+                if stmt.value is not None
+                else stmt
+            )
         else:
             out.append(stmt)
     return tuple(out)
@@ -397,6 +472,7 @@ def _flatten_to_lir_stmts(
                 LIRBarrier,
                 LIRKernelCall,
                 LIRAffineRegion,
+                LIRReturn,
             ),
         ):
             if isinstance(item, (LIRLet, LIRAlloc)):
@@ -512,6 +588,7 @@ def _collect_kernel_metadata(kernel: Any) -> dict[str, Any]:
         "no_alias_args": tuple(no_alias_args),
         "intrinsic_tags": tuple(intrinsics_used),
     }
+
 
 
 # ---------------------------------------------------------------------------
@@ -689,14 +766,49 @@ class LIRASTBuilder(ASTBuilderBase[Any]):
             passed_names = [arg.name for arg in kernel.args]
             written_names = kernel.get_written_variables()
 
-        params = tuple(
+        params_list = [
             self._arg_to_lir_param(
                 codegen_state,
                 arg_name,
                 is_written=(arg_name in written_names),
             )
             for arg_name in passed_names
-        )
+        ]
+        # Ensure any symbolic size variable referenced in a buffer param's shape
+        # (e.g. `m` in `src: Arr[Fin[m], Real]` for an indirect gather kernel) is
+        # included in `params` so verify_lir and C99 signatures stay well-scoped.
+        declared_names = {p.name for p in params_list}
+        idx_dt = loopy_dtype_to_lir(kernel.index_dtype)
+
+        def _collect_shape_vars(expr: LIRExpr, out_vars: list[str]) -> None:
+            if isinstance(expr, LIRVar):
+                if expr.name not in declared_names and expr.name not in out_vars:
+                    out_vars.append(expr.name)
+            elif isinstance(expr, LIRUnary):
+                _collect_shape_vars(expr.operand, out_vars)
+            elif isinstance(expr, LIRBinary):
+                _collect_shape_vars(expr.left, out_vars)
+                _collect_shape_vars(expr.right, out_vars)
+            elif isinstance(expr, LIRCast):
+                _collect_shape_vars(expr.expr, out_vars)
+
+        missing_shape_vars: list[str] = []
+        for param in params_list:
+            for dim in param.shape:
+                _collect_shape_vars(dim, missing_shape_vars)
+        for vname in missing_shape_vars:
+            arg_descr = kernel.arg_dict.get(vname)
+            has_dt = (
+                arg_descr is not None
+                and getattr(arg_descr, "dtype", None) is not None
+            )
+            v_dt = loopy_dtype_to_lir(arg_descr.dtype) if has_dt else idx_dt
+            params_list.append(
+                LIRParam(name=vname, dtype=v_dt, shape=(), readonly=True)
+            )
+            declared_names.add(vname)
+
+        params = tuple(params_list)
         meta = _collect_kernel_metadata(kernel)
         return (), LIRFunctionDecl(name=name_str, params=params, metadata=meta)
 
@@ -711,6 +823,8 @@ class LIRASTBuilder(ASTBuilderBase[Any]):
         del codegen_state, codegen_result, schedule_index
         declared = {p.name for p in function_decl.params}
         body_stmts = _flatten_to_lir_stmts(function_body, declared_in_scope=declared)
+        body_stmts = _sink_private_allocs_into_parallel_loops(body_stmts)
+        body_stmts = _prune_unused_pure_lets(body_stmts)
         lir_kernel = LIRKernel(
             name=function_decl.name,
             params=function_decl.params,

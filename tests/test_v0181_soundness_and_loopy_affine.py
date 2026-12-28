@@ -159,9 +159,17 @@ def test_reproducer_1_substitute_uses_loopy_and_returns_exact_values(
         fn(x, out)
         np.testing.assert_allclose(out, 2.0 * x + 1.0, atol=1e-13, rtol=1e-13)
 
-    # Defense in depth: LIR lowerer MUST refuse Schedule.substitute().
-    with pytest.raises(NotImplementedError, match="substitute"):
-        lower_schedule_to_lir(sched)
+    # v0.19.0 switchover: lower_schedule_to_lir now routes through loopy -> LIRTarget,
+    # cleanly eliminating the substituted temporary buffer with exact values!
+    lir_sub = lower_schedule_to_lir(sched)
+    assert verify_lir(lir_sub) == []
+    assert not any(isinstance(st, LIRAlloc) for st in lir_sub.body)
+    fn_lir_sub = sched.compile_c(backend="lir")
+    for size in (1, 4, 7, 64):
+        x = rng.standard_normal(size)
+        out = np.full(size, np.nan)
+        fn_lir_sub(x, out)
+        np.testing.assert_allclose(out, 2.0 * x + 1.0, atol=1e-13, rtol=1e-13)
 
     # Defense in depth: verify_lir MUST reject any LIRKernel that reads an
     # uninitialized local LIRAlloc buffer without ever writing it.
@@ -237,9 +245,21 @@ def test_reproducer_2_fuse_shift_uses_loopy_with_exact_boundary_values(
         np.testing.assert_allclose(a, 3.0 * x - 0.5, atol=1e-13, rtol=1e-13)
         np.testing.assert_allclose(b, 3.0 * x + 1.5, atol=1e-13, rtol=1e-13)
 
-    # Defense in depth: LIR lowerer MUST refuse shifted fusions.
-    with pytest.raises(NotImplementedError, match="shift"):
-        lower_schedule_to_lir(sched1)
+    # v0.19.0 switchover: lower_schedule_to_lir now routes through loopy -> LIRTarget,
+    # emitting exact ISL per-statement domain guards with zero OOB accesses!
+    lir_shift = lower_schedule_to_lir(sched1)
+    assert verify_lir(lir_shift) == []
+    fn_lir_shift = sched1.compile_c(backend="lir")
+    for size in (1, 2, 3, 8, 37):
+        x = rng.standard_normal(size)
+        t_lir = np.full(size, np.nan)
+        out_lir = np.full(size, np.nan)
+        fn_lir_shift(x, t_lir, out_lir)
+        np.testing.assert_allclose(t_lir, 2.0 * x, atol=1e-13, rtol=1e-13)
+        expected_out = np.zeros(size)
+        if size > 1:
+            expected_out[1:] = 2.0 * x[:-1] + 1.0
+        np.testing.assert_allclose(out_lir, expected_out, atol=1e-13, rtol=1e-13)
 
 
 # ---------------------------------------------------------------------------
