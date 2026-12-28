@@ -7,8 +7,8 @@
 // Listings are read from files that the tests run. Each entry of `evidence` below
 // names a file and a test, and the build fails when one of them is gone.
 
-#let version = "0.16.3"
-#let commit = "5a63e519"
+#let version = "0.18.0"
+#let commit = "ae99c1eb"
 
 #set document(title: "Checked schedules in Loopty", author: "The Loopty maintainers")
 #set page(paper: "a4", margin: (x: 26mm, y: 26mm), numbering: "1")
@@ -38,7 +38,7 @@
     "tests/test_schedule.py", "test_the_dependences_are_reconciled_with_the_flow_module"),
   mixedops: ("Updates by different operators on one cell do not commute",
     "src/loopty/ir/term.py", "def commuting_op",
-    "tests/test_mixed_op_commutativity.py", "test_mixmax_reproducer_refuses_illegal_interchange"),
+    "tests/test_devex_startup_and_soundness.py", "test_mixmax_reproducer_refuses_illegal_interchange"),
   sizedep: ("Two updates of a cell that a size names are found",
     "src/loopty/schedule/dependences.py", "def _updates",
     "tests/test_schedule.py", "test_a_dependence_through_a_cell_a_size_names_is_found"),
@@ -55,34 +55,34 @@
     "src/loopty/schedule/space.py", "def _time_map",
     "tests/test_schedule.py", "test_running_a_loop_that_carries_a_dependence_in_parallel_is_rejected"),
   permap: ("Maps per statement are checked together",
-    "src/loopty/schedule/schedule.py", "def _moved",
+    "src/loopty/schedule/_loop_passes.py", "def _moved",
     "tests/test_schedule.py", "test_maps_per_statement_are_checked_together_across_the_statements"),
   intact: ("A refused step leaves its schedule as it was",
-    "src/loopty/schedule/schedule.py", "def _commit",
+    "src/loopty/schedule/_commit_passes.py", "def _commit",
     "tests/test_schedule.py", "test_a_rejected_step_leaves_the_schedule_it_came_from_intact"),
   fuse: ("A fusion that runs a dependence backwards is refused, with the least shift that is accepted",
     "src/loopty/schedule/storage_ops.py", "def _fuse",
     "tests/test_fusion.py", "test_a_fusion_that_runs_a_dependence_backwards_is_refused_with_the_pair"),
   threads: ("Host threads: a dependence between two iterations is refused",
-    "src/loopty/schedule/schedule.py", "def _check_host_iterations",
+    "src/loopty/schedule/_commit_passes.py", "def _check_host_iterations",
     "tests/test_host_parallel.py", "test_a_dependence_between_iterations_is_refused_with_the_pair"),
   items: ("Device axes: a dependence between two work items is refused",
-    "src/loopty/schedule/schedule.py", "def _first_crossing",
+    "src/loopty/schedule/_witness_passes.py", "def _first_crossing",
     "tests/test_work_items.py", "test_a_stencil_step_on_two_work_items_is_refused"),
   fence: ("A work-group exchange without its fence is refused",
     "src/loopty/verify/cooperative.py", "def verify_local_barriers",
     "tests/test_cooperative.py", "test_later_steps_reject_missing_backend_fence"),
   atomic: ("Updates in no order are refused until the array is atomic",
-    "src/loopty/schedule/schedule.py", "def _concurrent_updates",
+    "src/loopty/schedule/_witness_passes.py", "def _concurrent_updates",
     "tests/test_scatter.py", "test_updates_in_no_order_are_refused_until_atomic_on_c"),
   exact: ("An exact sum is not run in parallel pieces",
-    "src/loopty/schedule/schedule.py", "def _tag(",
+    "src/loopty/schedule/_parallel_passes.py", "def _tag(",
     "tests/test_schedule.py", "test_tagging_a_piece_of_an_exact_reduction_in_parallel_is_rejected"),
   tree: ("An exact sum is not summed in a tree",
     "src/loopty/schedule/schedule.py", "def realize",
     "tests/test_schedule.py", "test_a_tree_over_an_exact_accumulation_is_rejected"),
   splitsum: ("A split sum adds its terms in the old order",
-    "src/loopty/schedule/schedule.py", "def _split_reduction",
+    "src/loopty/schedule/_loop_passes.py", "def _split_reduction",
     "tests/test_schedule.py", "test_a_split_sum_adds_its_terms_in_order"),
   lost: ("A rewrite that loses an instance is refused",
     "src/loopty/schedule/rewrites.py", "class _Check",
@@ -130,10 +130,10 @@
     "src/loopty/verify/isl_quota.py", "def isl_quota",
     "tests/test_isl_quota.py", "test_oracle_returns_unproved_on_quota_exceeded_and_recovers"),
   quotacast: ("A cast whose bijection question ran out of quota is refused as undecided",
-    "src/loopty/schedule/schedule.py", "bijective_unproved",
+    "src/loopty/schedule/_commit_passes.py", "bijective_unproved",
     "tests/test_isl_quota.py", "test_schedule_bijective_quota_exceeded_is_undecided_not_refuted"),
   quotaorder: ("The same for the order question of a cast",
-    "src/loopty/schedule/schedule.py", "monotone_unproved",
+    "src/loopty/schedule/_commit_passes.py", "monotone_unproved",
     "tests/test_isl_quota.py", "test_schedule_monotone_quota_exceeded_is_undecided_not_refuted"),
   warn: ("A build that rests on an undecided fact warns once",
     "src/loopty/verify/decided.py", "def check_basis",
@@ -153,10 +153,10 @@
   cudamatch: ("CUDA attention emitters refuse a kernel with other arithmetic",
     "src/loopty/backends/cuda/_template_match.py", "def match_attention",
     "tests/test_cuda_templates_refuse_other_kernels.py", "test_an_emitter_refuses_another_kernel"),
-  readback: ("A changed C text is refused",
+  readback: ("A changed C text from Loopy is refused",
     "src/loopty/verify/read_back.py", "def read_back",
     "tests/test_read_back.py", "test_a_changed_c_is_refused"),
-  readtarget: ("Other targets are not read back",
+  readtarget: ("The older reader does not take other targets",
     "src/loopty/verify/read_back.py", "def read_back",
     "tests/test_read_back.py", "test_another_target_is_not_read_back"),
   certified: ("Lean certifies a skew followed by a tile, for all sizes",
@@ -166,7 +166,7 @@
     "verified/Certificate.lean", "theorem reorders_sound",
     "tests/test_certificate.py", "test_lean_refuses_a_changed_map"),
   nolean: ("Without Lean nothing is certified",
-    "src/loopty/schedule/schedule.py", "def certify",
+    "src/loopty/schedule/_compile_passes.py", "def certify",
     "tests/test_certificate.py", "test_without_lean_nothing_is_certified"),
   table: ("The table of certified steps agrees with the code",
     "docs/lean-meaning.md", "### Every transform",
@@ -186,6 +186,72 @@
   models: ("A planted error in a memory plan is found by its model",
     "verified/plan_models.py", "def ",
     "tests/test_plan_models.py", "test_a_planted_error_is_found"),
+  claims: ("A gate takes a decided fact, not a claim",
+    "src/loopty/verify/decided.py", "class DecidedFact",
+    "tests/test_soundness_s2.py", "test_claim_rejected_across_all_gating_apis"),
+  waiver: ("A schedule records what was waived and why",
+    "src/loopty/schedule/schedule.py", "def waive",
+    "tests/test_soundness_s2.py", "test_schedule_waive_records_in_report_and_survives_retarget"),
+  storageonly: ("A refusal says when only the reuse of storage forbids the step",
+    "src/loopty/schedule/values.py", "def rename_schedule",
+    "tests/test_value_vs_storage_deps.py", "test_storage_only_refusal_reports_reason_and_succeeds_after_rename"),
+  minimal: ("The value dependences agree with a brute force count on random kernels",
+    "src/loopty/schedule/values.py", "def minimal_order",
+    "tests/test_value_vs_storage_deps.py", "test_minimal_order_matches_brute_force_on_random_kernels"),
+  finals: ("A renaming that loses the final values of an argument is refused",
+    "src/loopty/schedule/rewrites.py", "def renaming",
+    "tests/test_value_vs_storage_deps.py", "test_rewrite_gate_refuses_buggy_rename_that_loses_parameter_final_values"),
+  narrowhalo: ("An MPI halo that is too narrow is refused with the read",
+    "src/loopty/verify/mpi_halo.py", "def check_mpi_halo_soundness",
+    "tests/test_mpi_halo_soundness_992.py", "test_1d_stencil_narrow_halo_refused_with_witness_and_wide_halo_exact"),
+  mpicarried: ("A dependence along the divided axis is refused for any halo",
+    "src/loopty/verify/mpi_halo.py", "def check_mpi_halo_soundness",
+    "tests/test_mpi_halo_soundness_992.py", "test_running_sum_along_divided_axis_refused_for_any_halo"),
+  mpiunknown: ("With a subscript that is not affine the halo is undecided",
+    "src/loopty/verify/mpi_halo.py", "def check_mpi_halo_soundness",
+    "tests/test_mpi_halo_soundness_992.py", "test_non_affine_subscript_is_undecided_not_decided_and_supports_strict_waive"),
+  l2contract: ("Lean certifies a window",
+    "verified/Remap.lean", "theorem same_memory",
+    "tests/test_proof_l2_certificates.py", "test_lean_certifies_contract_scalar_and_modulo"),
+  l2rename: ("Lean certifies a renaming",
+    "verified/Remap.lean", "theorem same_memory",
+    "tests/test_proof_l2_certificates.py", "test_lean_certifies_rename_privatize_and_split"),
+  l2batch: ("Lean certifies a batch",
+    "verified/Batch.lean", "theorem same_memory",
+    "tests/test_proof_l2_certificates.py", "test_lean_certifies_batch_symbolic_and_literal"),
+  l2atomic: ("Lean certifies atomic updates in exact arithmetic",
+    "src/loopty/schedule/certificate.py", "self.atomic",
+    "tests/test_proof_l2_certificates.py", "test_lean_certifies_atomic_in_exact_arithmetic"),
+  l2refuses: ("Lean refuses a window certificate with a clobber",
+    "verified/Remap.lean", "theorem same_memory",
+    "tests/test_proof_l2_certificates.py", "test_lean_refuses_tampered_contract_clobber"),
+  rounding: ("A regrouped sum gets a bound on its rounding difference",
+    "src/loopty/schedule/certificate.py", "class RoundingBound",
+    "tests/test_certify_rounding_bounds.py", "test_certify_reports_proved_bound_for_reordered_sum_and_dot"),
+  defaultc: ("The default C build falls back to Loopy when it cannot lower a kernel",
+    "src/loopty/backends/c_cache.py", "class LIRCFallbackNeeded",
+    "tests/test_presets_and_c_cache.py", "test_transparent_loopy_fallback_and_explicit_backend_opt_in"),
+  lirrefuted: ("The default C build refuses a schedule with a refuted fact",
+    "src/loopty/schedule/_compile_passes.py", "def compile",
+    "tests/test_lir_transformed_schedule.py", "test_proof_gate_refuses_refuted_schedule_on_lir_path"),
+  newreader: ("A changed loop bound in the default C text is refused",
+    "src/loopty/verify/c_readback.py", "def verify_c_readback",
+    "tests/test_proof_l3_c_readback.py", "test_tamper_02_altered_loop_upper_bound_refused"),
+  lirsteps: ("A fission on the imperative form is refused for two kinds of conflict",
+    "src/loopty/ir/lir_schedule.py", "def fission",
+    "tests/test_lir_schedule.py", "test_fission_refuses_backward_and_waw_dependences"),
+  halfwindow: ("The half precision template takes its window from the kernel",
+    "src/loopty/backends/c_isa_simd.py", "def compile_c_bf16_flash_attention",
+    "tests/test_c_bf16_flash_attention.py", "test_bf16_flash_attention_sliding_window_infers_window_size"),
+  halfother: ("The same template refuses loops without the parts of attention",
+    "src/loopty/verify/tcb_gate.py", "flash_attention",
+    "tests/test_c_bf16_flash_attention.py", "test_bf16_flash_attention_refuses_non_attention_matching_loops"),
+  wasmterm: ("WebAssembly: some patterns are recognized from the kernel, not from C text",
+    "src/loopty/backends/wasm/recognize.py", "def ",
+    "tests/test_wasm_zero_glue_kernels.py", "test_structured_wasm_lowering_invariant_to_operand_order_and_casts"),
+  unrolled: ("An unrolled loop whose guard names only the outer loop is built",
+    "src/loopty/schedule/_loop_passes.py", "def unroll",
+    "tests/test_unrolled_loops.py", "test_unroll_with_outer_only_guard_on_inner_loop"),
 )
 
 #for (key, (claim, file, symbol, test-file, test)) in evidence {
@@ -239,7 +305,9 @@
   sizes left open. The Integer Set Library answers it. A step that fails is refused, usually
   with a counterexample: two statement instances, with numbers, that would run in the wrong
   order. Steps that rebuild expressions are checked less completely, and some of them rest on
-  a reason that the caller gives.
+  a reason that the caller gives. A checked schedule still has to become a program. Release
+  0.18.0 does this for C with a new code generator of its own, and we found cases where that
+  program does not do what the checked schedule says.
   This report says which steps are checked and by what, and gives each obligation as a
   formula. It says what has to be trusted, and lists the gaps we know. It does not discuss
   speed.
@@ -292,7 +360,7 @@ returns a new schedule, or raises an error and leaves the old one as it was#ev("
 a failed check the error is usually an `IllegalCast`. So a schedule is a list of steps, and
 each step had its check when it was added. @tab-steps says which check.
 
-There are two kinds of steps, and they are checked in two ways.
+Most steps are of two kinds, and they are checked in two ways.
 
 + A *cast* keeps the statements and moves their instances. It splits, tiles, skews, reorders
   or fuses loops, or puts them on hardware. @sec-casts has its obligations.
@@ -300,7 +368,8 @@ There are two kinds of steps, and they are checked in two ways.
   has to hand in a record of where each new statement comes from. @sec-rewrites says what is
   checked of it.
 
-Steps that only change where values are stored are in @sec-storage.
+Steps that only change where values are stored are in @sec-storage. A third, newer kind works on
+the code after lowering and has weaker checks. @sec-lirsteps is about it.
 
 = Instances, time and dependences <sec-model>
 
@@ -346,6 +415,14 @@ is used alone, and the fact says so. A subscript that is not affine, such as
 dependences, so it can refuse a legal step. It does not accept an illegal one for that
 reason. Sizes may occur in subscripts#ev("sizedep").
 
+*Values and storage.* A dependence can be there for one of two reasons. A *value dependence* goes
+from the write of a value to a read of that value. A *storage dependence* is only there because a
+cell is used again. The casts check both, since the program uses the storage as it is written. When
+only storage dependences forbid a step, the message says so and names the array. The step `rename`
+gives the array new cells, and the refused step can then be tried again#ev("storageonly").
+`minimal_order()` prints the two kinds apart. A test compares the value dependences with a brute
+force count on random kernels#ev("minimal").
+
 If the kernel declares that the entries of `col` are distinct, isl may use that.
 
 Two assumptions are built in. Different array arguments are taken not to overlap. Whoever
@@ -354,7 +431,7 @@ trace, so a fault in the trace is not seen by comparing them.
 
 = Checks on casts <sec-casts>
 
-Every cast passes through one function, `_commit` in `src/loopty/schedule/schedule.py`. It
+Every cast passes through one function, `_commit` in `src/loopty/schedule/_commit_passes.py`. It
 asks the questions below: first the bijection, then the order, then work items, host loops and
 updates. The first two answers become *facts* with a status, and the schedule keeps them. So do
 a barrier that was found and a change of the exactness class. The other checks leave a fact
@@ -367,7 +444,8 @@ and injective:
 $ forall p, forall a in I_k (p): |M_(k+1)(a)| = 1, quad
   forall a != b in I_k (p): M_(k+1)(a) inter M_(k+1)(b) = emptyset. $ <eq-bij>
 Here $M(a)$ is the set of images of $a$, and $I_k$ is the image of $I$ after $k$ steps. Isl
-answers with the sizes as parameters. A map that sends two instances to one place is refused
+answers with the sizes as parameters. For a step that moves nothing, such as a change of the nesting
+of loops, the question is skipped. A map that sends two instances to one place is refused
 with the two instances#ev("collapse"). A map that misses one is refused as
 well#ev("misses").
 
@@ -449,9 +527,8 @@ An author can declare a sum exact. A step that would regroup it is refused. This
 tree sum#ev("tree") and a parallel piece of a sum#ev("exact"). Splitting the loop of a sum and
 keeping the pieces in order changes nothing, and is accepted#ev("splitsum").
 
-No error bound comes with `reassoc`. It says that the result may differ by rounding. It does
-not say by how much. Work on such bounds (#issue(755)) is on the main branch. It is not in this
-release.
+The class `reassoc` says that the result may differ by rounding. It does not say by how much. For some
+sums `certify()` gives a bound (@sec-lean).
 
 = Checks on rewrites <sec-rewrites>
 
@@ -495,7 +572,8 @@ rewrite must be stored before they are read.
 saw before:
 $ forall r': quad o("last write before" r' "in the new kernel")
   = "last write before" o(r') "in the old kernel". $ <eq-flow>
-Two values that are both still needed may not share a cell#ev("share").
+Two values that are both still needed may not share a cell#ev("share"). The same is asked of an array
+that was renamed. An array of the caller must also end with the same final values#ev("finals").
 
 *Law.* An expression that changed needs a reason#ev("law"). The laws are:
 
@@ -586,42 +664,70 @@ their own comparisons within a bound.
     [`on_groups`, `on_items`], [@eq-mono, @eq-item, fences for scratch], [certified, without barriers],
     [`parallel_for`], [@eq-bij, @eq-mono, @eq-item], [certified, unless the launch chooses the size],
     [`tag`], [@eq-mono, and @eq-host or @eq-item by the tag], [certified],
+    [`fuse_stages`], [those of `fuse` and `contract`], [certified, with exceptions],
     [`auto_tile`], [those of the steps it takes], [certified, unless it packs],
     [`with_host_isa`, `retarget`], [no instance moves; the steps are replayed], [certified],
     [`assume`], [none; the condition is checked at each call], [a premise],
-    [`atomic`, `realize`, `split_reduce`, `parallel_reduce`], [exactness, concurrent updates], [tested],
+    [`atomic`], [exactness, concurrent updates], [certified, exact arithmetic],
+    [`realize`, `split_reduce`, `parallel_reduce`], [exactness, concurrent updates], [tested],
+    [`batch`], [@eq-cover, @eq-order, for each member of the batch], [certified],
+    [`rename`], [@eq-cover, @eq-order, @eq-flow, final values], [certified],
     [`expand_reduction`], [@eq-cover, @eq-order], [certified; exact arithmetic if regrouped],
     [`tile_waterfall`], [@eq-cover, @eq-order, @eq-flow, law `same`], [tested],
     [`fold_symmetric`, `split_complex`], [@eq-cover, @eq-order; the values rest on the law `decided`], [tested],
     [`ring_buffer`], [as above for its copy step, then those of `contract`], [tested],
     [`quantize_storage`], [@eq-cover, @eq-order; the values rest on the law `bounded`], [tested],
     [`cache_private`, `cache_local`], [@eq-cover, @eq-order, @eq-flow for the copy], [tested],
-    [`contract`], [definedness, @eq-clobber], [tested],
+    [`contract`], [definedness, @eq-clobber], [certified],
     [`alias_scratchpads`, `substitute`], [live ranges; unchanged inputs], [tested],
     [`rewrite`], [record check with the law `decided`; with `into=` only `derived`], [tested],
     [`quantize`], [`derived`; dense domains, no overflow of the integer sum, an error bound], [tested],
     [`sparsify_table`], [`derived`; compared within a bound], [tested],
+    [`fission`, `stage_gather`, `hoist_invariant`, `chunk_ragged`, `parallelize_disjoint`],
+      [rules on the code, without isl (@sec-lirsteps)], [tested],
     [`mma_tile`, `swizzle_local`, `warp_specialize`], [the gate of @sec-gate for `mma_tile`; needs a CUDA device to run], [not covered],
     table.hline(),
   )),
 ) <tab-steps>
 
+== Steps on the lowered code <sec-lirsteps>
+
+Loopty has a second form of a program, an imperative one with loops, conditions, loads and stores. The
+source calls it LIR. The default C build goes through it (@sec-builds). Kernels that the affine model
+cannot describe, for example with a `while` loop or with rows of different lengths, start there.
+
+Some steps work on this form: `fission`, `stage_gather`, `hoist_invariant`, `chunk_ragged`,
+`parallelize_disjoint` and `optimize_lir`. They do not pass through `_commit` or `rewritten`, and isl is
+not asked. Each has its own rule in `src/loopty/ir/lir_schedule.py`, which compares names and
+subscripts in the code. `fission`, for example, looks for a value that the second part stores and the
+first part reads, and for a cell that both store#ev("lirsteps"). The record of such a step says
+`structural-checked`. `parallelize_disjoint` refuses an indirect store, unless the caller hands in a
+contract that the stores do not meet. The contract is not checked.
+
+These rules are weaker than the checks on casts, and two of them accept wrong programs. We give the cases
+in @sec-gaps. After `optimize_lir` or another of these steps, a schedule stays in this form. Its later
+steps, `fuse` among them, then use these rules too, under the same name.
+
 == Code around the schedule <sec-around>
 
-Some parts of the repository are near this path and not on it. A plain `compiled()` uses none of
-them.
+Some parts of the repository are near this path and not on it.
 
 - *MPI.* `distribute_mpi` wraps a finished schedule, and runs its kernel on the part of the data that
-  each rank has. It acts only when it is called. Isl checks, for the given sizes, that the ranks share the index range
-  without gaps and overlaps, and that the declared halo is sent and received. By default these checks
-  are made at each run. They do not look at the subscripts of the kernel. Whether the halo is wide
-  enough, and whether the kernel can be cut along this axis at all, is the caller's claim.
+  each rank has. When it is called, isl compares the reads and writes of the kernel with the
+  declared halo, for all sizes. A read beyond the halo is refused with the instance and the
+  cell#ev("narrowhalo"). A dependence along the divided axis is refused for any
+  halo#ev("mpicarried"). If a subscript is not affine, the answer is undecided and gives a warning, or a
+  refusal in strict mode#ev("mpiunknown"). Before a run, isl also checks for the given sizes that the
+  ranks share the index range without gaps and overlaps, and that the halo is sent and received. One
+  thing is not looked at. Each rank runs the kernel with its own loop counter and its own size. A kernel
+  that uses the counter or the size as a number then computes something else (@sec-gaps).
 - *Search.* `loopty.perf.evolve` proposes steps, and takes them through the methods of @tab-steps.
-  The search with e-graphs is an experiment in `benchmarks/experiments`. It is not part of the
-  installed package, and needs a separate library.
-- *Not in this release.* The main branch has newer parts: an intermediate representation with
-  emitters that do not use Loopy, an e-graph optimizer inside the package, and an optimizer loop on
-  top of them. Version 0.16.3 has none of them, and this report says nothing about them.
+  `loopty.perf.rsi_loop` proposes other expressions. It checks them by running, and with a proof of
+  equality from an e-graph. `loopty.derive.egraph_opt` makes a kernel from such expressions. It hands in
+  a record with the law `decided` or falls back to `derived`, so @sec-rewrites says what that is worth.
+- *Libraries.* `Schedule` can also be built into a library of C or WebAssembly code ahead of time. The
+  steps before that are checked as here. We did not look at what such a library checks when it is
+  called.
 
 = A worked example <sec-example>
 
@@ -703,8 +809,8 @@ facts, two for each step#ev("skewed"):
 
 *After the check.* The schedule is lowered to C, compiled and run. The result is compared with
 the native run of the kernel, and the difference is zero here#ev("native"). That line has the
-status `tested`. The C text can also be read back and compared with the schedule
-(@sec-readback). It was accepted for this schedule when we ran it for this report.
+status `tested`. The C text can also be read back (@sec-readback). For this schedule both readers
+accepted their text when we ran them for this report, and Lean certified the two steps.
 
 Other steps on the same kernel go both ways. `parallel(jacobi.t)` fails, since time carries the
 dependences. `parallel(jacobi.i)` on host threads is accepted, since both distances have
@@ -721,16 +827,28 @@ Isl can need exponential time. The two questions of a cast, @eq-bij and @eq-mono
 a quota of operations, 1,500,000 by default. The oracle returns "unproved" when the quota runs
 out, and does not call the statement false#ev("quota"). For a step of a schedule, anything but a
 clear yes is a refusal. A step is never accepted because the solver gave up. The fact of such a
-refusal has the status `assumed` and the outcome `undecided`, with the time limit as its cause.
+refusal is `undecided`, with the time limit as its cause.
 The message names the quota and how to raise it#ev("quotacast", "quotaorder"). The record check of
 a rewrite asks isl directly, without this quota.
 
-A kernel also has facts of its own, for example that its reads are in bounds. If one of them
-is undecided, the build goes on and warns once, with the line and the cause#ev("warn"). An
-access that isl could not decide is checked by the compiled call when it runs, for the arrays
-it gets#ev("callchecks"). In strict mode, `LOOPTY_STRICT=1`, a build on an undecided fact is
-refused until the author waives it by name and gives a reason#ev("strict"). Strict mode is off
-by default in the version described here.
+A kernel also has facts of its own, for example that its reads are in bounds. In the code a *claim*,
+which anyone can write down, has another type than a *decided fact*, which only an oracle can make. The
+places that rest on a fact take the second and refuse the first#ev("claims"). An undecided fact keeps
+its reason: not affine, a time limit, an exception, or no solver.
+
+If a fact of the kernel is refuted, the build is refused. If one is undecided, the build goes on and
+warns once, with the line and the cause#ev("warn"). In strict mode, `LOOPTY_STRICT=1` or
+`strict_soundness=True`, such a build is refused until the author waives the fact by name and gives a
+reason#ev("strict"). The schedule keeps the waiver with its reason#ev("waiver"). *Strict mode is off by
+default.* The warning of release 0.18.0 still says that "loopty 0.17 refuses such a build". It does not.
+
+A waiver is stronger than its name suggests. It is meant for undecided facts, but the author can also
+waive one that isl has refuted. We waived an access that isl had shown to be out of bounds. The default
+C build then compiled the kernel, and the call read behind the array.
+
+What happens to an undecided access when the kernel is called depends on how it was built. A kernel from
+`compiled()` checks it at each call, for the arrays it gets#ev("callchecks"). The default C build does
+not (@sec-builds).
 
 A refused step has a witness when isl gave one, or when a native run on the example inputs
 found one#ev("witness"). A refusal without numbers is possible. It then says why. For a
@@ -740,7 +858,8 @@ instances could share a cell, and with the real data they may not.
 = What has to be trusted <sec-trust>
 
 "Checked" is only as good as the code between the question and the machine. @tab-trust lists
-that code. The first four rows matter for every schedule.
+that code. The first two rows and the row on compilers matter for every schedule. Of the two rows on
+code generation, one applies (@sec-builds).
 
 #figure(
   caption: [The trusted base, and what guards each part.],
@@ -754,10 +873,16 @@ that code. The first four rows matter for every schedule.
       [two computations that share the trace; random kernels; definitions of library kernels],
     [isl, Loopty's fast paths, the verdict cache on disk], [a wrong "yes" for a step],
       [tests; Lean for the steps it certifies, if asked],
-    [Loopy: lowering and instruction order], [code that runs another order than the checked one],
-      [comparison with the native run; for plain C the read-back],
+    [Loopty's own C path: lowering, optimizer, printer, the library cache on disk],
+      [code that does something else than the checked schedule],
+      [comparison with the native run in some tests; the new reader guards the printer only],
+    [Loopy: lowering and instruction order, for `compiled()`, OpenCL and CUDA],
+      [code that runs another order than the checked one],
+      [comparison with the native run; for plain C the older reader, if asked],
     [C, OpenCL, CUDA compilers, drivers, hardware], [a miscompiled kernel],
       [some known faults are listed in `docs/compiler-faults.md`; tests],
+    [Rules for steps on the lowered code (@sec-lirsteps)], [a wrong step is accepted], [tests],
+    [Contracts and waivers], [a false reason is believed], [nothing; the record keeps the reason],
     [Templates], [code for another kernel than the given one], [the gate of @sec-gate],
     [Laws `decided` and `bounded`], [a wrong expression in a rewrite], [the named method; random kernels],
     [Lean's kernel, the C reader, the certificate writer], [a wrong certificate or acceptance],
@@ -771,17 +896,60 @@ Loopty has fast paths for simple shapes in `src/loopty/verify/isl_fastpaths.py`,
 isl's verdicts on disk between runs. Both are part of the trusted base. A wrong entry in the
 cache would be believed.
 
-*The code generator.* Loopy lowers the scheduled kernel @loopy. Our checks are about the
-schedule. That the code has this schedule is a separate claim. Loopy has its own dependence
-rules and barrier insertion. Loopty reads the instruction order it produces for the fences of
-@sec-casts, but does not prove that the text matches. In one place Loopty edits the generated
-loops itself. A `while_bounded` loop runs to a fixed bound in the schedule, with a flag that turns
-the later steps off. The code generator adds an early exit, and finds the place by the name of
-that flag.
+*Loopy.* Where Loopy lowers the scheduled kernel @loopy, that the code has this schedule is a separate
+claim. Loopy has its own dependence rules and barrier insertion. Loopty reads the instruction order it
+produces for the fences of @sec-casts, but does not prove that the text matches. In one place Loopty
+edits the generated loops itself. A `while_bounded` loop runs to a fixed bound in the schedule, with a
+flag that turns the later steps off. The code generator adds an early exit, and finds the place by the
+name of that flag.
 
 *The compiler.* Compilers have faults, and Loopty has met some. For one, a GCC pass that
-splits loops returned wrong numbers for a correct C program (#issue(777)). Loopty now builds
-around the known cases. It cannot know the others.
+splits loops returned wrong numbers for a correct C program (#issue(777)). The builds through Loopy
+look for the known cases and pass a flag that avoids them. The default C build of 0.18.0 does not pass
+that flag. We did not hit the fault there with three kernels of the kind that had it. Nobody can know
+the other faults.
+
+== Two ways to a C program <sec-builds>
+
+Release 0.18.0 has two paths from a checked schedule to C, and they do not guard the same things.
+
+- `compiled()` lowers the schedule with Loopy, as before. OpenCL and CUDA always go this way. So does
+  `compile_c()` by default.
+- `compile()` is the new default. It lowers the schedule to Loopty's own LIR, simplifies that, prints C
+  and keeps the built library on disk. Loopy is not used. If the lowering cannot take the kernel, the
+  build falls back to `compiled()`#ev("defaultc").
+
+Both refuse a schedule with a refuted fact#ev("lirrefuted"), unless it is waived. @tab-builds has the
+differences.
+
+#figure(
+  caption: [The two C builds in release 0.18.0. We tried most rows with small kernels.],
+  text(size: 8.6pt, table(
+    columns: (1.5fr, 1fr, 1.2fr),
+    align: left,
+    table.hline(),
+    table.header([], [*`compiled()`*], [*`compile()`, default path*]),
+    table.hline(stroke: 0.4pt),
+    [Shapes of the arguments], [checked at each call], [*not checked*],
+    [Overlap of an output with another array], [refused at the call], [*not checked*],
+    [Index arrays declared as `Fin[m]`], [checked at the call], [checked at the call],
+    [An access that isl could not decide], [checked at the call], [*not checked*; the build warns],
+    [`assume(...)`], [checked at each call], [the build is refused],
+    [C text compared, if asked], [with the schedule], [with the LIR],
+    [Flag against the known GCC fault], [passed], [*not passed*],
+    [Random and library kernels in the test suite], [yes], [almost none],
+    table.hline(),
+  )),
+) <tab-builds>
+
+The rows on arguments matter. A kernel from `compile()` takes an array that is too short without a
+word, and then reads or writes outside it. In our trial it wrote into the memory behind the array.
+
+The fallback gives no message either. The type of the result shows it: `CachedLIRCKernel` is the new
+path, `Compiled` and `PolymorphicCompiled` are Loopy. Requests are lost on the way. We called
+`compile(verify_readback="strict", certify=True)` on a kernel with a generic number type. It fell back,
+and nothing was read back or certified, and nothing said so. With `backend="lir"` there is no fallback,
+and the build raises an error.
 
 == Templates and the default-deny gate <sec-gate>
 
@@ -801,16 +969,17 @@ each inside its box#ev("gatetakes"). A strict triangle, an even-odd mask, a guar
 inside a sum, or a union of domains is refused with the constraint that was not
 recognized#ev("gatedenies"). There is no "close enough".
 
-The gate has a clear limit: *it compares domains, not arithmetic*. A kernel with a box domain
-passes, whatever it computes. The CUDA emitters for attention therefore also match the
-statements of the kernel against the formula of the template, and refuse another
-one#ev("cudamatch"). Not every
-template does that. We tried it for this report. The C template for half-precision attention,
-`compile_c_bf16_flash_attention`, accepted a quantized dot-product kernel and a matrix addition,
-and returned its attention routine for both. It is one of the gaps in @sec-gaps.
+The gate has a clear limit: *it compares domains, and only for some templates arithmetic*. A kernel with
+a box domain passes the domain check, whatever it computes. The CUDA emitters for attention also match
+the statements of the kernel against the formula of the template, and refuse another
+one#ev("cudamatch"). The C template for half-precision attention, `compile_c_bf16_flash_attention`,
+now looks for the parts of attention: a dot product, an exponential, a normalization and a weighted sum.
+A kernel without them is refused#ev("halfother"). But it does not compare the formula. It accepted four
+kernels that have all the parts and are not attention, and we give them in @sec-gaps.
 
-The certificate object that the gate returns has a field `verified`. It is always true. What
-protects the caller is the exception, not the field.
+The certificate object that the gate returns has a field `verified`, which is always true, and a newer
+field `body_verified`. It was true for those four kernels. What protects the caller is the exception, not
+the fields.
 
 = Lean, and reading the code back <sec-lean>
 
@@ -830,29 +999,61 @@ cases#ev("certified"). If one number of the map is changed after isl is done, Le
 it#ev("leanrefuses"). When a sum is regrouped the theorem is weaker. It holds for exact
 arithmetic, and the report says so at the step.
 
+Four steps that change storage or updates have rules since this release: `contract`#ev("l2contract"),
+`rename`#ev("l2rename"), `batch`#ev("l2batch") and `atomic`#ev("l2atomic"). For the first two Lean proves
+that each read sees the same write as before (`verified/Remap.lean`). For a batch it proves that each
+member has the result of the single kernel, and that other cells are untouched (`verified/Batch.lean`).
+The result for `atomic` is in exact arithmetic. Certificates of these kinds with a planted error are
+refused#ev("l2refuses"). Steps on the lowered code have no rule.
+
+*Rounding.* For a regrouped sum or dot product, `certify()` also gives a bound on the difference between
+the two results#ev("rounding"). With unit roundoff $u$ and $n$ terms $t_i$ it is
+$ |r_"new" - r_"old"| <= 2 ((1 + u)^(n - 1) - 1) sum_i |t_i|, $
+and for a dot product the exponent is $n$. Lean proves the inequality for the standard model of
+rounding. That the compiled loop follows this model is assumed: no overflow or underflow, one precision,
+and no flags such as `-ffast-math`. Loopty checks the flags it is told about, and then says that the
+bound does not apply.
+
 A certificate moves isl out of the trusted base for the order of that schedule. The loop
 bounds in the generated code still come from isl. It does not move the trace
 out. The program Lean sees is written by Loopty from the same trace, and that is tested, not
-proved. Outside its reach are subscripts read from data, renamed storage, bounds and overflow,
+proved. Outside its reach are subscripts read from data, bounds and overflow,
 barriers, and everything after the schedule. That two threads which never conflict give the
 result of one order is an argument, not a proof.
 
 == Reading the C back <sec-readback>
 
-For plain C there is a check on the generated text. `read_back` parses the C with a reader that
-shares no code with the printer. It compares loops, order, subscripts, operations and types
-with the scheduled kernel, for all sizes. Acceptance also has conditions: the integers that
-the C program computes, such as products of sizes, must fit their types. The result lists
-them as `needs`. Planted changes in the text, such as a loop bound
-that is off by one, a transposed access or a narrower counter, are refused#ev("readback").
-This is Python and isl, not a proof. It does not read OpenMP pragmas or vector intrinsics. It
-does not take OpenCL, CUDA or WebAssembly#ev("readtarget"). For those targets nothing compares
-the text with the schedule.
+For plain C the generated text can be checked. This happens only when somebody asks. There are two
+readers, one for each path of @sec-builds. Neither shares code with the printer that it checks.
+
+*The older reader*, `loopty.verify.read_back`, takes the C text from Loopy. It compares loops, order,
+subscripts, operations and types with the *schedule*, for all sizes, with isl. Acceptance also has
+conditions: the integers that the C program computes, such as products of sizes, must fit their types.
+The result lists them as `needs`. Planted changes in the text, such as a loop bound that is off by one,
+a transposed access or a narrower counter, are refused#ev("readback").
+
+*The new reader*, `loopty.verify.c_readback`, takes the text of the default build, with
+`compile(verify_readback=True)`. It refuses planted changes too#ev("newreader"). But it compares the
+text with the *LIR* from which the text was printed, and not with the schedule. So it guards the printer.
+It does not see a fault in the lowering or in the optimizer. We planted one in each, a loop that ends
+one iteration early. Both builds were accepted with `verify_readback="strict"` and computed other numbers.
+The first two faults in @sec-gaps, which are not planted, pass this reader as well.
+
+The older reader cannot read the text of the default build. So *for the default build nothing compares
+the text with the schedule*.
+
+Three more limits. Neither reader reads OpenMP pragmas or vector intrinsics. If the text has pragmas, the
+new one says `not read back`, and reads a second text that is printed without them. With `"strict"` the
+build is then refused. `certify()` also attaches a result of reading back. For a schedule with steps it
+reads the text from Loopy by default, which is not the text that `compile()` runs. And OpenCL, CUDA and
+WebAssembly are not read back#ev("readtarget"). For those targets nothing compares the text with the
+schedule. All of this is Python and isl, not a proof.
 
 == Tests that look for wrong answers
 
 The checks themselves are tested in three ways. Random kernels are compiled before and after
-random steps, and compared#ev("random"). For each public step there is a pair of inputs that
+random steps, and compared#ev("random"). These tests build with `compiled()`, so they say little about the
+default C build. For each public step there is a pair of inputs that
 differ in one place. The good one must be accepted, and the one with the planted bug
 refused#ev("planted"). A step without such a pair needs a written reason#ev("allplanted").
 Library kernels are compared with definitions written separately#ev("library"). The soundness
@@ -954,90 +1155,123 @@ here. For most of the others we read the abstract or the introduction.
 - Whether the kernel is the formula its author meant.
 - Speed. A legal schedule can be slow.
 - OpenCL, CUDA and WebAssembly text against the schedule.
-- The size of rounding differences after a sum is regrouped.
-- Subscripts that depend on data, beyond the safe assumption that they touch any cell. The
-  compiled call checks their bounds for the arrays it gets.
-- Whether the arrays of one call overlap in memory.
+- The size of rounding differences after a sum is regrouped, unless `certify()` is asked and the sum has
+  one of the forms it knows (@sec-lean).
+- Subscripts that depend on data, beyond the safe assumption that they touch any cell. A kernel from
+  `compiled()` checks their bounds at each call.
+- Shapes and overlap of the arrays of one call, if the kernel is from the default C build
+  (@sec-builds).
+- The code of the default C build against the schedule (@sec-readback).
 
 == Where the code is not yet what it should be
 
-We found the first three while working on this report. No test in this release covers them.
+We found the first nine while working on this report, with short scripts on release 0.18.0. No test in
+this release covers them. Seven of them (1 to 5, 8 and 9) can give wrong numbers, or a read or write
+outside an array, from a program that Loopty accepted.
 
-+ *The width of an MPI halo is taken on trust.* `distribute_mpi` does not compare the halo that the
-  caller gives with the reads of the kernel (@sec-around). We tried it on two simulated ranks. A
-  stencil that reads two cells to each side ran with a halo of one, and returned other numbers. A
-  running sum along the divided axis did too. In both cases `verify` returned a decided fact.
-  That fact covers the partition, and that no fact of the kernel is refuted. It does not cover the
-  width of the halo (#issue(992)).
-+ *A sliding window fails in one C template.* `compile_c_bf16_flash_attention` with a kernel that
-  has a sliding window ends in an `AttributeError`, unless the caller also passes `window_size`. It
-  reads a field that the certificate does not have. Dense and causal kernels are accepted
-  (#issue(959)). A `window_size` from the caller is used as it is, and not compared with the window
-  of the kernel.
-+ *The same template checks domains only.* It accepts kernels that are not attention
-  (@sec-gate). Called with neither a kernel nor a schedule, it runs without the gate
-  (#issue(960)).
-+ *Laws taken on trust.* `decided` and `bounded` rest on what the caller says (@sec-rewrites).
-+ *WebAssembly.* That backend recognizes kernels with regular expressions on C text
-  (#issue(921)). For one path the gate runs only if the original kernel is still at hand.
-+ *Too many dependences.* An order that only serves the reuse of a cell is kept as if it carried
-  a value (#issue(828)). It is needed for the storage as written. But steps that would be legal
-  with other storage are refused.
-+ *Limits of the tools.* Some checks take minutes (#issue(805)). One unrolling ends in an error
-  inside Loopy instead of a refusal (#issue(924)).
++ *After `substitute` the default C build reads memory that nothing stored.* Take `t[i] = 2 * x[i]` and then
+  `y[k] = t[k] + 1`. The step `substitute` puts `2 * x[k]` in place of `t[k]`, which is legal. The C from
+  `compile()` leaves out the loop that stores $t$, and still reads $t$. So $y$ is computed from whatever was in
+  memory. The strict reader of @sec-readback accepts it. `compiled()` gives the right numbers.
++ *A legal fusion with a shift is lowered wrongly by the default C build.* Take two loop nests, each over
+  $n$ rows and $m$ columns. One stores in $y$, the other in $z$. `fuse` of the row loops with `shift=1` is
+  legal, and isl decides it. The fused loop has $n + 1$ iterations, and in the first and the last only
+  one of the two bodies may run. The C from `compile()` has no such condition when the bodies are
+  loops themselves. It writes one row before $z$ and one row behind $y$. The strict reader of @sec-readback
+  accepts it, since the LIR has the same error. `compiled()` gives the right program for the same
+  schedule. A similar kernel ended in a segmentation fault.
++ *Two steps on the lowered code accept wrong programs* (@sec-lirsteps). `fission` does not ask whether
+  the second part reads a cell that the first overwrites in a later iteration. A loop with
+  `a[i] = 10 * x[i]` and then `y[i] = a[i + 1]` was split, and $y$ changed. `fuse` on this form does not
+  ask whether the second loop overwrites what the first still has to read, or whether both store in one
+  array. The same call to `fuse` on the same kernel is refused with a pair before `optimize_lir()`, and
+  accepted after it.
++ *After a step on the lowered code the gate on facts is gone.* A kernel with an access that isl has
+  refuted is refused by `compile()`. After `optimize_lir()` it is built, also in strict mode, and the call
+  read outside the array.
++ *The call of the default C build does not check its arrays* (@sec-builds). Shapes, overlap and undecided
+  accesses are left to the caller.
++ *The fallback to Loopy is silent* and drops the requests for a certificate and for reading back
+  (@sec-builds). A schedule with `assume(...)` is refused by the default build where `compiled()` takes it.
++ *Reading back the default C compares it with the LIR*, and not with the schedule (@sec-readback).
++ *MPI: the local counter is not the global one.* `distribute_mpi` accepts a kernel that uses the index or
+  the size as a number, with a decided fact. On two simulated ranks `y[i] = x[i] * i`, `x[i] / n` and a
+  guard `i == 0` gave other numbers than one rank did.
++ *The half-precision attention template checks for parts, not for the formula* (@sec-gate). It accepted a
+  kernel with a constant added to the scores, one with the scores negated, one with the scores times three,
+  and one whose result was doubled and shifted. It returned plain attention for all four. Called with
+  neither a kernel nor a schedule, it runs without the gate.
++ *Laws, contracts and waivers taken on trust.* `decided` and `bounded` rest on what the caller says
+  (@sec-rewrites). So does a contract for `parallelize_disjoint`: one that we typed by hand, with the word
+  `Lean-proved`, was recorded as such.
++ *WebAssembly.* Several patterns are now recognized from the kernel and not from C
+  text#ev("wasmterm"). Integer dot products and one kind of quantized matrix product still use
+  regular expressions on C text. The gate runs only if the original kernel is still at hand, and compares
+  domains only.
++ *Smaller things.* The default C build does not rename arguments. A kernel with an argument called `double`
+  or `restrict` ends in an error of the C compiler, while `compiled()` builds it. Some checks still take
+  long: three tests of `split_reduce` on a sliding window took 160 seconds. The fix for this (#issue(805))
+  bounds the slow question, but does not remove it.
 
-Version 0.16.3 is a small release cut from 0.16.2. The issues #issue(959), #issue(960),
-#issue(828), #issue(921), #issue(805) and #issue(924) are closed, because the main branch has
-changes for them. Those changes are not in 0.16.3. We did not check them for this report.
-
-== Two faults fixed in this release
+== Faults fixed since version 0.16.2
 
 *A reorder that changed the result was accepted.* Version 0.16.2 and earlier releases took a
 `+=` and an `atomic_max` on one cell to commute, and accepted an interchange that returned other
 numbers (#issue(966)). The code asked of each update only whether it commutes with itself. The
 second computation of the dependences had the same fault, so comparing the two did not show it.
-Now both ask for the same operator, and so does the statement that is given to Lean about
+Since 0.16.3 both ask for the same operator, and so does the statement that is given to Lean about
 concurrent updates. The tests refuse the interchange, and also mixes of `min`, `max`, `|=` and
 sums#ev("mixedops"). Results from a schedule of such a kernel made with an older version should be
 computed again.
 
 *A quota refusal looked like a counterexample.* When isl ran out of its quota during a cast, the
 step was refused, which is safe. But the fact said `refuted`, and the message said that the map is
-not a bijection (#issue(958)). Now the fact is undecided, for both questions of a
-cast#ev("quotacast", "quotaorder"). We saw both on the tiling of @sec-example. With a quota of 40
-operations the bijection is undecided. With 1000 it is decided, and the order is undecided.
+not a bijection (#issue(958)). Since 0.16.3 the fact is undecided, for both questions of a
+cast#ev("quotacast", "quotaorder").
+
+*The width of an MPI halo was taken on trust* (#issue(992)). An earlier draft of this report showed that a
+stencil that reads two cells to each side ran with a halo of one, with a decided fact and other numbers.
+Now this is refused, and so is a running sum along the divided axis (@sec-around). We repeated both
+trials.
+
+*The half-precision attention template* failed on a sliding window (#issue(959)), and accepted a matrix
+addition as attention (#issue(960)). Now it takes the window from the kernel#ev("halfwindow"), refuses
+another window from the caller, and refuses the matrix addition. What is left is in the list above.
+
+*Other issues that are closed.* A refusal that comes only from the reuse of storage says so, and `rename`
+helps (#issue(828)). An unrolling that ended in an error inside Loopy is built (#issue(924))#ev("unrolled").
+Part of the pattern matching on C text is gone (#issue(921)).
 
 == The soundness programme
 
 After the faults of 0.15.0 the maintainers opened a plan (#issue(756)). Its parts are the issues
-#issue(747) to #issue(755). @tab-programme gives their state at the time of this draft.
+#issue(747) to #issue(755). All of them are closed now. The plan itself is open. @tab-programme says
+what we found of each part in release 0.18.0.
 
 #figure(
-  caption: [The soundness programme, December 2026.],
+  caption: [The soundness programme, December 2026. All nine issues are closed.],
   text(size: 8.8pt, table(
-    columns: (auto, 1fr, auto),
+    columns: (auto, 1fr, 1.25fr),
     align: left,
     table.hline(),
-    table.header([*Issue*], [*Goal*], [*State*]),
+    table.header([*Issue*], [*Goal*], [*In release 0.18.0*]),
     table.hline(stroke: 0.4pt),
-    [#issue(747)], [no transformed kernel without evidence], [closed],
-    [#issue(748)], [claims and decided facts are different types; undecided is said aloud], [open],
-    [#issue(749)], [well-formed kernels and safe names], [closed],
-    [#issue(750)], [random kernels, planted bugs, independent definitions], [closed],
-    [#issue(751)], [the meaning of a kernel in Lean, and equal memory after reordering], [closed],
-    [#issue(752)], [certificates for all sizes], [open],
-    [#issue(753)], [reading the generated C back], [closed],
-    [#issue(754)], [barriers, buffers and streaming], [closed],
-    [#issue(755)], [bounds for steps that change rounding], [closed, not in 0.16.3],
+    [#issue(747)], [no transformed kernel without evidence], [holds for rewrites; steps on the lowered code are outside],
+    [#issue(748)], [claims and decided facts are different types; undecided is said aloud], [done; an undecided fact warns, and refuses only in strict mode],
+    [#issue(749)], [well-formed kernels and safe names], [done for Loopy; the default C build does not rename],
+    [#issue(750)], [random kernels, planted bugs, independent definitions], [done for `compiled()`; the default C build is hardly covered],
+    [#issue(751)], [the meaning of a kernel in Lean, and equal memory after reordering], [done],
+    [#issue(752)], [certificates for all sizes], [the steps marked in @tab-steps],
+    [#issue(753)], [reading the generated C back], [done for Loopy's C against the schedule; the default C only against the LIR],
+    [#issue(754)], [barriers, buffers and streaming], [done, with models at small sizes],
+    [#issue(755)], [bounds for steps that change rounding], [regrouped sums and dot products],
     table.hline(),
   )),
 ) <tab-programme>
 
-Issue #issue(748) is open because an undecided fact still only warns. The warning says that
-version 0.17 will refuse. The code has not made that change yet. Issue #issue(752) is open
-because many steps have no rule (@tab-steps). "Closed" means that the planned work was merged to
-the main branch. The work for #issue(755) is there and not in 0.16.3. "Closed" does not mean that
-the area has no faults.
+"Closed" means that the planned work was merged. It does not mean that the area has no faults. Much of
+the programme was built for the path through Loopy. The default C build came later, and most of the
+faults in our list are there.
 
 = How to repeat this <sec-how>
 
@@ -1049,41 +1283,53 @@ uv run python examples/stencil_skew.py
 uv run pytest tests/test_examples.py tests/test_schedule.py tests/soundness
 ```
 
-For this draft we ran all 21 test files named in @tab-evidence, at the commit on the title page,
-on one Linux machine. It had Python 3.13, GCC 16.2, Loopy 2025.2, islpy 2026.1, Lanky 0.12.0, Lean
-4.29.1, TLC 1.7.4 and PoCL 7.2, an OpenCL implementation on the CPU. In all, 1691 tests passed, 10
-were skipped and none failed. @tab-runs has the groups.
+For this draft we ran all 33 test files named in @tab-evidence, on one Linux machine. The files under
+`src`, `tests` and `verified` were those of release 0.18.0. The machine had Python 3.13, GCC 16.2, Loopy
+2025.2, islpy 2026.1, Lanky 0.13.0, Lean 4.29.1, TLC 1.7.4 and PoCL 7.2, an OpenCL implementation on the
+CPU. In all, 1929 tests passed, 11 were skipped and none failed. @tab-runs has the groups.
 
 #figure(
-  caption: [Test groups run for this draft, at commit #raw(commit).],
+  caption: [Test groups run for this draft, with release #version.],
   text(size: 8.8pt, table(
     columns: (auto, 1fr, auto, auto),
     align: (left, left, right, right),
     table.hline(),
     table.header([*Group*], [*File*], [*Passed*], [*Skipped*]),
     table.hline(stroke: 0.4pt),
-    [Lean certificates], [`test_certificate.py`], [64], [0],
+    [Lean certificates and bounds], [`test_certificate.py`, `test_proof_l2_certificates.py`, `test_certify_rounding_bounds.py`], [85], [0],
     [Scatter], [`test_scatter.py`], [51], [0],
-    [Random kernels], [`soundness/test_random_kernels.py`], [184], [4],
-    [Library kernels], [`soundness/test_library_kernels.py`], [68], [1],
+    [Random kernels], [`soundness/test_random_kernels.py`], [185], [4],
+    [Planted bugs], [`soundness/test_planted_bugs.py`], [428], [0],
+    [Library kernels], [`soundness/test_library_kernels.py`], [80], [1],
     [Plan models, with TLC], [`test_plan_models.py`], [43], [0],
-    [The 16 other files], [see @tab-evidence], [1281], [5],
+    [New in this draft], [`test_soundness_s2.py`, `test_mpi_halo_soundness_992.py`, `test_proof_l3_c_readback.py`,
+      `test_value_vs_storage_deps.py`, `test_presets_and_c_cache.py`, `test_lir_transformed_schedule.py`,
+      `test_lir_schedule.py`, `test_c_bf16_flash_attention.py`, `test_wasm_zero_glue_kernels.py`,
+      `test_unrolled_loops.py`], [187], [1],
+    [The 15 other files], [see @tab-evidence], [870], [5],
     table.hline(),
   )),
 ) <tab-runs>
 
+One test of the disk cache first failed, because new files on the machine were writable for the group, and
+Loopty does not use such a cache. With the usual file permissions it passed, and the count is from that
+run.
+
 *OpenCL.* There is no separate file for it. The device tests are inside the groups. Of the random
-kernels, 74 of the passed tests ran on the OpenCL device, with its optimizer switched off because
-of a known fault (#issue(764)). A few tests of scatters, windows and work-group exchanges ran there
-too. We used no GPU, so nothing here ran on CUDA hardware.
+kernels, 74 of the passed tests ran on the OpenCL device, with its optimizer switched off because of a
+known fault (#issue(764)). A few tests of scatters, windows and work-group exchanges ran
+there too. We used no GPU, so nothing here ran on CUDA hardware.
 
 *Skipped.* Three tests are placeholders for lists of known errors, and those lists are empty. In
 two, one random kernel each has a guard that Loopy cannot compile. Three ask for a causal mask from
-a template that has none. One needs a type checker that was not installed. One is about a tiling
+a template that has none. Two need a type checker that was not installed. One is about a tiling
 that this version of Loopy refuses.
 
-The trials in @sec-gaps with the MPI halo, the C template and small quotas were short scripts of our
-own on the same machine. They are not in the repository.
+*Our own trials.* The trials in @sec-undecided, @sec-builds, @sec-gate, @sec-readback and @sec-gaps were
+short scripts on the same machine. One of them built
+192 of the random kernels of the test suite with `compile()`, and then 1152 cases of such a kernel with
+one more step or a few. Without a step none computed something wrong, and 7 ended in an error of the C compiler. With steps, 511 cases agreed, 623 were refused,
+12 ended in an error, and 6 were wrong: five with `substitute`, one with a shifted `fuse`. The scripts are not in the repository.
 
 = Evidence <sec-evidence>
 
