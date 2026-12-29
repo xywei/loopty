@@ -101,6 +101,8 @@ Do **not** work around a compiler gap by hand-rolling tiled/packed/unrolled kern
 
 Every workaround hacks one script; every checked primitive improves the entire compiler.
 
+When you hit a Loopty bug, unexpected ISL refusal, performance cliff, missing primitive, or awkward workaround in a downstream project, switch to the companion **`loopty-contributor`** skill (`loopty skill --contributor` or `loopty.skill_path("loopty-contributor")`) to triage, extract a minimal reproducer, and file an issue or upstream PR.
+
 ## 5. Modern Loopty API Quick Reference
 
 | Area | Key APIs | Purpose |

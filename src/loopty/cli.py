@@ -740,17 +740,27 @@ def build_parser() -> argparse.ArgumentParser:
 
     skill_p = verbs.add_parser(
         "skill",
-        help="print the bundled idiomatic-loopty agent skill (or The Zen of Loopty)",
+        help="print bundled Loopty skills (idiomatic-loopty / loopty-contributor)",
     )
     skill_p.add_argument(
         "--zen",
         action="store_true",
         help="print The Zen of Loopty (zen.md) instead of SKILL.md",
     )
+    skill_p.add_argument(
+        "--contributor",
+        action="store_true",
+        help="print the loopty-contributor skill instead of idiomatic-loopty",
+    )
+    skill_p.add_argument(
+        "--checklist",
+        action="store_true",
+        help="print the loopty-contributor checklist & PR/issue templates",
+    )
 
     inst_p = verbs.add_parser(
         "install-skill",
-        help="install the bundled idiomatic-loopty skill for coding agents",
+        help="install bundled Loopty skills for coding agents",
     )
     scope_group = inst_p.add_mutually_exclusive_group()
     scope_group.add_argument(
@@ -776,6 +786,12 @@ def build_parser() -> argparse.ArgumentParser:
         default="all",
         choices=("all", "agy", "claude", "codex", "opencode"),
         help="target coding agent directory layout (default: all)",
+    )
+    inst_p.add_argument(
+        "--skill",
+        default="all",
+        choices=("all", "idiomatic-loopty", "loopty-contributor"),
+        help="bundled skill to install (default: all)",
     )
     inst_p.add_argument(
         "--force",
@@ -1327,10 +1343,22 @@ def calibrate(args: Any) -> int:
 
 
 def skill(args: Any) -> int:
-    """Print the bundled ``idiomatic-loopty`` skill (or ``zen.md``) to stdout."""
-    from loopty._skill import skill_path, zen_path
+    """Print a bundled Loopty agent skill (or companion guide) to stdout."""
+    from loopty._skill import (
+        checklist_path,
+        contributor_skill_path,
+        skill_path,
+        zen_path,
+    )
 
-    target = zen_path() if getattr(args, "zen", False) else skill_path()
+    if getattr(args, "zen", False):
+        target = zen_path()
+    elif getattr(args, "checklist", False):
+        target = checklist_path()
+    elif getattr(args, "contributor", False):
+        target = contributor_skill_path()
+    else:
+        target = skill_path()
     if not target.is_file():
         print(f"error: bundled skill file not found: {target}")
         return 1
@@ -1340,7 +1368,7 @@ def skill(args: Any) -> int:
 
 
 def install_skill(args: Any) -> int:
-    """Install the bundled ``idiomatic-loopty`` skill for coding agents."""
+    """Install bundled Loopty skills for coding agents."""
     from loopty._skill import install_skill as _install_skill
 
     try:
@@ -1348,6 +1376,7 @@ def install_skill(args: Any) -> int:
             global_install=bool(getattr(args, "global_install", False)),
             agent=getattr(args, "agent", "all"),
             force=bool(getattr(args, "force", False)),
+            name=getattr(args, "skill", "all"),
         )
     except (OSError, ValueError) as exc:
         print(f"error: {exc}")
