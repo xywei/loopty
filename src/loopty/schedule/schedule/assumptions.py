@@ -97,22 +97,23 @@ class _ScheduleAssumptionsMixin:
                 raise TypeError(self._condition_wanted(condition))
         elif isinstance(condition, Condition):
             root = condition.root
-            source_origin = getattr(self._source, "_origin", None)
-            root_origin = getattr(root, "_origin", None)
-            parent_source = getattr(self, "_parent_source", None)
-            parent_origin = getattr(parent_source, "_origin", None)
-            same_family = (
-                root is self._source
-                or _term_of(root) is self._term
-                or (parent_source is not None and root is parent_source)
-                or (parent_origin is not None and root is parent_origin)
-                or (source_origin is not None and root is source_origin)
-                or (root_origin is not None and root_origin is self._source)
-                or (
-                    source_origin is not None
-                    and root_origin is not None
-                    and source_origin is root_origin
-                )
+
+            def _origin_chain(obj: Any) -> set[int]:
+                ids: set[int] = set()
+                cur = obj
+                while cur is not None and id(cur) not in ids:
+                    ids.add(id(cur))
+                    cur = getattr(cur, "_origin", None)
+                return ids
+
+            family_ids = (
+                _origin_chain(self._source)
+                | _origin_chain(getattr(self, "_parent_source", None))
+                | _origin_chain(getattr(self, "_first_source", None))
+            )
+            root_ids = _origin_chain(root)
+            same_family = bool(family_ids & root_ids) or (
+                _term_of(root) is self._term
             )
             if not same_family:
                 raise ValueError(

@@ -677,16 +677,26 @@ def _upgrade_schedule_t_unit_for_lir(
        so structured ``LIRFor(..., unroll=factor)`` loops are preserved for C99
        unroll pragmas and downstream LIR register-accumulator promotion.
     """
+    from loopy.kernel.array import ArrayBase
     from loopy.kernel.data import UnrollTag, ValueArg
     from loopy.types import to_loopy_type
+
+    from loopty.backends.lir_target._compose_shapes import (
+        restore_c_contiguous_loopy_arg,
+    )
 
     entry = tu.default_entrypoint
     term = getattr(schedule, "_term", None)
     term_sizes = frozenset(getattr(term, "sizes", ()) or ())
     term_param_types = dict(getattr(term, "params", ()) or ())
+    sched_layouts = getattr(schedule, "_layouts", None) or {}
 
-    # 1. Promote index_dtype & implicit size ValueArgs to int64.
+    # 1. Promote index_dtype & implicit size ValueArgs to int64, and restore
+    #    known C-contiguous shapes (and `stride:auto` tags) from Term on
+    #    ArrayArgs whose shape loopy left unknown.
     i64_lp = to_loopy_type(np.int64)
+    existing_arg_names = {a.name for a in entry.args}
+    extra_value_args: list[Any] = []
     new_args = []
     args_changed = False
     for arg in entry.args:
@@ -698,8 +708,27 @@ def _upgrade_schedule_t_unit_for_lir(
         ):
             new_args.append(arg.copy(dtype=i64_lp))
             args_changed = True
+        elif isinstance(arg, ArrayBase):
+            restored = restore_c_contiguous_loopy_arg(
+                arg,
+                term_param_types.get(arg.name),
+                sched_layouts=sched_layouts,
+                i64_lp=i64_lp,
+                existing_arg_names=existing_arg_names,
+                term_axis_to_lir=_term_axis_expr_to_lir,
+                collect_lir_vars=_collect_lir_expr_vars,
+            )
+            if restored is not None:
+                cand, extras = restored
+                new_args.append(cand)
+                extra_value_args.extend(extras)
+                args_changed = True
+                continue
+            new_args.append(arg)
         else:
             new_args.append(arg)
+    if extra_value_args:
+        new_args.extend(extra_value_args)
     if entry.index_dtype != i64_lp or args_changed:
         entry = entry.copy(index_dtype=i64_lp, args=new_args)
         tu = tu.with_kernel(entry)
@@ -968,15 +997,18 @@ def _postprocess_schedule_lir_kernel(kernel: LIRKernel, schedule: Any) -> LIRKer
     """Align lowered ``Schedule`` parameter order, symbolic shapes & window names."""
     term = getattr(schedule, "_term", None) or getattr(schedule, "term", None)
     if term is not None:
+        from loopty.backends.lir_target._compose_shapes import buffer_access_ranks
         from loopty.ir.lir import I64, LIRConst, LIRParam
         from loopty.ir.term import ArrType
 
         by_name: dict[str, LIRParam] = {p.name: p for p in kernel.params}
         term_param_map = dict(getattr(term, "params", ()) or ())
+        access_ranks = buffer_access_ranks(kernel)
 
         # Restore exact symbolic buffer shapes from Term when loopy erased an
         # unused extent (e.g. `src: Arr[Fin[n], Real]` in an indirect gather
-        # where loopy had `shape=None` -> fallback `(1,)`).
+        # where loopy had `shape=None` -> fallback `(1,)`), while never
+        # clobbering a buffer whose body accesses were linearized to 1D.
         extra_size_vars: list[str] = []
         for pname, ptyp in term_param_map.items():
             if not isinstance(ptyp, ArrType) or pname not in by_name:
@@ -990,6 +1022,9 @@ def _postprocess_schedule_lir_kernel(kernel: LIRKernel, schedule: Any) -> LIRKer
                 and cur_p.shape[0].value == 1
             )
             if is_placeholder_one or len(cur_p.shape) != len(ptyp.axes):
+                observed = access_ranks.get(pname)
+                if observed and observed != {len(ptyp.axes)}:
+                    continue
                 try:
                     restored = tuple(_term_axis_expr_to_lir(ax) for ax in ptyp.axes)
                 except Exception:  # noqa: BLE001

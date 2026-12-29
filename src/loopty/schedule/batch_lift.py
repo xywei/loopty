@@ -1224,7 +1224,7 @@ def batch_schedule(
 ) -> Schedule:
     """Lift a :class:`~loopty.schedule.Schedule` by a new batch axis."""
     from loopty.schedule import rewrites
-    from loopty.schedule.helpers import IllegalCast, _called_at
+    from loopty.schedule.helpers import IllegalCast, _called_at, _replaying
 
     r_axis_name, r_size, r_layout, r_shared = _resolve_batch_args(
         schedule._term,
@@ -1237,7 +1237,14 @@ def batch_schedule(
         batched_args=batched_args,
     )
 
-    taken = schedule._history[schedule.__dict__.get("_term_steps", 0) :]
+    skip = schedule.__dict__.get("_term_steps", 0)
+    taken = [
+        hist
+        for hist, st in zip(
+            schedule._history[skip:], schedule._steps[skip:], strict=False
+        )
+        if st[0] != "assume"
+    ]
     if taken:
         raise IllegalCast(
             f"batch({r_axis_name!r}, {r_size!r}) comes after {taken[0]}: "
@@ -1259,6 +1266,22 @@ def batch_schedule(
             BatchedKernel, batched_term, origin=schedule._source, meta=meta
         ),
     )
+    out._first_source = schedule._first_source
+    out._made_at = schedule._made_at
+    # Propagate all prior .assume(...) size constraints onto the batched schedule
+    # (narrowing ISL domains, dependences, and loopy assumptions while preserving
+    # soundness and runtime checks).
+    assume_steps = [
+        (st, at)
+        for st, at in zip(schedule._steps, schedule._steps_at, strict=False)
+        if st[0] == "assume"
+    ]
+    if assume_steps:
+        out = _replaying(
+            out,
+            [st for st, _ in assume_steps],
+            [at for _, at in assume_steps],
+        )
     # Expose the new batch axis through `out.loops.<axis_name>` as well as
     # `batched_kernel.<axis_name>` and preserve existing binder handles.
     out._loops[(None, r_axis_name, ())] = tuple(

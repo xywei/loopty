@@ -924,13 +924,17 @@ def build_entry_check_lir(
                 wide_indices=wide_indices,
                 static_inputs=static_inputs,
             )
-            shape_exprs = tuple(getattr(p, "shape", ()) or ())
-            rank = len(shape_exprs)
-            if rank == 0 and t_typ is not None:
-                axes = getattr(t_typ, "axes", None)
-                if axes is not None:
-                    rank = len(axes)
-                    shape_exprs = tuple(axes)
+            if t_typ is not None and any(getattr(t_typ, "ragged", ())):
+                shape_exprs = ()
+                rank = 0
+            else:
+                shape_exprs = tuple(getattr(p, "shape", ()) or ())
+                rank = len(shape_exprs)
+                if rank == 0 and t_typ is not None:
+                    axes = getattr(t_typ, "axes", None)
+                    if axes is not None:
+                        rank = len(axes)
+                        shape_exprs = tuple(axes)
             ro = bool(p.readonly) and (p.name not in written_names)
             c_cast = f"const {c_elem} *" if ro else f"{c_elem} *"
             specs.append(

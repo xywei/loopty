@@ -326,13 +326,16 @@ def _refuse(step: str, why: str) -> IllegalCast:
     return IllegalCast(f"{step} illegal: {why}")
 
 
-def _undisputed(term: Term, step: str) -> tuple[Any, ...]:
+def _undisputed(
+    term: Term, step: str, *, assumed: Sequence[Any] = ()
+) -> tuple[Any, ...]:
     """The decided facts of ``term``, none of which may be refuted."""
     from loopty.verify.decided import Outcome, require_decided
-    from loopty.verify.typing import decided_facts, refuted_text
+    from loopty.verify.typing import build_facts, decided_facts, refuted_text
 
     validate(term)
-    facts = tuple(require_decided(decided_facts(term)))
+    raw_facts = build_facts(term, assumed) if assumed else decided_facts(term)
+    facts = tuple(require_decided(raw_facts))
     wrong = [fact for fact in facts if fact.outcome is Outcome.REFUTED]
     if wrong:
         raise Refuted(step, wrong, refuted_text(wrong))

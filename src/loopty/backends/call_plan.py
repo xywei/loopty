@@ -899,10 +899,15 @@ class BoundCallPlan:
         # Build C FastBound accelerator if trampoline is available and all buffers
         # are plain NumPy ndarrays.
         self._fast_bound: Any = None
+        ec_art = call_plan.entry_check_artifact if call_plan is not None else None
+        ec_ranks_match = ec_art is None or len(self._extents_flat) == sum(
+            ec_art.buffer_ranks
+        )
         if (
             call_plan is not None
             and call_plan._trampoline_addr
             and call_plan._fast_mod is not None
+            and ec_ranks_match
             and len(self._bound_arrays) <= 64
             and all(type(a) is np.ndarray for a in self._bound_arrays)
             and (not self._has_value_checks or call_plan._entry_check_addr != 0)
@@ -1116,9 +1121,16 @@ class BoundCallPlan:
             # Pure-Python fallback
             ptrs = self._verify_unchanged_py(self._bound_arrays, set())
             if self._has_value_checks or not self._once_tokens_valid():
+                art = (
+                    self._call_plan.entry_check_artifact
+                    if self._call_plan is not None
+                    else None
+                )
                 if (
                     self._call_plan is not None
                     and self._call_plan._ec_ctypes_fn is not None
+                    and art is not None
+                    and len(self._extents_flat) == sum(art.buffer_ranks)
                 ):
                     rc = run_compiled_entry_check_py(
                         self._call_plan._ec_ctypes_fn,
@@ -1343,6 +1355,12 @@ class CallPlan:
 
         from loopty.ir.contract import integral_sort, truth_sort
         from loopty.ir.term import ArrType
+
+        if any(
+            isinstance(typ, ArrType) and any(typ.ragged)
+            for typ in self.term_params.values()
+        ):
+            return
 
         param_specs: list[tuple[str, int, int, int]] = []
         key_scalars: list[str] = []

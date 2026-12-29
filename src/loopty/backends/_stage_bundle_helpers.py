@@ -592,6 +592,8 @@ class _PreparedStageEntry:
     written_names: frozenset[str] = frozenset()
     size_conditions: tuple[Any, ...] = ()
     const_values: dict[str, Any] | None = None
+    size_hints: dict[str, int] | None = None
+    ragged_offsets_map: dict[str, str] | None = None
     contract: Any = None
     static_inputs: frozenset[str] = frozenset()
     evidence: tuple[str, ...] = ()
@@ -627,6 +629,8 @@ def _prepare_lir_entry(
     term_obj: Any = None
     size_conditions: tuple[Any, ...] = ()
     const_values: dict[str, Any] = {}
+    size_hints: dict[str, int] = {}
+    ragged_offsets_map: dict[str, str] = {}
     user_param_names: tuple[str, ...] = ()
     contract: Any = None
     static_inputs: frozenset[str] = frozenset()
@@ -702,11 +706,47 @@ def _prepare_lir_entry(
                 checked_by_calls=False,
             )
             term_obj = getattr(raw, "_term", None) or getattr(raw, "term", None)
-            size_conditions = tuple(getattr(raw, "_size_conditions", ()) or ())
+            raw_size_conds = tuple(getattr(raw, "_size_conditions", ()) or ())
             if term_obj is not None:
+                from loopty.ir.size_conditions import assumed as _assumed_conds
+
+                raw_assumptions = tuple(getattr(raw, "_assumptions", ()) or ())
+                merged_conds = list(_assumed_conds(term_obj, raw_assumptions))
+                seen_cond_texts = {c.text for c in merged_conds}
+                for rc in raw_size_conds:
+                    if getattr(rc, "text", None) not in seen_cond_texts:
+                        merged_conds.append(rc)
+                        seen_cond_texts.add(getattr(rc, "text", None))
+                size_conditions = tuple(merged_conds)
                 user_param_names = tuple(term_obj.param_names)
             else:
+                size_conditions = raw_size_conds
                 user_param_names = tuple(p.name for p in lir_knl.params)
+            raw_sizes = getattr(raw, "_sizes", None)
+            if raw_sizes:
+                size_hints = {
+                    str(k): int(v)
+                    for k, v in raw_sizes.items()
+                    if not isinstance(v, bool)
+                }
+            lowering = getattr(raw, "_lowering", None)
+            if lowering is not None and getattr(lowering, "ragged", None):
+                ragged_offsets_map = dict(lowering.ragged)
+            elif term_obj is not None:
+                lir_buf_names = {p.name for p in lir_knl.params if p.is_buffer}
+                explicit_offs = dict(getattr(term_obj, "offsets", ()) or ())
+                for pname, ptyp in term_obj.params:
+                    if any(getattr(ptyp, "ragged", ())):
+                        for ax, is_rag in zip(ptyp.axes, ptyp.ragged, strict=True):
+                            if is_rag and hasattr(ax, "name"):
+                                fam = ax.name
+                                if (
+                                    fam in explicit_offs
+                                    and explicit_offs[fam] in lir_buf_names
+                                ):
+                                    ragged_offsets_map[pname] = explicit_offs[fam]
+                                elif f"off_{fam}" in lir_buf_names:
+                                    ragged_offsets_map[pname] = f"off_{fam}"
             contract, static_inputs, written_names = _build_term_contract(
                 raw,
                 static_inputs=None,
@@ -783,6 +823,8 @@ def _prepare_lir_entry(
         written_names=eff_written,
         size_conditions=size_conditions,
         const_values=const_values,
+        size_hints=size_hints,
+        ragged_offsets_map=ragged_offsets_map,
         contract=contract,
         static_inputs=static_inputs,
         evidence=evidence,

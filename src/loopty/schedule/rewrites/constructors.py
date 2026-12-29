@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from loopty.ir.term import Term
@@ -41,11 +42,18 @@ def rewritten(
             "says where its statements come from (loopty.schedule.rewrites)"
         )
     _Check(old, new, record, schedule, recipe).run()
-    facts = _undisputed(new, record.step)
+    assumed = (
+        tuple(getattr(schedule, "_assumptions", ()) or ())
+        if schedule is not None
+        else ()
+    )
+    facts = _undisputed(new, record.step, assumed=assumed)
     return _stamped(new, Evidence(old, record, facts=facts))
 
 
-def derived(new: Term, source: Any, by: str) -> Term:
+def derived(
+    new: Term, source: Any, by: str, *, assumed: Sequence[Any] = ()
+) -> Term:
     """``new``, a kernel that computes something else than ``source``.
 
     ``source`` is the kernel or term it is derived from, or words for something
@@ -56,7 +64,7 @@ def derived(new: Term, source: Any, by: str) -> Term:
         raise IllegalCast(
             f"{new.name} has to say what it is derived from, and by what"
         )
-    facts = _undisputed(new, by)
+    facts = _undisputed(new, by, assumed=assumed)
     old = source if isinstance(source, Term) else getattr(source, "term", None)
     name = getattr(source, "name", None) or getattr(source, "__name__", source)
     return _stamped(

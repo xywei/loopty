@@ -46,11 +46,90 @@ def validate_lir_buffer_shapes_fallback(
     lir_params: Sequence[Any],
     unwrapped: Mapping[str, Any],
     sizes: Mapping[str, int],
+    *,
+    ragged_buffers: Sequence[str] | frozenset[str] = (),
 ) -> None:
     """Strict rank and per-axis shape validation for LIR buffer parameters."""
     from loopty.ir._lir_shapes import validate_lir_buffer_shapes
 
-    validate_lir_buffer_shapes(kernel_name, lir_params, unwrapped, sizes)
+    validate_lir_buffer_shapes(
+        kernel_name, lir_params, unwrapped, sizes, ragged_buffers=ragged_buffers
+    )
+
+
+def _prepare_lir_call_args(
+    kernel: Any,
+    bound: Mapping[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Unpack ``bound`` arguments into ``(contract_supplied, unwrapped)``.
+
+    Preserves ``Rows`` and ragged ``Arr`` wrappers in ``contract_supplied`` so
+    ``CallContract`` validates monotonic offsets, sibling/explicit offsets,
+    offset aliasing, and ``Fin``/``Nat`` value bounds, while unpacking flat 1D
+    value arrays and synthetic ``off_*`` offset buffers into ``unwrapped`` for
+    LIR C99 dispatch.
+    """
+    import numpy as np
+
+    ragged_offsets_map: Mapping[str, str] = (
+        getattr(kernel, "_ragged_offsets_map", None) or {}
+    )
+    term_params = getattr(kernel, "_term_params", None) or {}
+    contract_supplied: dict[str, Any] = {}
+    unwrapped: dict[str, Any] = {}
+
+    for k, v in bound.items():
+        if (
+            type(v).__name__ == "Rows"
+            and hasattr(v, "values")
+            and hasattr(v, "offsets")
+        ):
+            contract_supplied[k] = v
+            unwrapped[k] = v.values
+            off_name = ragged_offsets_map.get(k)
+            if (
+                off_name is not None
+                and off_name not in bound
+                and off_name not in unwrapped
+            ):
+                unwrapped[off_name] = v.offsets
+        elif (
+            getattr(v, "is_ragged", False)
+            and hasattr(v, "_values")
+            and hasattr(v, "offsets")
+        ):
+            contract_supplied[k] = v
+            unwrapped[k] = v._values
+            off_name = ragged_offsets_map.get(k)
+            if (
+                off_name is not None
+                and off_name not in bound
+                and off_name not in unwrapped
+            ):
+                unwrapped[off_name] = v.offsets
+        elif (
+            hasattr(v, "numpy")
+            and callable(v.numpy)
+            and not isinstance(v, np.ndarray)
+        ):
+            arr = v.numpy()
+            unwrapped[k] = arr
+            contract_supplied[k] = arr
+        else:
+            unwrapped[k] = v
+            contract_supplied[k] = v
+
+    for pname, off_name in ragged_offsets_map.items():
+        if pname not in bound:
+            continue
+        typ = term_params.get(pname)
+        if typ is not None and any(getattr(typ, "ragged", ())):
+            if off_name not in unwrapped and off_name not in bound:
+                raise TypeError(
+                    f"{kernel.name}(): ragged argument {pname!r} expects Rows or "
+                    f"ragged Arr, got {type(bound[pname]).__name__}"
+                )
+    return contract_supplied, unwrapped
 
 
 def _build_term_contract(
@@ -294,6 +373,7 @@ def _run_slow_lir_validation(
     unwrapped: Mapping[str, Any],
     *,
     for_bind: bool,
+    contract_supplied: Mapping[str, Any] | None = None,
 ) -> tuple[
     dict[str, int],
     list[Any],
@@ -311,6 +391,7 @@ def _run_slow_lir_validation(
     import numpy as np
 
     from loopty.backends.c_cache import _dummy_ptr, _solve_symbolic_sizes_from_shapes
+    from loopty.ir._lir_shapes import _is_ragged_value, _solve_linear_axes_fixpoint
     from loopty.ir.contract import (
         argument_array,
         disjoint_arguments,
@@ -322,7 +403,13 @@ def _run_slow_lir_validation(
         writeable_outputs,
     )
 
-    no_tables(unwrapped)
+    supplied_src = contract_supplied if contract_supplied is not None else unwrapped
+    ragged_offsets_map: Mapping[str, str] = (
+        getattr(kernel, "_ragged_offsets_map", None) or {}
+    )
+    size_hints: Mapping[str, int] = getattr(kernel, "_size_hints", None) or {}
+
+    no_tables(supplied_src)
     for cname, cval in kernel._const_values.items():
         if cname in unwrapped and unwrapped[cname] != cval:
             raise TypeError(
@@ -331,33 +418,53 @@ def _run_slow_lir_validation(
             )
 
     # 1. Full CallContract check (disjointness, shapes, Fin/Nat/Int/Bool/Distinct,
-    #    scalar sorts, writeable outputs) whenever term_params exist.
+    #    ragged offsets/monotonicity/sibling-agreement, scalar sorts, writeable outputs)
+    #    whenever term_params exist.
     supplied: dict[str, Any] = {}
     if kernel._term_params:
         supplied = {
-            pname: unwrapped[pname]
+            pname: supplied_src[pname]
             for pname in kernel._term_params
-            if pname in unwrapped
+            if pname in supplied_src
         }
         if kernel._contract is not None:
             kernel._contract.check(
                 kernel._term_params,
                 supplied,
-                {},
+                ragged_offsets_map,
                 kernel._written_names,
             )
         else:
             disjoint_arguments(supplied, kernel._written_names)
             writeable_outputs(kernel._term_params, supplied, kernel._written_names)
 
-    # 2. Solve symbolic sizes and validate LIR + Term shapes strictly.
+    # 2. Solve symbolic sizes (arrays first, then Schedule size hints) and
+    #    validate LIR + Term shapes strictly.
     sizes = _solve_symbolic_sizes_from_shapes(kernel.lir_kernel.params, unwrapped)
     if kernel._term_params:
         t_sizes = resolve_sizes(kernel._term_params, supplied)
         for k, v in t_sizes.items():
             sizes.setdefault(k, v)
+    _solve_linear_axes_fixpoint(kernel.lir_kernel.params, unwrapped, sizes)
+    if size_hints:
+        added_hint = False
+        for hk, hv in size_hints.items():
+            if hk not in sizes and not isinstance(hv, bool):
+                sizes[hk] = int(hv)
+                added_hint = True
+        if added_hint:
+            _solve_linear_axes_fixpoint(kernel.lir_kernel.params, unwrapped, sizes)
+    ragged_bufs = frozenset(ragged_offsets_map) | frozenset(
+        pname
+        for pname, ptyp in kernel._term_params.items()
+        if any(getattr(ptyp, "ragged", ()))
+    )
     validate_lir_buffer_shapes_fallback(
-        kernel.name, kernel.lir_kernel.params, unwrapped, sizes
+        kernel.name,
+        kernel.lir_kernel.params,
+        unwrapped,
+        sizes,
+        ragged_buffers=ragged_bufs,
     )
     if kernel._term_params:
         if kernel._const_values:
@@ -426,7 +533,8 @@ def _run_slow_lir_validation(
             buf_spans.append(span)
             buf_ptrs.append(ptr)
             if written:
-                outputs[pname] = arr
+                orig_val = supplied_src.get(pname)
+                outputs[pname] = orig_val if _is_ragged_value(orig_val) else arr
         else:
             if pname in unwrapped:
                 val = unwrapped[pname]
@@ -514,6 +622,7 @@ def _run_slow_for_kernel(
     unwrapped: Mapping[str, Any],
     *,
     for_bind: bool,
+    contract_supplied: Mapping[str, Any] | None = None,
 ) -> tuple[
     dict[str, int],
     list[Any],
@@ -530,7 +639,9 @@ def _run_slow_for_kernel(
     validator = getattr(kernel, "_run_slow_validation", None)
     if callable(validator):
         return validator(bound, unwrapped, for_bind=for_bind)
-    return _run_slow_lir_validation(kernel, unwrapped, for_bind=for_bind)
+    return _run_slow_lir_validation(
+        kernel, unwrapped, for_bind=for_bind, contract_supplied=contract_supplied
+    )
 
 
 def execute_lir_kernel(
@@ -541,8 +652,6 @@ def execute_lir_kernel(
     fast_rc: int | None = None,
 ) -> dict[str, Any]:
     """Execute a cached C kernel (LIR or Loopy) through its shared :class:`CallPlan`."""
-    import numpy as np
-
     plan: CallPlan = kernel._call_plan
 
     # 1. C Py_buffer fast path (known layout, ~3-4 us for 10 arrays!)
@@ -552,12 +661,10 @@ def execute_lir_kernel(
         return _extract_outputs_from_args(kernel, args, kwargs)
 
     bound = kernel._bind_args(args, kwargs)
-    unwrapped: dict[str, Any] = {}
-    for k, v in bound.items():
-        if hasattr(v, "numpy") and callable(v.numpy) and not isinstance(v, np.ndarray):
-            unwrapped[k] = v.numpy()
-        else:
-            unwrapped[k] = v
+    contract_supplied, unwrapped = _prepare_lir_call_args(kernel, bound)
+    ragged_offsets_map: Mapping[str, str] = (
+        getattr(kernel, "_ragged_offsets_map", None) or {}
+    )
 
     # Handle compiled entry-check failure from fast path (fail-closed!)
     if fast_rc <= FAST_DISPATCH_EC_BASE:
@@ -567,7 +674,11 @@ def execute_lir_kernel(
             kernel.name,
             ec_code,
             slow_check=lambda: _run_slow_for_kernel(
-                kernel, bound, unwrapped, for_bind=False
+                kernel,
+                bound,
+                unwrapped,
+                for_bind=False,
+                contract_supplied=contract_supplied,
             ),
             buf_names=plan.buffer_names,
             arrays=buf_list,
@@ -594,7 +705,9 @@ def execute_lir_kernel(
         )
         # Value-dependent checks on EVERY call (respecting explicit static/once tokens)
         src_map = (
-            bound if getattr(kernel, "_contract_uses_bound", False) else unwrapped
+            bound
+            if getattr(kernel, "_contract_uses_bound", False)
+            else contract_supplied
         )
         supplied = {
             pname: src_map[pname]
@@ -604,13 +717,23 @@ def execute_lir_kernel(
         once_ok = _all_once_buffers_proven(
             kernel._contract, kernel._term_params, supplied, entry.sizes
         )
+        art_hit = plan.entry_check_artifact
+        can_use_c_ec_hit = (
+            plan._ec_ctypes_fn is not None
+            and not ragged_offsets_map
+            and art_hit is not None
+            and len(entry.extents_flat) == sum(art_hit.buffer_ranks)
+        )
         if not once_ok and kernel._contract is not None:
             # Unproven static_inputs buffer -> run slow check to validate & remember!
             kernel._contract.check(
-                kernel._term_params, supplied, {}, kernel._written_names
+                kernel._term_params,
+                supplied,
+                ragged_offsets_map,
+                kernel._written_names,
             )
         elif plan._has_active_value_checks:
-            if plan._ec_ctypes_fn is not None:
+            if can_use_c_ec_hit:
                 from loopty.backends.c_cache import _dummy_ptr
 
                 ptrs = [
@@ -634,7 +757,11 @@ def execute_lir_kernel(
                         kernel.name,
                         rc,
                         slow_check=lambda: _run_slow_for_kernel(
-                            kernel, bound, unwrapped, for_bind=False
+                            kernel,
+                            bound,
+                            unwrapped,
+                            for_bind=False,
+                            contract_supplied=contract_supplied,
                         ),
                         buf_names=plan.buffer_names,
                         arrays=buf_arrays,
@@ -644,11 +771,16 @@ def execute_lir_kernel(
                     plan._record_value_check_runs()
             elif kernel._contract is not None:
                 kernel._contract.check(
-                    kernel._term_params, supplied, {}, kernel._written_names
+                    kernel._term_params,
+                    supplied,
+                    ragged_offsets_map,
+                    kernel._written_names,
                 )
+                plan._record_value_check_runs()
 
         # Assemble C args from cached scalars + fresh buffer pointers
         from loopty.backends.c_cache import _dummy_ptr
+        from loopty.ir._lir_shapes import _is_ragged_value
 
         c_args: list[Any] = []
         outputs: dict[str, Any] = {}
@@ -663,7 +795,8 @@ def execute_lir_kernel(
                 )
                 c_args.append(ctypes.c_void_p(ptr))
                 if (not readonly) or (pname in kernel._written_names):
-                    outputs[pname] = arr
+                    orig_val = contract_supplied.get(pname)
+                    outputs[pname] = orig_val if _is_ragged_value(orig_val) else arr
                 b_idx += 1
             elif pname in unwrapped:
                 val = unwrapped[pname]
@@ -697,7 +830,13 @@ def execute_lir_kernel(
         i64_vals,
         f64_vals,
         direct_ok,
-    ) = _run_slow_for_kernel(kernel, bound, unwrapped, for_bind=False)
+    ) = _run_slow_for_kernel(
+        kernel,
+        bound,
+        unwrapped,
+        for_bind=False,
+        contract_supplied=contract_supplied,
+    )
 
     # Also verify compiled entry-check agrees with slow check (fail-closed!)
     art = plan.entry_check_artifact
@@ -763,15 +902,8 @@ def bind_lir_kernel(
     kwargs: Mapping[str, Any],
 ) -> BoundCallPlan:
     """Bind fixed host arrays to a cached C kernel (zero-copy)."""
-    import numpy as np
-
     bound = kernel._bind_args(args, kwargs)
-    unwrapped: dict[str, Any] = {}
-    for k, v in bound.items():
-        if hasattr(v, "numpy") and callable(v.numpy) and not isinstance(v, np.ndarray):
-            unwrapped[k] = v.numpy()
-        else:
-            unwrapped[k] = v
+    contract_supplied, unwrapped = _prepare_lir_call_args(kernel, bound)
 
     (
         sizes,
@@ -785,7 +917,13 @@ def bind_lir_kernel(
         i64_vals,
         f64_vals,
         _direct_ok,
-    ) = _run_slow_for_kernel(kernel, bound, unwrapped, for_bind=True)
+    ) = _run_slow_for_kernel(
+        kernel,
+        bound,
+        unwrapped,
+        for_bind=True,
+        contract_supplied=contract_supplied,
+    )
 
     plan: CallPlan = kernel._call_plan
     art = plan.entry_check_artifact
@@ -818,9 +956,17 @@ def bind_lir_kernel(
         k: v for k, v in unwrapped.items() if k not in set(plan.buffer_names)
     }
 
+    ragged_offsets_map: Mapping[str, str] = (
+        getattr(kernel, "_ragged_offsets_map", None) or {}
+    )
+    bound_ragged = {k: bound[k] for k in ragged_offsets_map if k in bound}
+
     def _slow_validator(buf_map: Mapping[str, Any]) -> None:
-        merged = {**scalar_snapshot, **buf_map}
-        _run_slow_for_kernel(kernel, merged, merged, for_bind=True)
+        merged_bound = {**scalar_snapshot, **buf_map, **bound_ragged}
+        c_sup, unwr = _prepare_lir_call_args(kernel, merged_bound)
+        _run_slow_for_kernel(
+            kernel, merged_bound, unwr, for_bind=True, contract_supplied=c_sup
+        )
 
     once_tokens = _once_tokens_for(kernel._contract, unwrapped)
 
