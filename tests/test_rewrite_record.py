@@ -583,10 +583,11 @@ def test_the_source_test_sees_a_direct_construction():
 @pytest.mark.parametrize("package", [loopty.schedule, loopty.derive])
 def test_no_other_module_makes_a_kernel_from_a_kernel(package):
     (folder,) = package.__path__
+    rewrites_dir = Path(rewrites.__file__).parent
     found = {
         f"{path.name}:{line}"
         for path in sorted(Path(folder).rglob("*.py"))
-        if path != Path(rewrites.__file__)
+        if not path.is_relative_to(rewrites_dir)
         for line in _made_directly(path.read_text(encoding="utf-8"))
     }
     assert found == set()

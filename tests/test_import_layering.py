@@ -89,9 +89,9 @@ LEGACY_UPWARD_EDGES: dict[tuple[str, str], frozenset[str]] = {
             "schedule/_parallel_passes.py",
             "schedule/batch_lift.py",
             "schedule/buildable.py",
-            "schedule/certificate.py",
+            "schedule/certificate/certify.py",
             "schedule/dependences.py",
-            "schedule/guards.py",
+            "schedule/guards/codegen.py",
             "schedule/helpers.py",
             "schedule/hoist.py",
             "schedule/mma.py",
@@ -105,10 +105,10 @@ LEGACY_UPWARD_EDGES: dict[tuple[str, str], frozenset[str]] = {
             "schedule/recipes/tiles.py",
             "schedule/recipes/transforms.py",
             "schedule/records.py",
-            "schedule/schedule.py",
+            "schedule/schedule/_backend.py",
             "schedule/split_complex.py",
             "schedule/storage_ops.py",
-            "schedule/term_ops.py",
+            "schedule/term_ops/precompute.py",
             "schedule/transforms.py",
             "schedule/waterfall.py",
         }
@@ -119,7 +119,7 @@ LEGACY_UPWARD_EDGES: dict[tuple[str, str], frozenset[str]] = {
     ("schedule", "pipeline"): frozenset(
         {
             "schedule/_parallel_passes.py",
-            "schedule/guards.py",
+            "schedule/guards/codegen.py",
             "schedule/recipes/collectives.py",
             "schedule/recipes/distributed.py",
             "schedule/recipes/staging.py",
@@ -192,9 +192,8 @@ LEGACY_EAGER_UPWARD_EDGES: dict[tuple[str, str], frozenset[str]] = {
             "schedule/recipes/tiles.py",
             "schedule/recipes/transforms.py",
             "schedule/records.py",
-            "schedule/schedule.py",
+            "schedule/schedule/_backend.py",
             "schedule/storage_ops.py",
-            "schedule/term_ops.py",
         }
     ),
 }
