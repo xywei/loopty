@@ -11,6 +11,10 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
 
+from loopty.backends._atomic_io import (
+    atomic_commit_staged,
+    file_lock,
+)
 from loopty.backends.aot.codegen import (
     _compile_wasm_binary,
     _emit_bundle_c_source,
@@ -131,69 +135,93 @@ def build_library(
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     version = _loopty_version()
+    lock_path = out_dir / ".loopty_aot.lock"
 
     if target == "wasm":
-        wasm_c_path = out_dir / f"{name}.wasm.c"
         wasm_c_text = _emit_bundle_wasm_c(
             name,
             prepared,
             arena_bytes=arena_bytes,
             external_modules=ext_mods,
         )
-        wasm_c_path.write_text(wasm_c_text, encoding="utf-8")
-
-        wat_path: Path | None = None
+        wat_text: str | None = None
         if not ext_mods and prepared:
             wat_text = _merge_wat_modules(name, prepared, arena_bytes=arena_bytes)
-            if wat_text is not None:
-                wat_path = out_dir / f"{name}.wat"
-                wat_path.write_text(wat_text, encoding="utf-8")
 
         wasm_extra_flags = list(extra_flags)
         for mod in ext_mods:
             wasm_extra_flags.extend(mod.extra_cflags)
 
-        wasm_candidate = out_dir / f"{name}.wasm"
-        compiled, compiler_name, note = _compile_wasm_binary(
-            wasm_c_path=wasm_c_path,
-            wat_path=wat_path,
-            wasm_out_path=wasm_candidate,
-            simd128=simd128,
-            opt_level=opt_level,
-            extra_flags=wasm_extra_flags,
-        )
-        wasm_path: Path | None = wasm_candidate if compiled else None
-        if require_wasm_binary and not compiled:
-            raise AOTCompilationError(note)
-
-        artifacts: dict[str, str] = {
-            wasm_c_path.name: _sha256_file(wasm_c_path),
-        }
-        if wat_path is not None:
-            artifacts[wat_path.name] = _sha256_file(wat_path)
-        if wasm_path is not None:
-            artifacts[wasm_path.name] = _sha256_file(wasm_path)
-
-        manifest = AOTBuildManifest(
-            name=name,
-            target="wasm",
-            kind="library",
-            loopty_version=version,
-            openmp=False,
-            opt_level=opt_level,
-            march_native=False,
-            arena_bytes=arena_bytes,
-            compiler=compiler_name,
-            compile_flags=tuple(str(f) for f in wasm_extra_flags),
-            wasm_binary_compiled=compiled,
-            wasm_note=note,
-            artifacts=artifacts,
-            kernels=tuple(item.evidence for item in prepared),
-            external_functions=ext_func_ev,
-            external_modules=ext_mod_ev,
+        wasm_c_path = out_dir / f"{name}.wasm.c"
+        wat_path: Path | None = (
+            (out_dir / f"{name}.wat") if wat_text is not None else None
         )
         manifest_path = out_dir / "manifest.json"
-        manifest_path.write_text(manifest.to_json() + "\n", encoding="utf-8")
+
+        with (
+            file_lock(lock_path),
+            tempfile.TemporaryDirectory(
+                prefix=f".tmp_aot_{name}_", dir=str(out_dir)
+            ) as stage_str,
+        ):
+            stage_dir = Path(stage_str)
+            staged_wasm_c = stage_dir / wasm_c_path.name
+            staged_wasm_c.write_text(wasm_c_text, encoding="utf-8")
+
+            staged_wat: Path | None = None
+            if wat_text is not None and wat_path is not None:
+                staged_wat = stage_dir / wat_path.name
+                staged_wat.write_text(wat_text, encoding="utf-8")
+
+            staged_wasm_cand = stage_dir / f"{name}.wasm"
+            compiled, compiler_name, note = _compile_wasm_binary(
+                wasm_c_path=staged_wasm_c,
+                wat_path=staged_wat,
+                wasm_out_path=staged_wasm_cand,
+                simd128=simd128,
+                opt_level=opt_level,
+                extra_flags=wasm_extra_flags,
+            )
+            staged_wasm: Path | None = staged_wasm_cand if compiled else None
+            wasm_path: Path | None = (out_dir / f"{name}.wasm") if compiled else None
+            if require_wasm_binary and not compiled:
+                raise AOTCompilationError(note)
+
+            artifacts: dict[str, str] = {
+                wasm_c_path.name: _sha256_file(staged_wasm_c),
+            }
+            staged_commits: list[tuple[Path, Path]] = [(staged_wasm_c, wasm_c_path)]
+            if staged_wat is not None and wat_path is not None:
+                artifacts[wat_path.name] = _sha256_file(staged_wat)
+                staged_commits.append((staged_wat, wat_path))
+            if staged_wasm is not None and wasm_path is not None:
+                artifacts[wasm_path.name] = _sha256_file(staged_wasm)
+                staged_commits.append((staged_wasm, wasm_path))
+
+            manifest = AOTBuildManifest(
+                name=name,
+                target="wasm",
+                kind="library",
+                loopty_version=version,
+                openmp=False,
+                opt_level=opt_level,
+                march_native=False,
+                arena_bytes=arena_bytes,
+                compiler=compiler_name,
+                compile_flags=tuple(str(f) for f in wasm_extra_flags),
+                wasm_binary_compiled=compiled,
+                wasm_note=note,
+                artifacts=artifacts,
+                kernels=tuple(item.evidence for item in prepared),
+                external_functions=ext_func_ev,
+                external_modules=ext_mod_ev,
+            )
+            staged_manifest = stage_dir / "manifest.json"
+            staged_manifest.write_text(manifest.to_json() + "\n", encoding="utf-8")
+            atomic_commit_staged(
+                staged_commits, manifest_pair=(staged_manifest, manifest_path)
+            )
+
         return AOTBuildArtifact(
             name=name,
             target="wasm",
@@ -224,7 +252,6 @@ def build_library(
         include_manifest_symbol=include_manifest_symbol,
         external_modules=ext_mods,
     )
-    header_path.write_text(header_text, encoding="utf-8")
 
     # Separate external modules with custom extra_cflags into their own .c/.o units
     # so per-module flags stay isolated; inline zero-extra_cflags modules directly
@@ -259,16 +286,6 @@ def build_library(
         ),
         inline_external_modules=inline_ext_mods,
     )
-    source_path.write_text(source_text, encoding="utf-8")
-
-    separate_ext_paths: list[tuple[AOTExternalCModule, Path]] = []
-    for mod in separate_ext_mods:
-        mod_c_path = out_dir / f"{name}_ext_{mod.name}.c"
-        mod_c_path.write_text(
-            _emit_external_module_c_unit(header_path.name, mod),
-            encoding="utf-8",
-        )
-        separate_ext_paths.append((mod, mod_c_path))
 
     link_lib_flags: list[str] = []
     seen_libs: set[str] = {"-lm"}
@@ -279,19 +296,50 @@ def build_library(
                 seen_libs.add(norm_lib)
                 link_lib_flags.append(norm_lib)
 
-    shared_lib_path: Path | None = None
-    static_lib_path: Path | None = None
-    if build_shared or build_static:
-        with tempfile.TemporaryDirectory(prefix="loopty_aot_obj_") as tmpdir:
+    shared_lib_path: Path | None = (
+        out_dir / f"lib{name}{_SHARED_LIB_SUFFIX}" if build_shared else None
+    )
+    static_lib_path: Path | None = (
+        out_dir / f"lib{name}.a" if build_static else None
+    )
+    manifest_path = out_dir / "manifest.json"
+
+    with (
+        file_lock(lock_path),
+        tempfile.TemporaryDirectory(
+            prefix=f".tmp_aot_{name}_", dir=str(out_dir)
+        ) as stage_str,
+    ):
+        stage_dir = Path(stage_str)
+        staged_header = stage_dir / header_path.name
+        staged_source = stage_dir / source_path.name
+        staged_header.write_text(header_text, encoding="utf-8")
+        staged_source.write_text(source_text, encoding="utf-8")
+
+        separate_ext_staged: list[tuple[AOTExternalCModule, Path, Path]] = []
+        for mod in separate_ext_mods:
+            mod_fname = f"{name}_ext_{mod.name}.c"
+            staged_mod_c = stage_dir / mod_fname
+            staged_mod_c.write_text(
+                _emit_external_module_c_unit(header_path.name, mod),
+                encoding="utf-8",
+            )
+            separate_ext_staged.append((mod, staged_mod_c, out_dir / mod_fname))
+
+        staged_shared: Path | None = None
+        staged_static: Path | None = None
+        if build_shared or build_static:
+            obj_dir = stage_dir / "obj"
+            obj_dir.mkdir(parents=True, exist_ok=True)
             obj_paths: list[Path] = []
-            obj_path = Path(tmpdir) / f"{name}.o"
+            obj_path = obj_dir / f"{name}.o"
             compile_cmd = [
                 cc,
                 *c_flags,
                 "-fPIC",
-                f"-I{out_dir}",
+                f"-I{stage_dir}",
                 "-c",
-                str(source_path),
+                str(staged_source),
                 "-o",
                 str(obj_path),
             ]
@@ -308,16 +356,16 @@ def build_library(
                 )
             obj_paths.append(obj_path)
 
-            for mod, mod_c_path in separate_ext_paths:
-                mod_obj = Path(tmpdir) / f"{name}_ext_{mod.name}.o"
+            for mod, staged_mod_c, _final_mod_c in separate_ext_staged:
+                mod_obj = obj_dir / f"{name}_ext_{mod.name}.o"
                 mod_cmd = [
                     cc,
                     *c_flags,
                     *mod.extra_cflags,
                     "-fPIC",
-                    f"-I{out_dir}",
+                    f"-I{stage_dir}",
                     "-c",
-                    str(mod_c_path),
+                    str(staged_mod_c),
                     "-o",
                     str(mod_obj),
                 ]
@@ -335,8 +383,8 @@ def build_library(
                     )
                 obj_paths.append(mod_obj)
 
-            if build_shared:
-                shared_lib_path = out_dir / f"lib{name}{_SHARED_LIB_SUFFIX}"
+            if build_shared and shared_lib_path is not None:
+                staged_shared = stage_dir / shared_lib_path.name
                 link_cmd = [
                     cc,
                     "-shared",
@@ -344,7 +392,7 @@ def build_library(
                     *(["-fopenmp"] if omp_enabled else []),
                     *(str(p) for p in obj_paths),
                     "-o",
-                    str(shared_lib_path),
+                    str(staged_shared),
                     *link_lib_flags,
                     "-lm",
                 ]
@@ -361,21 +409,19 @@ def build_library(
                         f"{link_res.stderr}"
                     )
 
-            if build_static:
+            if build_static and static_lib_path is not None:
                 ar_bin = shutil.which("ar")
                 if ar_bin is None:
                     raise AOTCompilationError(
                         "Static archive requested (build_static=True), "
                         "but 'ar' was not found on PATH"
                     )
-                static_lib_path = out_dir / f"lib{name}.a"
-                if static_lib_path.exists():
-                    static_lib_path.unlink()
+                staged_static = stage_dir / static_lib_path.name
                 ar_res = subprocess.run(
                     [
                         ar_bin,
                         "rcs",
-                        str(static_lib_path),
+                        str(staged_static),
                         *(str(p) for p in obj_paths),
                     ],
                     capture_output=True,
@@ -388,36 +434,46 @@ def build_library(
                         f"AOT static archive creation failed (ar):\n{ar_res.stderr}"
                     )
 
-    artifacts = {
-        header_path.name: _sha256_file(header_path),
-        source_path.name: _sha256_file(source_path),
-    }
-    for _mod, mod_c_path in separate_ext_paths:
-        artifacts[mod_c_path.name] = _sha256_file(mod_c_path)
-    if shared_lib_path is not None:
-        artifacts[shared_lib_path.name] = _sha256_file(shared_lib_path)
-    if static_lib_path is not None:
-        artifacts[static_lib_path.name] = _sha256_file(static_lib_path)
+        artifacts = {
+            header_path.name: _sha256_file(staged_header),
+            source_path.name: _sha256_file(staged_source),
+        }
+        staged_commits = [
+            (staged_header, header_path),
+            (staged_source, source_path),
+        ]
+        for _mod, staged_mod_c, final_mod_c in separate_ext_staged:
+            artifacts[final_mod_c.name] = _sha256_file(staged_mod_c)
+            staged_commits.append((staged_mod_c, final_mod_c))
+        if staged_shared is not None and shared_lib_path is not None:
+            artifacts[shared_lib_path.name] = _sha256_file(staged_shared)
+            staged_commits.append((staged_shared, shared_lib_path))
+        if staged_static is not None and static_lib_path is not None:
+            artifacts[static_lib_path.name] = _sha256_file(staged_static)
+            staged_commits.append((staged_static, static_lib_path))
 
-    manifest = AOTBuildManifest(
-        name=name,
-        target="c",
-        kind="library",
-        loopty_version=version,
-        openmp=omp_enabled,
-        opt_level=opt_level,
-        march_native=bool("-march=native" in c_flags),
-        arena_bytes=arena_bytes,
-        compiler=cc_name,
-        compiler_version=cc_ver,
-        compile_flags=c_flags,
-        artifacts=artifacts,
-        kernels=tuple(item.evidence for item in prepared),
-        external_functions=ext_func_ev,
-        external_modules=ext_mod_ev,
-    )
-    manifest_path = out_dir / "manifest.json"
-    manifest_path.write_text(manifest.to_json() + "\n", encoding="utf-8")
+        manifest = AOTBuildManifest(
+            name=name,
+            target="c",
+            kind="library",
+            loopty_version=version,
+            openmp=omp_enabled,
+            opt_level=opt_level,
+            march_native=bool("-march=native" in c_flags),
+            arena_bytes=arena_bytes,
+            compiler=cc_name,
+            compiler_version=cc_ver,
+            compile_flags=c_flags,
+            artifacts=artifacts,
+            kernels=tuple(item.evidence for item in prepared),
+            external_functions=ext_func_ev,
+            external_modules=ext_mod_ev,
+        )
+        staged_manifest = stage_dir / "manifest.json"
+        staged_manifest.write_text(manifest.to_json() + "\n", encoding="utf-8")
+        atomic_commit_staged(
+            staged_commits, manifest_pair=(staged_manifest, manifest_path)
+        )
 
     return AOTBuildArtifact(
         name=name,
@@ -583,31 +639,47 @@ def build_binary(
                 seen_libs.add(norm_lib)
                 link_lib_flags.append(norm_lib)
 
-    kept_ext_paths: list[Path] = []
-    with tempfile.TemporaryDirectory(prefix="loopty_aot_bin_") as tmpdir:
-        build_dir = out_dir if keep_sources else Path(tmpdir)
-        hdr_path = build_dir / header_filename
-        kern_c_path = build_dir / f"{raw_name}.c"
-        driver_c_path = build_dir / f"{raw_name}_main.c"
+    lock_path = out_dir / ".loopty_aot.lock"
+    manifest_path = out_dir / f"{raw_name}.manifest.json"
+    kept_header: Path | None = (out_dir / header_filename) if keep_sources else None
+    kept_source: Path | None = (out_dir / f"{raw_name}.c") if keep_sources else None
+    exec_verified = False
+    exec_output = ""
+
+    with (
+        file_lock(lock_path),
+        tempfile.TemporaryDirectory(
+            prefix=f".tmp_aot_bin_{raw_name}_", dir=str(out_dir)
+        ) as stage_str,
+    ):
+        stage_dir = Path(stage_str)
+        obj_dir = stage_dir / "obj"
+        obj_dir.mkdir(parents=True, exist_ok=True)
+        hdr_path = stage_dir / header_filename
+        kern_c_path = stage_dir / f"{raw_name}.c"
+        driver_c_path = stage_dir / f"{raw_name}_main.c"
+        staged_exe = stage_dir / exe_path.name
         hdr_path.write_text(header_text, encoding="utf-8")
         kern_c_path.write_text(kernels_c_text, encoding="utf-8")
         driver_c_path.write_text(driver_source, encoding="utf-8")
 
         extra_objs: list[Path] = []
+        staged_ext_pairs: list[tuple[Path, Path]] = []
         for mod in separate_ext_mods:
-            mod_c_path = build_dir / f"{raw_name}_ext_{mod.name}.c"
+            mod_fname = f"{raw_name}_ext_{mod.name}.c"
+            mod_c_path = stage_dir / mod_fname
             mod_c_path.write_text(
                 _emit_external_module_c_unit(header_filename, mod),
                 encoding="utf-8",
             )
             if keep_sources:
-                kept_ext_paths.append(mod_c_path)
-            mod_obj = Path(tmpdir) / f"{raw_name}_ext_{mod.name}.o"
+                staged_ext_pairs.append((mod_c_path, out_dir / mod_fname))
+            mod_obj = obj_dir / f"{raw_name}_ext_{mod.name}.o"
             mod_cmd = [
                 cc,
                 *c_flags,
                 *mod.extra_cflags,
-                f"-I{build_dir}",
+                f"-I{stage_dir}",
                 "-c",
                 str(mod_c_path),
                 "-o",
@@ -626,12 +698,12 @@ def build_binary(
         cmd = [
             cc,
             *c_flags,
-            f"-I{build_dir}",
+            f"-I{stage_dir}",
             str(kern_c_path),
             *(str(o) for o in extra_objs),
             str(driver_c_path),
             "-o",
-            str(exe_path),
+            str(staged_exe),
             *link_lib_flags,
             "-lm",
         ]
@@ -643,55 +715,57 @@ def build_binary(
                 f"AOT native binary build failed ({cc_name}):\n{res.stderr}"
             )
 
-    exec_verified = False
-    exec_output = ""
-    if verify_execution:
-        run_res = subprocess.run(
-            [str(exe_path), *(str(a) for a in verify_args)],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=verify_timeout,
-        )
-        if run_res.returncode != 0:
-            raise AOTCompilationError(
-                f"Built AOT binary {exe_path.name!r} exited with code "
-                f"{run_res.returncode}:\nstdout:\n{run_res.stdout}\n"
-                f"stderr:\n{run_res.stderr}"
+        if verify_execution:
+            run_res = subprocess.run(
+                [str(staged_exe), *(str(a) for a in verify_args)],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=verify_timeout,
             )
-        exec_verified = True
-        exec_output = run_res.stdout
+            if run_res.returncode != 0:
+                raise AOTCompilationError(
+                    f"Built AOT binary {exe_path.name!r} exited with code "
+                    f"{run_res.returncode}:\nstdout:\n{run_res.stdout}\n"
+                    f"stderr:\n{run_res.stderr}"
+                )
+            exec_verified = True
+            exec_output = run_res.stdout
 
-    artifacts: dict[str, str] = {exe_path.name: _sha256_file(exe_path)}
-    kept_header: Path | None = None
-    kept_source: Path | None = None
-    if keep_sources:
-        kept_header = out_dir / header_filename
-        kept_source = out_dir / f"{raw_name}.c"
-        artifacts[kept_header.name] = _sha256_file(kept_header)
-        artifacts[kept_source.name] = _sha256_file(kept_source)
-        for mod_c_path in kept_ext_paths:
-            artifacts[mod_c_path.name] = _sha256_file(mod_c_path)
+        artifacts: dict[str, str] = {exe_path.name: _sha256_file(staged_exe)}
+        staged_commits: list[tuple[Path, Path]] = [(staged_exe, exe_path)]
+        if keep_sources and kept_header is not None and kept_source is not None:
+            artifacts[kept_header.name] = _sha256_file(hdr_path)
+            artifacts[kept_source.name] = _sha256_file(kern_c_path)
+            staged_commits.append((hdr_path, kept_header))
+            staged_commits.append((kern_c_path, kept_source))
+            staged_commits.append((driver_c_path, out_dir / driver_c_path.name))
+            for staged_mod_c, final_mod_c in staged_ext_pairs:
+                artifacts[final_mod_c.name] = _sha256_file(staged_mod_c)
+                staged_commits.append((staged_mod_c, final_mod_c))
 
-    manifest = AOTBuildManifest(
-        name=raw_name,
-        target="c",
-        kind="binary",
-        loopty_version=version,
-        openmp=omp_enabled,
-        opt_level=opt_level,
-        march_native=bool("-march=native" in c_flags),
-        arena_bytes=arena_bytes,
-        compiler=cc_name,
-        compiler_version=cc_ver,
-        compile_flags=c_flags,
-        artifacts=artifacts,
-        kernels=tuple(item.evidence for item in prepared),
-        external_functions=ext_func_ev,
-        external_modules=ext_mod_ev,
-    )
-    manifest_path = out_dir / f"{raw_name}.manifest.json"
-    manifest_path.write_text(manifest.to_json() + "\n", encoding="utf-8")
+        manifest = AOTBuildManifest(
+            name=raw_name,
+            target="c",
+            kind="binary",
+            loopty_version=version,
+            openmp=omp_enabled,
+            opt_level=opt_level,
+            march_native=bool("-march=native" in c_flags),
+            arena_bytes=arena_bytes,
+            compiler=cc_name,
+            compiler_version=cc_ver,
+            compile_flags=c_flags,
+            artifacts=artifacts,
+            kernels=tuple(item.evidence for item in prepared),
+            external_functions=ext_func_ev,
+            external_modules=ext_mod_ev,
+        )
+        staged_manifest = stage_dir / manifest_path.name
+        staged_manifest.write_text(manifest.to_json() + "\n", encoding="utf-8")
+        atomic_commit_staged(
+            staged_commits, manifest_pair=(staged_manifest, manifest_path)
+        )
 
     return AOTBuildArtifact(
         name=raw_name,

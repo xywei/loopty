@@ -583,16 +583,22 @@ class _MinimalSpecLowerer(_TermLowerer):
         return list(cur)
 
     def lower(self) -> LIRKernel:
+        from loopty.ir.lir.passes import sink_private_allocs_into_parallel_loops
+
         params, allocs = self._build_params_and_allocs()
         by_id = {s.id: s for s in self.term.stmts}
         stmts_out: list[LIRStmt] = list(allocs)
         for sid in self.ordered_stmt_ids:
             if sid in by_id:
                 stmts_out.extend(self._build_stmt_nest(by_id[sid]))
+        param_scalars = frozenset(p.name for p in params if not p.is_buffer)
+        body = sink_private_allocs_into_parallel_loops(
+            tuple(stmts_out), outer_vars=param_scalars
+        )
         return LIRKernel(
             name=self.term.name,
             params=tuple(params),
-            body=tuple(stmts_out),
+            body=body,
             return_type=None,
         )
 

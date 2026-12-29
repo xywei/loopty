@@ -184,6 +184,7 @@ def _compile_shared_c(
     prefix: str,
     flags: Sequence[str],
 ) -> tuple[ctypes.CDLL, tuple[str, ...], Path]:
+    from loopty.backends._atomic_io import file_lock
     from loopty.backends.toolchain import build_flags
 
     cc = _find_host_cc()
@@ -192,35 +193,47 @@ def _compile_shared_c(
     key = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
     cache_dir = Path(tempfile.gettempdir()) / "loopty_c_isa_simd"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    c_path = cache_dir / f"{prefix}_{key}.c"
     so_path = cache_dir / f"{prefix}_{key}.so"
+    lock_path = cache_dir / f".{prefix}_{key}.lock"
 
     with _C_LIB_LOCK:
         cached = _C_LIB_CACHE.get(key)
         if cached is not None and so_path.exists():
             return cached, used_flags, so_path
         if not so_path.exists():
-            c_path.write_text(source, encoding="utf-8")
-            tmp_so = cache_dir / f"{prefix}_{key}_{os.getpid()}.so"
-            cmd = [cc, *used_flags, str(c_path), "-o", str(tmp_so), "-lm"]
-            done = subprocess.run(cmd, check=False, capture_output=True, text=True)
-            if done.returncode != 0 and "-fopenmp" in used_flags:
-                # Fallback if toolchain lacks OpenMP runtime (e.g. minimal clang)
-                no_omp = tuple(f for f in used_flags if f != "-fopenmp")
-                cmd2 = [cc, *no_omp, str(c_path), "-o", str(tmp_so), "-lm"]
-                done2 = subprocess.run(
-                    cmd2, check=False, capture_output=True, text=True
-                )
-                if done2.returncode != 0:
-                    raise RuntimeError(
-                        f"C compilation failed ({' '.join(cmd2)}):\n{done2.stderr}"
+            with (
+                file_lock(lock_path, best_effort=True),
+                tempfile.TemporaryDirectory(
+                    prefix=f".tmp_{prefix}_{key[:8]}_", dir=str(cache_dir)
+                ) as stage_str,
+            ):
+                if not so_path.exists():
+                    stage_dir = Path(stage_str)
+                    c_path = stage_dir / f"{prefix}_{key}.c"
+                    tmp_so = stage_dir / f"{prefix}_{key}.so"
+                    c_path.write_text(source, encoding="utf-8")
+                    cmd = [cc, *used_flags, str(c_path), "-o", str(tmp_so), "-lm"]
+                    done = subprocess.run(
+                        cmd, check=False, capture_output=True, text=True
                     )
-                used_flags = no_omp
-            elif done.returncode != 0:
-                raise RuntimeError(
-                    f"C compilation failed ({' '.join(cmd)}):\n{done.stderr}"
-                )
-            os.replace(tmp_so, so_path)
+                    if done.returncode != 0 and "-fopenmp" in used_flags:
+                        # Fallback if toolchain lacks OpenMP runtime (minimal clang)
+                        no_omp = tuple(f for f in used_flags if f != "-fopenmp")
+                        cmd2 = [cc, *no_omp, str(c_path), "-o", str(tmp_so), "-lm"]
+                        done2 = subprocess.run(
+                            cmd2, check=False, capture_output=True, text=True
+                        )
+                        if done2.returncode != 0:
+                            raise RuntimeError(
+                                f"C compilation failed ({' '.join(cmd2)}):\n"
+                                f"{done2.stderr}"
+                            )
+                        used_flags = no_omp
+                    elif done.returncode != 0:
+                        raise RuntimeError(
+                            f"C compilation failed ({' '.join(cmd)}):\n{done.stderr}"
+                        )
+                    os.replace(tmp_so, so_path)
         lib = ctypes.CDLL(str(so_path))
         _C_LIB_CACHE[key] = lib
         return lib, used_flags, so_path

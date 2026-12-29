@@ -6,7 +6,6 @@ from collections.abc import Sequence
 from dataclasses import replace
 
 from loopty.ir.lir import (
-    AddressSpace,
     LIRAffineRegion,
     LIRAlloc,
     LIRAtomic,
@@ -16,6 +15,7 @@ from loopty.ir.lir import (
     LIRCast,
     LIRExpr,
     LIRFor,
+    LIRForeignCall,
     LIRIf,
     LIRKernelCall,
     LIRLet,
@@ -27,6 +27,9 @@ from loopty.ir.lir import (
     LIRUnary,
     LIRVar,
     LIRWhile,
+)
+from loopty.ir.lir.passes import (
+    sink_private_allocs_into_parallel_loops as sink_private_allocs_into_parallel_loops,
 )
 
 
@@ -102,6 +105,19 @@ def _collect_referenced_names(stmts: Sequence[LIRStmt]) -> set[str]:
                             walk_e(ex)
                     else:
                         walk_e(a)
+            elif isinstance(st, LIRForeignCall):
+                for a in st.args:
+                    if isinstance(a, str):
+                        refs.add(a)
+                    elif isinstance(a, LIRBufferSlice):
+                        refs.add(a.buffer)
+                        walk_e(a.offset)
+                        for ix in a.indices:
+                            walk_e(ix)
+                        for ex in a.extent:
+                            walk_e(ex)
+                    elif not isinstance(a, bytes):
+                        walk_e(a)
             elif isinstance(st, LIRAffineRegion):
                 refs.update(st.inputs)
                 refs.update(st.outputs)
@@ -113,55 +129,6 @@ def _collect_referenced_names(stmts: Sequence[LIRStmt]) -> set[str]:
 
     walk_s(stmts)
     return refs
-
-
-def sink_private_allocs_into_parallel_loops(
-    stmts: tuple[LIRStmt, ...],
-) -> tuple[LIRStmt, ...]:
-    """Sink ``PRIVATE`` ``LIRAlloc``s used only inside a parallel ``LIRFor`` into it.
-
-    In C99 + OpenMP, a local variable declared *before* ``#pragma omp parallel for``
-    is shared across threads (a data race); sinking it to the start of the
-    parallel loop body makes it thread-private on each worker's stack.
-    """
-    allocs: list[tuple[int, LIRAlloc]] = []
-    for idx, st in enumerate(stmts):
-        if isinstance(st, LIRAlloc) and st.address_space is AddressSpace.PRIVATE:
-            allocs.append((idx, st))
-    if not allocs:
-        return stmts
-
-    stmt_refs = [_collect_referenced_names((st,)) for st in stmts]
-    sunk_to: dict[int, list[LIRAlloc]] = {}
-    sunk_indices: set[int] = set()
-
-    for a_idx, alloc in allocs:
-        users = [
-            i
-            for i, refs in enumerate(stmt_refs)
-            if i != a_idx and alloc.name in refs
-        ]
-        if len(users) != 1:
-            continue
-        target_idx = users[0]
-        target = stmts[target_idx]
-        if isinstance(target, LIRFor) and target.parallel:
-            sunk_to.setdefault(target_idx, []).append(alloc)
-            sunk_indices.add(a_idx)
-
-    if not sunk_indices:
-        return stmts
-
-    out: list[LIRStmt] = []
-    for idx, st in enumerate(stmts):
-        if idx in sunk_indices:
-            continue
-        if idx in sunk_to:
-            assert isinstance(st, LIRFor)
-            out.append(replace(st, body=(*sunk_to[idx], *st.body)))
-        else:
-            out.append(st)
-    return tuple(out)
 
 
 def _expr_contains_call(expr: LIRExpr) -> bool:

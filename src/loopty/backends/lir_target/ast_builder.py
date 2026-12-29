@@ -875,8 +875,13 @@ class LIRASTBuilder(ASTBuilderBase[Any]):
     ) -> LIRFunctionDef:
         del codegen_state, codegen_result, schedule_index
         declared = {p.name for p in function_decl.params}
+        param_scalars = frozenset(
+            p.name for p in function_decl.params if not p.is_buffer
+        )
         body_stmts = _flatten_to_lir_stmts(function_body, declared_in_scope=declared)
-        body_stmts = _sink_private_allocs_into_parallel_loops(body_stmts)
+        body_stmts = _sink_private_allocs_into_parallel_loops(
+            body_stmts, outer_vars=param_scalars
+        )
         body_stmts = _prune_unused_pure_lets(body_stmts)
         lir_kernel = LIRKernel(
             name=function_decl.name,
