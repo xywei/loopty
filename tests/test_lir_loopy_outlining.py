@@ -1156,12 +1156,14 @@ class TestPeerBackendAndZeroLoopyIsolation:
         assert {"c", "cuda", "loopy", "opencl", "wasm"}.issubset(set(reg.names()))
 
     def test_static_ast_zero_loopy_in_lir_and_emitters(self) -> None:
-        """lir.py and lir_emitters package must have ZERO loopy imports."""
+        """lir package and lir_emitters package must have ZERO loopy imports."""
+        lir_files = sorted((REPO_SRC / "loopty/ir/lir").rglob("*.py"))
+        assert lir_files, "Expected lir package files"
         emitters_files = sorted(
             (REPO_SRC / "loopty/backends/lir_emitters").rglob("*.py")
         )
         assert emitters_files, "Expected lir_emitters package files"
-        for path in (REPO_SRC / "loopty/ir/lir.py", *emitters_files):
+        for path in (*lir_files, *emitters_files):
             rel = path.relative_to(REPO_SRC)
             tree = ast.parse(path.read_bytes())
             for node in ast.walk(tree):

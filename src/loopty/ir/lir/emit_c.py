@@ -1,0 +1,1135 @@
+# SPDX-License-Identifier: MIT
+"""Dependency-free C99 emitter consuming :class:`~loopty.ir.lir.nodes.LIRKernel`."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+
+from loopty.ir.lir.nodes import (
+    LIRAffineRegion,
+    LIRAlloc,
+    LIRAtomic,
+    LIRBarrier,
+    LIRBinary,
+    LIRBufferSlice,
+    LIRCall,
+    LIRCast,
+    LIRConst,
+    LIRExpr,
+    LIRFor,
+    LIRIf,
+    LIRKernel,
+    LIRKernelCall,
+    LIRLet,
+    LIRLoad,
+    LIRReturn,
+    LIRSelect,
+    LIRStmt,
+    LIRStore,
+    LIRUnary,
+    LIRVar,
+    LIRWhile,
+    _contains_loop_or_sync,
+)
+from loopty.ir.lir.types import F32, F64, I64, AddressSpace, LIRType
+
+_C_MATH_F32: dict[str, str] = {
+    "abs": "fabsf",
+    "fabs": "fabsf",
+    "sqrt": "sqrtf",
+    "exp": "expf",
+    "exp2": "exp2f",
+    "log": "logf",
+    "log2": "log2f",
+    "log10": "log10f",
+    "sin": "sinf",
+    "cos": "cosf",
+    "tan": "tanf",
+    "asin": "asinf",
+    "acos": "acosf",
+    "atan": "atanf",
+    "atan2": "atan2f",
+    "sinh": "sinhf",
+    "cosh": "coshf",
+    "tanh": "tanhf",
+    "floor": "floorf",
+    "ceil": "ceilf",
+    "erf": "erff",
+    "erfc": "erfcf",
+    "fmin": "fminf",
+    "fmax": "fmaxf",
+    "pow": "powf",
+}
+
+_C_MATH_F64: dict[str, str] = {
+    "abs": "fabs",
+    "fabs": "fabs",
+    "sqrt": "sqrt",
+    "exp": "exp",
+    "exp2": "exp2",
+    "log": "log",
+    "log2": "log2",
+    "log10": "log10",
+    "sin": "sin",
+    "cos": "cos",
+    "tan": "tan",
+    "asin": "asin",
+    "acos": "acos",
+    "atan": "atan",
+    "atan2": "atan2",
+    "sinh": "sinh",
+    "cosh": "cosh",
+    "tanh": "tanh",
+    "floor": "floor",
+    "ceil": "ceil",
+    "erf": "erf",
+    "erfc": "erfc",
+    "fmin": "fmin",
+    "fmax": "fmax",
+    "pow": "pow",
+}
+
+
+class _CEmitter:
+    """Clean C99 code generator consuming :class:`LIRKernel`."""
+
+    def __init__(
+        self,
+        kernel: LIRKernel,
+        *,
+        openmp: bool = True,
+        simd: bool = True,
+        unroll_pragmas: bool = True,
+        restrict: bool = True,
+        callees: Sequence[LIRKernel] = (),
+        emit_callee_defs: bool = False,
+    ) -> None:
+        self.kernel = kernel
+        self.openmp = openmp
+        self.simd = simd
+        self.unroll_pragmas = unroll_pragmas
+        self.restrict = restrict
+        self.callees = tuple(callees)
+        self.emit_callee_defs = emit_callee_defs
+        self.buffer_shapes: dict[str, tuple[LIRExpr, ...]] = {}
+        self.buffer_dtypes: dict[str, LIRType] = {}
+        self.scalar_dtypes: dict[str, LIRType] = {}
+        self.scalar_allocs: set[str] = set()
+        self.helpers: set[str] = set()
+        self._while_counter = 0
+        self._ctmp_counter = 0
+        for p in kernel.params:
+            if p.is_buffer:
+                self.buffer_shapes[p.name] = p.shape
+                self.buffer_dtypes[p.name] = p.dtype
+            else:
+                self.scalar_dtypes[p.name] = p.dtype
+
+    def _fresh_ctmp(self, prefix: str = "__ctmp") -> str:
+        idx = self._ctmp_counter
+        self._ctmp_counter += 1
+        return f"{prefix}_{idx}"
+
+    def _format_signature(self, knl: LIRKernel) -> str:
+        ret_c = "void" if knl.return_type is None else knl.return_type.c_type
+        sig_params: list[str] = []
+        for p in knl.params:
+            if p.is_buffer:
+                qual = (
+                    "const "
+                    if (p.readonly or p.address_space is AddressSpace.CONSTANT)
+                    else ""
+                )
+                r_qual = "__restrict__ " if self.restrict else ""
+                sig_params.append(f"{qual}{p.dtype.c_type} *{r_qual}{p.name}")
+            elif p.dtype.is_complex:
+                comp_c = p.dtype.component_type.c_type
+                sig_params.append(f"{comp_c} {p.name}_re")
+                sig_params.append(f"{comp_c} {p.name}_im")
+            else:
+                sig_params.append(f"{p.dtype.c_type} {p.name}")
+        param_str = ", ".join(sig_params) if sig_params else "void"
+        return f"{ret_c} {knl.name}({param_str})"
+
+    def emit(self) -> str:
+        callee_blocks: list[list[str]] = []
+        for callee in self.callees:
+            if self.emit_callee_defs:
+                sub = _CEmitter(
+                    callee,
+                    openmp=self.openmp,
+                    simd=self.simd,
+                    unroll_pragmas=self.unroll_pragmas,
+                    restrict=self.restrict,
+                )
+                sub_body: list[str] = []
+                sub._emit_block(callee.body, sub_body, indent=1, in_parallel=False)
+                if callee.return_type is not None and (
+                    "__return__" in sub.scalar_dtypes
+                    or "__return__" in sub.scalar_allocs
+                ):
+                    sub_body.append("    return __return__;")
+                self.helpers.update(sub.helpers)
+                sig = self._format_signature(callee)
+                callee_blocks.append([f"static {sig} {{", *sub_body, "}", ""])
+            else:
+                callee_blocks.append([f"extern {self._format_signature(callee)};", ""])
+
+        body_lines: list[str] = []
+        self._emit_block(self.kernel.body, body_lines, indent=1, in_parallel=False)
+        if self.kernel.return_type is not None and (
+            "__return__" in self.scalar_dtypes
+            or "__return__" in self.scalar_allocs
+        ):
+            body_lines.append("    return __return__;")
+
+        lines: list[str] = [
+            "/* Generated by loopty.ir.lir.emit_c (zero-loopy LIR -> C99) */",
+            "#include <limits.h>",
+            "#include <math.h>",
+            "#include <stdbool.h>",
+            "#include <stdint.h>",
+            "#include <stdlib.h>",
+            "",
+        ]
+
+        if "floordiv_i64" in self.helpers:
+            lines.extend(
+                [
+                    "static inline int64_t loopty_floordiv_i64(int64_t a, int64_t b) {",
+                    "    int64_t q = a / b;",
+                    "    int64_t r = a % b;",
+                    "    if (r != 0 && ((r < 0) != (b < 0))) q -= 1;",
+                    "    return q;",
+                    "}",
+                    "",
+                ]
+            )
+        if "mod_i64" in self.helpers:
+            lines.extend(
+                [
+                    "static inline int64_t loopty_mod_i64(int64_t a, int64_t b) {",
+                    "    int64_t r = a % b;",
+                    "    if (r != 0 && ((r < 0) != (b < 0))) r += b;",
+                    "    return r;",
+                    "}",
+                    "",
+                ]
+            )
+        if "min_i64" in self.helpers:
+            lines.extend(
+                [
+                    "static inline int64_t loopty_min_i64(int64_t a, int64_t b) {",
+                    "    return a < b ? a : b;",
+                    "}",
+                    "",
+                ]
+            )
+        if "max_i64" in self.helpers:
+            lines.extend(
+                [
+                    "static inline int64_t loopty_max_i64(int64_t a, int64_t b) {",
+                    "    return a > b ? a : b;",
+                    "}",
+                    "",
+                ]
+            )
+
+        for block in callee_blocks:
+            lines.extend(block)
+
+        lines.append(f"{self._format_signature(self.kernel)} {{")
+        lines.extend(body_lines)
+        lines.append("}")
+        lines.append("")
+        return "\n".join(lines)
+
+    def _linear_index(
+        self,
+        buffer: str,
+        indices: Sequence[LIRExpr],
+        pre: list[str] | None = None,
+        pad: str = "",
+    ) -> str:
+        if len(indices) == 1:
+            return self._emit_expr(indices[0], pre, pad)
+        shape = self.buffer_shapes.get(buffer, ())
+        acc = self._emit_expr(indices[0], pre, pad)
+        for k in range(1, len(indices)):
+            stride_expr = self._emit_expr(shape[k], pre, pad) if k < len(shape) else "1"
+            idx_expr = self._emit_expr(indices[k], pre, pad)
+            acc = f"(({acc}) * ({stride_expr}) + ({idx_expr}))"
+        return acc
+
+    def _emit_float_lit(self, fv: float, *, f32: bool) -> str:
+        if f32:
+            if math.isnan(fv):
+                return "((float)NAN)"
+            if math.isinf(fv):
+                return "((float)INFINITY)" if fv > 0 else "((float)-INFINITY)"
+            txt = repr(fv)
+            if "." not in txt and "e" not in txt and "E" not in txt:
+                txt += ".0"
+            return f"{txt}f"
+        if math.isnan(fv):
+            return "((double)NAN)"
+        if math.isinf(fv):
+            return "((double)INFINITY)" if fv > 0 else "((double)-INFINITY)"
+        txt = repr(fv)
+        if "." not in txt and "e" not in txt and "E" not in txt:
+            txt += ".0"
+        return txt
+
+    def _emit_const(self, expr: LIRConst) -> str:
+        val = expr.value
+        sc = expr.dtype.scalar
+        if sc == "bool":
+            return "true" if bool(val) else "false"
+        if sc == "f64":
+            return self._emit_float_lit(float(val), f32=False)  # type: ignore[arg-type]
+        if sc == "f32":
+            return self._emit_float_lit(float(val), f32=True)  # type: ignore[arg-type]
+        iv = int(val)  # type: ignore[arg-type]
+        if sc == "i64":
+            if iv == -(1 << 63):
+                return "INT64_MIN"
+            return f"{iv}LL"
+        if sc == "i32":
+            if iv == -(1 << 31):
+                return "INT32_MIN"
+            return f"{iv}"
+        if sc == "u64":
+            return f"{iv}ULL"
+        if sc == "u32":
+            return f"{iv}U"
+        return str(val)
+
+    def _emit_complex_expr(
+        self,
+        expr: LIRExpr,
+        pre: list[str],
+        pad: str,
+    ) -> tuple[str, str]:
+        """Lower complex ``LIRExpr`` to explicit scalar ``(re, im)`` C99 exprs."""
+        dt = expr.dtype
+        f32 = dt.scalar == "complex64"
+        comp_c = "float" if f32 else "double"
+        zero_lit = "0.0f" if f32 else "0.0"
+
+        if not dt.is_complex:
+            val = self._emit_expr(expr, pre, pad)
+            if dt.scalar not in ("f32", "f64"):
+                val = f"(({comp_c})({val}))"
+            return val, zero_lit
+
+        if isinstance(expr, LIRConst):
+            z = complex(expr.value)  # type: ignore[arg-type]
+            return (
+                self._emit_float_lit(z.real, f32=f32),
+                self._emit_float_lit(z.imag, f32=f32),
+            )
+
+        if isinstance(expr, LIRVar):
+            return f"{expr.name}_re", f"{expr.name}_im"
+
+        if isinstance(expr, LIRLoad):
+            if not expr.indices:
+                return f"{expr.buffer}_re", f"{expr.buffer}_im"
+            idx_c = self._linear_index(expr.buffer, expr.indices, pre, pad)
+            idx_var = self._fresh_ctmp("__cidx")
+            re_var = self._fresh_ctmp("__cre")
+            im_var = self._fresh_ctmp("__cim")
+            pre.append(f"{pad}const int64_t {idx_var} = (int64_t)({idx_c});")
+            pre.append(
+                f"{pad}const {comp_c} {re_var} = {expr.buffer}[2LL * {idx_var}];"
+            )
+            pre.append(
+                f"{pad}const {comp_c} {im_var} = {expr.buffer}[2LL * {idx_var} + 1LL];"
+            )
+            return re_var, im_var
+
+        if isinstance(expr, LIRUnary):
+            if expr.op == "-":
+                are, aim = self._emit_complex_expr(expr.operand, pre, pad)
+                return f"(-({are}))", f"(-({aim}))"
+            if expr.op == "conj":
+                are, aim = self._emit_complex_expr(expr.operand, pre, pad)
+                return are, f"(-({aim}))"
+            if expr.op == "cexp_i":
+                cos_fn = "cosf" if f32 else "cos"
+                sin_fn = "sinf" if f32 else "sin"
+                exp_fn = "expf" if f32 else "exp"
+                if expr.operand.dtype.is_complex:
+                    are, aim = self._emit_complex_expr(expr.operand, pre, pad)
+                    mag_v = self._fresh_ctmp("__cmag")
+                    re_v = self._fresh_ctmp("__cre")
+                    im_v = self._fresh_ctmp("__cim")
+                    pre.append(f"{pad}const {comp_c} {mag_v} = {exp_fn}(-({aim}));")
+                    pre.append(
+                        f"{pad}const {comp_c} {re_v} = {mag_v} * {cos_fn}({are});"
+                    )
+                    pre.append(
+                        f"{pad}const {comp_c} {im_v} = {mag_v} * {sin_fn}({are});"
+                    )
+                    return re_v, im_v
+                th_c = self._emit_expr(expr.operand, pre, pad)
+                th_v = self._fresh_ctmp("__cth")
+                re_v = self._fresh_ctmp("__cre")
+                im_v = self._fresh_ctmp("__cim")
+                pre.append(f"{pad}const {comp_c} {th_v} = {th_c};")
+                pre.append(f"{pad}const {comp_c} {re_v} = {cos_fn}({th_v});")
+                pre.append(f"{pad}const {comp_c} {im_v} = {sin_fn}({th_v});")
+                return re_v, im_v
+            if expr.op == "cexp":
+                cos_fn = "cosf" if f32 else "cos"
+                sin_fn = "sinf" if f32 else "sin"
+                exp_fn = "expf" if f32 else "exp"
+                if expr.operand.dtype.is_complex:
+                    are, aim = self._emit_complex_expr(expr.operand, pre, pad)
+                    mag_v = self._fresh_ctmp("__cexp")
+                    re_v = self._fresh_ctmp("__cre")
+                    im_v = self._fresh_ctmp("__cim")
+                    pre.append(f"{pad}const {comp_c} {mag_v} = {exp_fn}({are});")
+                    pre.append(
+                        f"{pad}const {comp_c} {re_v} = {mag_v} * {cos_fn}({aim});"
+                    )
+                    pre.append(
+                        f"{pad}const {comp_c} {im_v} = {mag_v} * {sin_fn}({aim});"
+                    )
+                    return re_v, im_v
+                val_c = self._emit_expr(expr.operand, pre, pad)
+                re_v = self._fresh_ctmp("__cre")
+                pre.append(f"{pad}const {comp_c} {re_v} = {exp_fn}({val_c});")
+                return re_v, zero_lit
+
+        if isinstance(expr, LIRBinary):
+            op = expr.op
+            if not expr.left.dtype.is_complex and expr.right.dtype.is_complex:
+                sc = self._emit_expr(expr.left, pre, pad)
+                b_re, b_im = self._emit_complex_expr(expr.right, pre, pad)
+                a_re, a_im = sc, zero_lit
+                if op == "+":
+                    return f"({sc} + {b_re})", b_im
+                if op == "-":
+                    return f"({sc} - {b_re})", f"(-({b_im}))"
+                if op == "*":
+                    sc_v = self._fresh_ctmp("__csca")
+                    re_v = self._fresh_ctmp("__cre")
+                    im_v = self._fresh_ctmp("__cim")
+                    pre.append(f"{pad}const {comp_c} {sc_v} = {sc};")
+                    pre.append(f"{pad}const {comp_c} {re_v} = ({sc_v} * {b_re});")
+                    pre.append(f"{pad}const {comp_c} {im_v} = ({sc_v} * {b_im});")
+                    return re_v, im_v
+            elif expr.left.dtype.is_complex and not expr.right.dtype.is_complex:
+                a_re, a_im = self._emit_complex_expr(expr.left, pre, pad)
+                sc = self._emit_expr(expr.right, pre, pad)
+                b_re, b_im = sc, zero_lit
+                if op == "+":
+                    return f"({a_re} + {sc})", a_im
+                if op == "-":
+                    return f"({a_re} - {sc})", a_im
+                if op == "*":
+                    sc_v = self._fresh_ctmp("__csca")
+                    re_v = self._fresh_ctmp("__cre")
+                    im_v = self._fresh_ctmp("__cim")
+                    pre.append(f"{pad}const {comp_c} {sc_v} = {sc};")
+                    pre.append(f"{pad}const {comp_c} {re_v} = ({a_re} * {sc_v});")
+                    pre.append(f"{pad}const {comp_c} {im_v} = ({a_im} * {sc_v});")
+                    return re_v, im_v
+                if op == "/":
+                    sc_v = self._fresh_ctmp("__csca")
+                    re_v = self._fresh_ctmp("__cre")
+                    im_v = self._fresh_ctmp("__cim")
+                    pre.append(f"{pad}const {comp_c} {sc_v} = {sc};")
+                    pre.append(f"{pad}const {comp_c} {re_v} = ({a_re} / {sc_v});")
+                    pre.append(f"{pad}const {comp_c} {im_v} = ({a_im} / {sc_v});")
+                    return re_v, im_v
+            else:
+                a_re, a_im = self._emit_complex_expr(expr.left, pre, pad)
+                b_re, b_im = self._emit_complex_expr(expr.right, pre, pad)
+
+            if op == "+":
+                re_v = self._fresh_ctmp("__cre")
+                im_v = self._fresh_ctmp("__cim")
+                pre.append(f"{pad}const {comp_c} {re_v} = ({a_re} + {b_re});")
+                pre.append(f"{pad}const {comp_c} {im_v} = ({a_im} + {b_im});")
+                return re_v, im_v
+            if op == "-":
+                re_v = self._fresh_ctmp("__cre")
+                im_v = self._fresh_ctmp("__cim")
+                pre.append(f"{pad}const {comp_c} {re_v} = ({a_re} - {b_re});")
+                pre.append(f"{pad}const {comp_c} {im_v} = ({a_im} - {b_im});")
+                return re_v, im_v
+            if op == "*":
+                re_v = self._fresh_ctmp("__cre")
+                im_v = self._fresh_ctmp("__cim")
+                pre.append(
+                    f"{pad}const {comp_c} {re_v} = ({a_re} * {b_re} - {a_im} * {b_im});"
+                )
+                pre.append(
+                    f"{pad}const {comp_c} {im_v} = ({a_re} * {b_im} + {a_im} * {b_re});"
+                )
+                return re_v, im_v
+            if op == "/":
+                den_v = self._fresh_ctmp("__cden")
+                re_v = self._fresh_ctmp("__cre")
+                im_v = self._fresh_ctmp("__cim")
+                pre.append(
+                    f"{pad}const {comp_c} {den_v} = "
+                    f"({b_re} * {b_re} + {b_im} * {b_im});"
+                )
+                pre.append(
+                    f"{pad}const {comp_c} {re_v} = "
+                    f"({a_re} * {b_re} + {a_im} * {b_im}) / {den_v};"
+                )
+                pre.append(
+                    f"{pad}const {comp_c} {im_v} = "
+                    f"({a_im} * {b_re} - {a_re} * {b_im}) / {den_v};"
+                )
+                return re_v, im_v
+
+        if isinstance(expr, LIRSelect):
+            cond_c = self._emit_expr(expr.cond, pre, pad)
+            cond_v = self._fresh_ctmp("__ccond")
+            pre.append(f"{pad}const bool {cond_v} = ({cond_c});")
+            t_re, t_im = self._emit_complex_expr(expr.then_val, pre, pad)
+            e_re, e_im = self._emit_complex_expr(expr.else_val, pre, pad)
+            re_v = self._fresh_ctmp("__cre")
+            im_v = self._fresh_ctmp("__cim")
+            pre.append(
+                f"{pad}const {comp_c} {re_v} = ({cond_v} ? ({t_re}) : ({e_re}));"
+            )
+            pre.append(
+                f"{pad}const {comp_c} {im_v} = ({cond_v} ? ({t_im}) : ({e_im}));"
+            )
+            return re_v, im_v
+
+        if isinstance(expr, LIRCall):
+            fn = expr.func
+            if fn in ("conj", "cexp", "cexp_i") and len(expr.args) == 1:
+                return self._emit_complex_expr(
+                    LIRUnary(fn, expr.args[0], expr.dtype), pre, pad
+                )
+            if fn in ("cmplx", "complex", "make_complex") and len(expr.args) == 2:
+                re_c = self._emit_expr(expr.args[0], pre, pad)
+                im_c = self._emit_expr(expr.args[1], pre, pad)
+                re_v = self._fresh_ctmp("__cre")
+                im_v = self._fresh_ctmp("__cim")
+                pre.append(f"{pad}const {comp_c} {re_v} = ({comp_c})({re_c});")
+                pre.append(f"{pad}const {comp_c} {im_v} = ({comp_c})({im_c});")
+                return re_v, im_v
+
+        if isinstance(expr, LIRCast):
+            if expr.expr.dtype.is_complex:
+                are, aim = self._emit_complex_expr(expr.expr, pre, pad)
+                return f"(({comp_c})({are}))", f"(({comp_c})({aim}))"
+            val_c = self._emit_expr(expr.expr, pre, pad)
+            return f"(({comp_c})({val_c}))", zero_lit
+
+        raise TypeError(
+            f"Unsupported complex LIRExpr in emit_c: {type(expr).__name__}"
+        )
+
+    def _emit_expr(
+        self,
+        expr: LIRExpr,
+        pre: list[str] | None = None,
+        pad: str = "",
+    ) -> str:
+        if isinstance(expr, LIRConst):
+            return self._emit_const(expr)
+        if isinstance(expr, LIRVar):
+            return expr.name
+        if isinstance(expr, LIRUnary):
+            if expr.op in ("real", "imag", "cabs"):
+                buf = pre if pre is not None else []
+                are, aim = self._emit_complex_expr(expr.operand, buf, pad)
+                if expr.op == "real":
+                    return are
+                if expr.op == "imag":
+                    return aim
+                fn = "hypotf" if expr.dtype == F32 else "hypot"
+                return f"{fn}({are}, {aim})"
+            inner = self._emit_expr(expr.operand, pre, pad)
+            return f"({expr.op}({inner}))"
+        if isinstance(expr, LIRBinary):
+            if expr.left.dtype.is_complex or expr.right.dtype.is_complex:
+                buf = pre if pre is not None else []
+                lre, lim = self._emit_complex_expr(expr.left, buf, pad)
+                rre, rim = self._emit_complex_expr(expr.right, buf, pad)
+                if expr.op == "==":
+                    return f"(({lre} == {rre}) && ({lim} == {rim}))"
+                if expr.op == "!=":
+                    return f"(({lre} != {rre}) || ({lim} != {rim}))"
+                raise TypeError(
+                    f"Unsupported complex scalar binary op in emit_c: {expr.op!r}"
+                )
+            lhs = self._emit_expr(expr.left, pre, pad)
+            rhs = self._emit_expr(expr.right, pre, pad)
+            op = expr.op
+            if op == "//":
+                if expr.dtype.is_float:
+                    fn = "floorf" if expr.dtype == F32 else "floor"
+                    return f"{fn}(({lhs}) / ({rhs}))"
+                self.helpers.add("floordiv_i64")
+                return f"loopty_floordiv_i64((int64_t)({lhs}), (int64_t)({rhs}))"
+            if op == "%":
+                if expr.dtype.is_float:
+                    fn = "fmodf" if expr.dtype == F32 else "fmod"
+                    return f"{fn}({lhs}, {rhs})"
+                self.helpers.add("mod_i64")
+                return f"loopty_mod_i64((int64_t)({lhs}), (int64_t)({rhs}))"
+            if op == "min":
+                if expr.dtype == F32:
+                    return f"fminf({lhs}, {rhs})"
+                if expr.dtype == F64:
+                    return f"fmin({lhs}, {rhs})"
+                self.helpers.add("min_i64")
+                return f"loopty_min_i64((int64_t)({lhs}), (int64_t)({rhs}))"
+            if op == "max":
+                if expr.dtype == F32:
+                    return f"fmaxf({lhs}, {rhs})"
+                if expr.dtype == F64:
+                    return f"fmax({lhs}, {rhs})"
+                self.helpers.add("max_i64")
+                return f"loopty_max_i64((int64_t)({lhs}), (int64_t)({rhs}))"
+            if op == "pow":
+                fn = "powf" if expr.dtype == F32 else "pow"
+                return (
+                    f"{fn}((double)({lhs}), (double)({rhs}))"
+                    if fn == "pow"
+                    else f"{fn}({lhs}, {rhs})"
+                )
+            if (
+                op == "+"
+                and isinstance(expr.right, LIRConst)
+                and not isinstance(expr.right.value, (bool, complex))
+                and expr.right.value < 0  # type: ignore[operator]
+            ):
+                pos_rhs = self._emit_const(
+                    LIRConst(-expr.right.value, expr.right.dtype)  # type: ignore[operator]
+                )
+                return f"({lhs} - {pos_rhs})"
+            return f"({lhs} {op} {rhs})"
+        if isinstance(expr, LIRSelect):
+            c = self._emit_expr(expr.cond, pre, pad)
+            t = self._emit_expr(expr.then_val, pre, pad)
+            e = self._emit_expr(expr.else_val, pre, pad)
+            return f"(({c}) ? ({t}) : ({e}))"
+        if isinstance(expr, LIRLoad):
+            if not expr.indices:
+                return expr.buffer
+            idx = self._linear_index(expr.buffer, expr.indices, pre, pad)
+            return f"{expr.buffer}[{idx}]"
+        if isinstance(expr, LIRCall):
+            if expr.func in ("real", "creal") and len(expr.args) == 1:
+                buf = pre if pre is not None else []
+                are, _aim = self._emit_complex_expr(expr.args[0], buf, pad)
+                return are
+            if expr.func in ("imag", "cimag") and len(expr.args) == 1:
+                buf = pre if pre is not None else []
+                _are, aim = self._emit_complex_expr(expr.args[0], buf, pad)
+                return aim
+            if (
+                expr.func in ("cabs", "abs")
+                and len(expr.args) == 1
+                and expr.args[0].dtype.is_complex
+            ):
+                buf = pre if pre is not None else []
+                are, aim = self._emit_complex_expr(expr.args[0], buf, pad)
+                fn = "hypotf" if expr.dtype == F32 else "hypot"
+                return f"{fn}({are}, {aim})"
+            call_args: list[str] = []
+            for a in expr.args:
+                if a.dtype.is_complex:
+                    buf = pre if pre is not None else []
+                    are, aim = self._emit_complex_expr(a, buf, pad)
+                    call_args.extend((are, aim))
+                else:
+                    call_args.append(self._emit_expr(a, pre, pad))
+            args_c = ", ".join(call_args)
+            if expr.func == "abs":
+                if expr.dtype == F32:
+                    return f"fabsf({args_c})"
+                if expr.dtype == F64:
+                    return f"fabs({args_c})"
+                if expr.dtype == I64:
+                    return f"llabs({args_c})"
+                return f"abs({args_c})"
+            if expr.dtype == F32 and expr.func in _C_MATH_F32:
+                return f"{_C_MATH_F32[expr.func]}({args_c})"
+            if expr.func in _C_MATH_F64:
+                return f"{_C_MATH_F64[expr.func]}({args_c})"
+            return f"{expr.func}({args_c})"
+        if isinstance(expr, LIRCast):
+            if expr.expr.dtype.is_complex:
+                buf = pre if pre is not None else []
+                are, _aim = self._emit_complex_expr(expr.expr, buf, pad)
+                return f"(({expr.dtype.c_type})({are}))"
+            inner = self._emit_expr(expr.expr, pre, pad)
+            return f"(({expr.dtype.c_type})({inner}))"
+        raise TypeError(f"Unsupported LIRExpr in emit_c: {type(expr).__name__}")
+
+    def _emit_buffer_slice(
+        self,
+        sl: LIRBufferSlice,
+        pre: list[str] | None = None,
+        pad: str = "",
+    ) -> str:
+        shape = self.buffer_shapes.get(sl.buffer, ())
+        parts: list[str] = []
+        if sl.indices:
+            acc = self._emit_expr(sl.indices[0], pre, pad)
+            for k in range(1, len(sl.indices)):
+                stride_e = (
+                    self._emit_expr(shape[k], pre, pad) if k < len(shape) else "1LL"
+                )
+                idx_e = self._emit_expr(sl.indices[k], pre, pad)
+                acc = f"(({acc}) * ({stride_e}) + ({idx_e}))"
+            for k in range(len(sl.indices), len(shape)):
+                stride_e = self._emit_expr(shape[k], pre, pad)
+                acc = f"(({acc}) * ({stride_e}))"
+            parts.append(acc)
+        if not (
+            isinstance(sl.offset, LIRConst)
+            and sl.offset.dtype.is_int
+            and not isinstance(sl.offset.value, bool)
+            and int(sl.offset.value) == 0
+        ):
+            parts.append(self._emit_expr(sl.offset, pre, pad))
+        if not parts:
+            return sl.buffer
+        flat_off = parts[0] if len(parts) == 1 else f"(({parts[0]}) + ({parts[1]}))"
+        bdt = self.buffer_dtypes.get(sl.buffer)
+        if bdt is not None and bdt.is_complex:
+            flat_off = f"(2LL * ({flat_off}))"
+        return f"({sl.buffer} + ({flat_off}))"
+
+    def _emit_block(
+        self,
+        stmts: Sequence[LIRStmt],
+        out: list[str],
+        indent: int,
+        *,
+        in_parallel: bool = False,
+    ) -> None:
+        pad = "    " * indent
+        for stmt in stmts:
+            if isinstance(stmt, LIRAlloc):
+                if stmt.is_buffer:
+                    self.buffer_shapes[stmt.name] = stmt.shape
+                    self.buffer_dtypes[stmt.name] = stmt.dtype
+                    pre: list[str] = []
+                    if all(
+                        isinstance(s, LIRConst)
+                        and s.dtype.is_int
+                        and not isinstance(s.value, bool)
+                        and int(s.value) > 0  # type: ignore[arg-type]
+                        for s in stmt.shape
+                    ):
+                        static_prod = 1
+                        for s in stmt.shape:
+                            assert isinstance(s, LIRConst)
+                            static_prod *= int(s.value)  # type: ignore[arg-type]
+                        if stmt.dtype.is_complex:
+                            total_decl = str(2 * static_prod)
+                            total_bound = f"{static_prod}LL"
+                        else:
+                            total_decl = str(static_prod)
+                            total_bound = f"{static_prod}LL"
+                    else:
+                        raw_prod = " * ".join(
+                            f"({self._emit_expr(s, pre, pad)})" for s in stmt.shape
+                        )
+                        total_decl = (
+                            f"2LL * ({raw_prod})" if stmt.dtype.is_complex else raw_prod
+                        )
+                        total_bound = raw_prod
+                    out.extend(pre)
+                    out.append(f"{pad}{stmt.dtype.c_type} {stmt.name}[{total_decl}];")
+                    if stmt.init is not None:
+                        idx_var = f"__init_{stmt.name}"
+                        if stmt.dtype.is_complex:
+                            init_pre: list[str] = []
+                            ire, iim = self._emit_complex_expr(stmt.init, init_pre, pad)
+                            out.extend(init_pre)
+                            out.append(
+                                f"{pad}for (int64_t {idx_var} = 0; "
+                                f"{idx_var} < ({total_bound}); ++{idx_var}) {{"
+                            )
+                            out.append(
+                                f"{pad}    {stmt.name}[2LL * {idx_var}] = {ire};"
+                            )
+                            out.append(
+                                f"{pad}    {stmt.name}[2LL * {idx_var} + 1LL] = {iim};"
+                            )
+                            out.append(f"{pad}}}")
+                        else:
+                            init_pre = []
+                            init_c = self._emit_expr(stmt.init, init_pre, pad)
+                            out.extend(init_pre)
+                            out.append(
+                                f"{pad}for (int64_t {idx_var} = 0; "
+                                f"{idx_var} < ({total_bound}); ++{idx_var}) {{"
+                            )
+                            out.append(f"{pad}    {stmt.name}[{idx_var}] = {init_c};")
+                            out.append(f"{pad}}}")
+                else:
+                    self.scalar_allocs.add(stmt.name)
+                    self.scalar_dtypes[stmt.name] = stmt.dtype
+                    if stmt.dtype.is_complex:
+                        comp_c = stmt.dtype.component_type.c_type
+                        if stmt.init is not None:
+                            init_pre = []
+                            ire, iim = self._emit_complex_expr(stmt.init, init_pre, pad)
+                            out.extend(init_pre)
+                            out.append(f"{pad}{comp_c} {stmt.name}_re = {ire};")
+                            out.append(f"{pad}{comp_c} {stmt.name}_im = {iim};")
+                        else:
+                            out.append(f"{pad}{comp_c} {stmt.name}_re;")
+                            out.append(f"{pad}{comp_c} {stmt.name}_im;")
+                    else:
+                        if stmt.init is not None:
+                            init_pre = []
+                            init_c = self._emit_expr(stmt.init, init_pre, pad)
+                            out.extend(init_pre)
+                            out.append(
+                                f"{pad}{stmt.dtype.c_type} {stmt.name} = {init_c};"
+                            )
+                        else:
+                            out.append(f"{pad}{stmt.dtype.c_type} {stmt.name};")
+
+            elif isinstance(stmt, LIRLet):
+                rdt = stmt.resolved_dtype
+                self.scalar_dtypes[stmt.name] = rdt
+                if rdt.is_complex:
+                    comp_c = rdt.component_type.c_type
+                    let_pre: list[str] = []
+                    vre, vim = self._emit_complex_expr(stmt.value, let_pre, pad)
+                    out.extend(let_pre)
+                    out.append(f"{pad}const {comp_c} {stmt.name}_re = {vre};")
+                    out.append(f"{pad}const {comp_c} {stmt.name}_im = {vim};")
+                else:
+                    let_pre = []
+                    val_c = self._emit_expr(stmt.value, let_pre, pad)
+                    out.extend(let_pre)
+                    out.append(f"{pad}const {rdt.c_type} {stmt.name} = {val_c};")
+
+            elif isinstance(stmt, LIRStore):
+                if stmt.value.dtype.is_complex:
+                    st_pre: list[str] = []
+                    vre, vim = self._emit_complex_expr(stmt.value, st_pre, pad)
+                    comp_c = stmt.value.dtype.component_type.c_type
+                    if not stmt.indices:
+                        lhs_re = f"{stmt.buffer}_re"
+                        lhs_im = f"{stmt.buffer}_im"
+                        out.extend(st_pre)
+                    else:
+                        idx_c = self._linear_index(
+                            stmt.buffer, stmt.indices, st_pre, pad
+                        )
+                        idx_var = self._fresh_ctmp("__cidx")
+                        st_pre.append(
+                            f"{pad}const int64_t {idx_var} = (int64_t)({idx_c});"
+                        )
+                        out.extend(st_pre)
+                        lhs_re = f"{stmt.buffer}[2LL * {idx_var}]"
+                        lhs_im = f"{stmt.buffer}[2LL * {idx_var} + 1LL]"
+                    if stmt.op is None:
+                        out.append(f"{pad}{lhs_re} = {vre};")
+                        out.append(f"{pad}{lhs_im} = {vim};")
+                    elif stmt.op in ("+", "-"):
+                        out.append(f"{pad}{lhs_re} {stmt.op}= {vre};")
+                        out.append(f"{pad}{lhs_im} {stmt.op}= {vim};")
+                    elif stmt.op == "*":
+                        old_re = self._fresh_ctmp("__cold_re")
+                        old_im = self._fresh_ctmp("__cold_im")
+                        out.append(f"{pad}const {comp_c} {old_re} = {lhs_re};")
+                        out.append(f"{pad}const {comp_c} {old_im} = {lhs_im};")
+                        out.append(
+                            f"{pad}{lhs_re} = ({old_re} * {vre} - {old_im} * {vim});"
+                        )
+                        out.append(
+                            f"{pad}{lhs_im} = ({old_re} * {vim} + {old_im} * {vre});"
+                        )
+                    elif stmt.op == "/":
+                        old_re = self._fresh_ctmp("__cold_re")
+                        old_im = self._fresh_ctmp("__cold_im")
+                        den_v = self._fresh_ctmp("__cden")
+                        out.append(f"{pad}const {comp_c} {old_re} = {lhs_re};")
+                        out.append(f"{pad}const {comp_c} {old_im} = {lhs_im};")
+                        out.append(
+                            f"{pad}const {comp_c} {den_v} = "
+                            f"({vre} * {vre} + {vim} * {vim});"
+                        )
+                        out.append(
+                            f"{pad}{lhs_re} = "
+                            f"({old_re} * {vre} + {old_im} * {vim}) / {den_v};"
+                        )
+                        out.append(
+                            f"{pad}{lhs_im} = "
+                            f"({old_im} * {vre} - {old_re} * {vim}) / {den_v};"
+                        )
+                else:
+                    st_pre = []
+                    val_c = self._emit_expr(stmt.value, st_pre, pad)
+                    op_c = f"{stmt.op}=" if stmt.op is not None else "="
+                    if not stmt.indices:
+                        out.extend(st_pre)
+                        out.append(f"{pad}{stmt.buffer} {op_c} {val_c};")
+                    else:
+                        idx_c = self._linear_index(
+                            stmt.buffer, stmt.indices, st_pre, pad
+                        )
+                        out.extend(st_pre)
+                        out.append(f"{pad}{stmt.buffer}[{idx_c}] {op_c} {val_c};")
+
+            elif isinstance(stmt, LIRAtomic):
+                at_pre: list[str] = []
+                idx_c = self._linear_index(stmt.buffer, stmt.indices, at_pre, pad)
+                lhs = f"{stmt.buffer}[{idx_c}]"
+                val_c = self._emit_expr(stmt.value, at_pre, pad)
+                out.extend(at_pre)
+                if stmt.result_var is not None:
+                    rty = stmt.value.dtype.c_type
+                    out.append(f"{pad}const {rty} {stmt.result_var} = {lhs};")
+                if stmt.op == "add":
+                    out.append(f"{pad}/* atomic_add */ {lhs} += {val_c};")
+                elif stmt.op == "min":
+                    out.append(
+                        f"{pad}/* atomic_min */ if (({val_c}) < {lhs}) {lhs} = {val_c};"
+                    )
+                elif stmt.op == "max":
+                    out.append(
+                        f"{pad}/* atomic_max */ if (({val_c}) > {lhs}) {lhs} = {val_c};"
+                    )
+                elif stmt.op == "and":
+                    out.append(f"{pad}/* atomic_and */ {lhs} &= {val_c};")
+                elif stmt.op == "or":
+                    out.append(f"{pad}/* atomic_or */ {lhs} |= {val_c};")
+                elif stmt.op == "xor":
+                    out.append(f"{pad}/* atomic_xor */ {lhs} ^= {val_c};")
+                elif stmt.op == "xchg":
+                    out.append(f"{pad}/* atomic_xchg */ {lhs} = {val_c};")
+
+            elif isinstance(stmt, LIRFor):
+                hints: list[str] = []
+                if stmt.parallel:
+                    hints.append("parallel")
+                if stmt.schedule_policy is not None:
+                    if stmt.schedule_chunk is not None:
+                        hints.append(
+                            f"schedule={stmt.schedule_policy}({stmt.schedule_chunk})"
+                        )
+                    else:
+                        hints.append(f"schedule={stmt.schedule_policy}")
+                if stmt.unroll is not None and stmt.unroll > 1:
+                    hints.append(f"unroll={stmt.unroll}")
+                if stmt.vector_lanes > 1:
+                    hints.append(f"vector_lanes={stmt.vector_lanes}")
+                if hints:
+                    out.append(f"{pad}/* lir.for: {', '.join(hints)} */")
+
+                emit_omp_par = self.openmp and stmt.parallel and not in_parallel
+                emit_simd = (
+                    self.simd
+                    and stmt.vector_lanes > 1
+                    and not emit_omp_par
+                    and not _contains_loop_or_sync(stmt.body)
+                )
+                emit_unroll = (
+                    self.unroll_pragmas
+                    and stmt.unroll is not None
+                    and stmt.unroll > 1
+                    and not emit_omp_par
+                    and not emit_simd
+                )
+                if emit_omp_par:
+                    raw_policy = stmt.schedule_policy or "static"
+                    omp_policy = (
+                        "guided" if raw_policy == "worksteal" else raw_policy
+                    )
+                    if stmt.schedule_chunk is not None:
+                        sched_clause = f"schedule({omp_policy}, {stmt.schedule_chunk})"
+                    else:
+                        sched_clause = f"schedule({omp_policy})"
+                    out.append(f"{pad}#ifdef _OPENMP")
+                    if raw_policy == "worksteal":
+                        out.append(
+                            f"{pad}/* worksteal lowered to OpenMP {sched_clause} */"
+                        )
+                    out.append(f"{pad}#pragma omp parallel for {sched_clause}")
+                    out.append(f"{pad}#endif")
+                elif emit_simd:
+                    out.append(f"{pad}#ifdef _OPENMP")
+                    out.append(f"{pad}#pragma omp simd")
+                    out.append(f"{pad}#elif defined(__GNUC__) && !defined(__clang__)")
+                    out.append(f"{pad}#pragma GCC ivdep")
+                    out.append(f"{pad}#elif defined(__clang__)")
+                    out.append(f"{pad}#pragma clang loop vectorize(enable)")
+                    out.append(f"{pad}#endif")
+                elif emit_unroll:
+                    assert stmt.unroll is not None
+                    out.append(f"{pad}#if defined(__GNUC__) && !defined(__clang__)")
+                    out.append(f"{pad}#pragma GCC unroll {stmt.unroll}")
+                    out.append(f"{pad}#elif defined(__clang__)")
+                    out.append(f"{pad}#pragma clang loop unroll_count({stmt.unroll})")
+                    out.append(f"{pad}#endif")
+
+                for_pre: list[str] = []
+                v_ty = stmt.start.dtype.c_type
+                s_c = self._emit_expr(stmt.start, for_pre, pad)
+                e_c = self._emit_expr(stmt.stop, for_pre, pad)
+                step_c = self._emit_expr(stmt.step, for_pre, pad)
+                out.extend(for_pre)
+                out.append(
+                    f"{pad}for ({v_ty} {stmt.var} = {s_c}; "
+                    f"{stmt.var} < {e_c}; {stmt.var} += {step_c}) {{"
+                )
+                self._emit_block(
+                    stmt.body,
+                    out,
+                    indent + 1,
+                    in_parallel=in_parallel or stmt.parallel,
+                )
+                out.append(f"{pad}}}")
+
+            elif isinstance(stmt, LIRIf):
+                if_pre: list[str] = []
+                cond_c = self._emit_expr(stmt.cond, if_pre, pad)
+                out.extend(if_pre)
+                out.append(f"{pad}if ({cond_c}) {{")
+                self._emit_block(
+                    stmt.then_body, out, indent + 1, in_parallel=in_parallel
+                )
+                if stmt.else_body:
+                    out.append(f"{pad}}} else {{")
+                    self._emit_block(
+                        stmt.else_body, out, indent + 1, in_parallel=in_parallel
+                    )
+                out.append(f"{pad}}}")
+
+            elif isinstance(stmt, LIRWhile):
+                if stmt.name:
+                    out.append(f"{pad}/* lir.while: {stmt.name} */")
+                cond_pre: list[str] = []
+                inner_pad = "    " * (indent + 1)
+                cond_c = self._emit_expr(stmt.cond, cond_pre, inner_pad)
+                if stmt.max_iters is None:
+                    if cond_pre:
+                        out.append(f"{pad}while (true) {{")
+                        out.extend(cond_pre)
+                        out.append(f"{inner_pad}if (!({cond_c})) break;")
+                    else:
+                        out.append(f"{pad}while ({cond_c}) {{")
+                else:
+                    iter_var = f"__while_iter_{self._while_counter}"
+                    self._while_counter += 1
+                    max_pre: list[str] = []
+                    max_c = self._emit_expr(stmt.max_iters, max_pre, pad)
+                    out.extend(max_pre)
+                    if cond_pre:
+                        out.append(
+                            f"{pad}for (int64_t {iter_var} = 0LL; "
+                            f"{iter_var} < ({max_c}); ++{iter_var}) {{"
+                        )
+                        out.extend(cond_pre)
+                        out.append(f"{inner_pad}if (!({cond_c})) break;")
+                    else:
+                        out.append(
+                            f"{pad}for (int64_t {iter_var} = 0LL; "
+                            f"({iter_var} < ({max_c})) && ({cond_c}); "
+                            f"++{iter_var}) {{"
+                        )
+                self._emit_block(
+                    stmt.body, out, indent + 1, in_parallel=in_parallel
+                )
+                out.append(f"{pad}}}")
+
+            elif isinstance(stmt, LIRKernelCall):
+                call_pre: list[str] = []
+                formatted_args: list[str] = []
+                for a in stmt.args:
+                    if isinstance(a, str):
+                        if (
+                            a in self.scalar_dtypes
+                            and self.scalar_dtypes[a].is_complex
+                            and a not in self.buffer_shapes
+                        ):
+                            formatted_args.extend((f"{a}_re", f"{a}_im"))
+                        else:
+                            formatted_args.append(a)
+                    elif isinstance(a, LIRBufferSlice):
+                        formatted_args.append(self._emit_buffer_slice(a, call_pre, pad))
+                    elif a.dtype.is_complex:
+                        are, aim = self._emit_complex_expr(a, call_pre, pad)
+                        formatted_args.extend((are, aim))
+                    else:
+                        formatted_args.append(self._emit_expr(a, call_pre, pad))
+                args_c = ", ".join(formatted_args)
+                out.extend(call_pre)
+                if stmt.is_outlined_region:
+                    out.append(f"{pad}/* lir.outlined_call: {stmt.callee} */")
+                if stmt.result is None:
+                    out.append(f"{pad}{stmt.callee}({args_c});")
+                elif stmt.result in self.scalar_allocs:
+                    out.append(f"{pad}{stmt.result} = {stmt.callee}({args_c});")
+                else:
+                    assert stmt.result_dtype is not None
+                    self.scalar_dtypes[stmt.result] = stmt.result_dtype
+                    out.append(
+                        f"{pad}const {stmt.result_dtype.c_type} {stmt.result} = "
+                        f"{stmt.callee}({args_c});"
+                    )
+
+            elif isinstance(stmt, LIRAffineRegion):
+                if stmt.anchor_kind == "label":
+                    out.append(f"{pad}/* @label: {stmt.name} */")
+                    self._emit_block(
+                        stmt.body, out, indent, in_parallel=in_parallel
+                    )
+                else:
+                    out.append(f"{pad}/* lir.affine_region: {stmt.name} */")
+                    out.append(f"{pad}{{")
+                    self._emit_block(
+                        stmt.body, out, indent + 1, in_parallel=in_parallel
+                    )
+                    out.append(f"{pad}}}")
+
+            elif isinstance(stmt, LIRBarrier):
+                out.append(f"{pad}/* lir.barrier({stmt.scope.value}) */")
+
+            elif isinstance(stmt, LIRReturn):
+                if stmt.value is None:
+                    out.append(f"{pad}return;")
+                else:
+                    ret_pre: list[str] = []
+                    ret_c = self._emit_expr(stmt.value, ret_pre, pad)
+                    out.extend(ret_pre)
+                    out.append(f"{pad}return {ret_c};")
+
+            else:
+                raise TypeError(f"Unsupported LIRStmt in emit_c: {type(stmt).__name__}")
+
+
+def emit_c(
+    kernel: LIRKernel,
+    *,
+    openmp: bool = True,
+    simd: bool = True,
+    unroll_pragmas: bool = True,
+    restrict: bool = True,
+    callees: Sequence[LIRKernel] = (),
+    emit_callee_defs: bool = False,
+) -> str:
+    """Emit standalone C99 source code for ``kernel`` with zero ``loopy`` deps."""
+    return _CEmitter(
+        kernel,
+        openmp=openmp,
+        simd=simd,
+        unroll_pragmas=unroll_pragmas,
+        restrict=restrict,
+        callees=callees,
+        emit_callee_defs=emit_callee_defs,
+    ).emit()

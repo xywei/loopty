@@ -492,12 +492,14 @@ class TestZeroLoopyTransformedScheduleIsolation:
         return roots
 
     def test_static_ast_has_zero_loopy_in_lir_modules(self) -> None:
+        lir_files = sorted((REPO_SRC / "loopty/ir/lir").rglob("*.py"))
+        assert lir_files, "Expected lir package files"
         emitters_files = sorted(
             (REPO_SRC / "loopty/backends/lir_emitters").rglob("*.py")
         )
         assert emitters_files, "Expected lir_emitters package files"
         for path in (
-            REPO_SRC / "loopty/ir/lir.py",
+            *lir_files,
             REPO_SRC / "loopty/backends/lir_lower.py",
             *emitters_files,
         ):

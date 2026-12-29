@@ -1301,20 +1301,25 @@ class TestBidirectionalLiftingAndZeroLoopyIsolation:
         assert loopty.ir.lir_schedule.LIRSchedule is LIRSchedule
 
     def test_static_ast_zero_loopy_in_lir_schedule(self) -> None:
-        """src/loopty/ir/lir_schedule.py must have ZERO loopy imports."""
-        path = REPO_SRC / "loopty/ir/lir_schedule.py"
-        tree = ast.parse(path.read_bytes())
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    assert not alias.name.startswith("loopy"), (
-                        f"Forbidden loopy import at line {node.lineno}: {alias.name}"
+        """src/loopty/ir/lir_schedule/ must have ZERO loopy imports."""
+        pkg = REPO_SRC / "loopty/ir/lir_schedule"
+        paths = sorted(pkg.rglob("*.py"))
+        assert paths, "Expected lir_schedule package files"
+        for path in paths:
+            rel = path.relative_to(REPO_SRC)
+            tree = ast.parse(path.read_bytes())
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        assert not alias.name.startswith("loopy"), (
+                            f"Forbidden loopy import in {rel}:{node.lineno}: "
+                            f"{alias.name}"
+                        )
+                elif isinstance(node, ast.ImportFrom):
+                    mod = node.module or ""
+                    assert not mod.startswith("loopy"), (
+                        f"Forbidden loopy import in {rel}:{node.lineno}: {mod}"
                     )
-            elif isinstance(node, ast.ImportFrom):
-                mod = node.module or ""
-                assert not mod.startswith("loopy"), (
-                    f"Forbidden loopy import at line {node.lineno}: {mod}"
-                )
 
     def test_subprocess_zero_loopy_isolation_for_lir_schedule(self) -> None:
         """Pure-LIR LIRSchedule runs end-to-end with sys.modules['loopy'] = None."""
