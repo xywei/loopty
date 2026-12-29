@@ -44,6 +44,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from loopty.backends._lir_call_plan import _build_term_contract, _CachedCKernelMixin
+
 __all__ = [
     "C_CACHE_FORMAT_VERSION",
     "CachedCSharedLib",
@@ -434,12 +436,18 @@ def c_cache_key(
 # ---------------------------------------------------------------------------
 
 
+_MEMORY_CLEAR_HOOKS: list[Any] = []
+
+
 def clear_c_cache_memory() -> int:
     """Clear only the in-process ``CDLL`` cache (retaining on-disk artifacts)."""
     with _LOCK:
         count = len(_MEM_LIB_CACHE)
         _MEM_LIB_CACHE.clear()
-        return count
+    for hook in _MEMORY_CLEAR_HOOKS:
+        with contextlib.suppress(Exception):
+            hook()
+    return count
 
 
 def clear_c_cache() -> dict[str, int]:
@@ -749,7 +757,7 @@ def _solve_symbolic_sizes_from_shapes(
     return solve_lir_symbolic_sizes(lir_params, bound)
 
 
-class CachedLIRCKernel:
+class CachedLIRCKernel(_CachedCKernelMixin):
     """Zero-``loopy`` ``ctypes`` callable backed by :mod:`loopty.backends.c_cache`.
 
     Supports positional, keyword, and mixed argument invocation matching Loopty's
@@ -860,11 +868,9 @@ class CachedLIRCKernel:
         fn.argtypes = argtypes
         self._c_fn = fn
 
-        from loopty.backends._lir_call_plan import execute_lir_kernel
         from loopty.backends.call_plan import CallPlan
         from loopty.backends.hooks import CONTRACT_SINK
 
-        self._execute_lir = execute_lir_kernel
         self._contract_sink = CONTRACT_SINK
         self._call_plan = CallPlan(
             name=name,
@@ -906,31 +912,6 @@ class CachedLIRCKernel:
             ]
         )
 
-    @property
-    def call_plan(self) -> Any:
-        """Shared :class:`~loopty.backends.call_plan.CallPlan` for this kernel."""
-        return self._call_plan
-
-    @property
-    def entry_check_c_source(self) -> str:
-        """Generated companion C99 entry-check source, or empty string."""
-        if self._entry_check_artifact is None:
-            return ""
-        return str(self._entry_check_artifact.c_source)
-
-    def check_report(self) -> dict[str, Any]:
-        """Structured report of classified checks and layout-table statistics."""
-        return self._call_plan.report()
-
-    @property
-    def static_inputs(self) -> frozenset[str]:
-        """Parameter names validated once per live buffer via ``checking_once``."""
-        return self._static_inputs
-
-    @property
-    def contract(self) -> Any:
-        return self._contract
-
     def checking_once(self, *names: str) -> CachedLIRCKernel:
         """Return a view checking ``names`` once per live buffer."""
         if self._contract is None:
@@ -958,90 +939,6 @@ class CachedLIRCKernel:
             callees=self.callees,
         )
 
-    def _bind_args(
-        self, args: tuple[Any, ...], kwargs: Mapping[str, Any]
-    ) -> dict[str, Any]:
-        if "queue" in kwargs:
-            raise TypeError(
-                f"{self.name} is a host C kernel and does not accept queue="
-            )
-        n_max = len(self._user_param_names)
-        if len(args) > n_max:
-            raise TypeError(
-                f"{self.name}() takes at most {n_max} positional arguments "
-                f"({len(args)} given)"
-            )
-        bound: dict[str, Any] = {}
-        for pname, val in zip(self._user_param_names, args, strict=False):
-            bound[pname] = val
-        for k, v in kwargs.items():
-            if k not in self._allowed_kw_names:
-                raise TypeError(
-                    f"{self.name}() got an unexpected keyword argument {k!r}; "
-                    f"expected parameters: {', '.join(self._user_param_names)}"
-                )
-            if k in bound:
-                raise TypeError(f"{self.name}() got multiple values for argument {k!r}")
-            bound[k] = v
-        return bound
-
-    def bind(self, *args: Any, **kwargs: Any) -> Any:
-        """Bind fixed host arrays once and return a zero-overhead callable.
-
-        Supports zero-copy same-layout buffer swaps via ``bound(rhs=new_rhs)``
-        and ``bound.replace(rhs=new_rhs)``, re-running address overlap and
-        value checks cleanly without copying.
-        """
-        from loopty.backends._lir_call_plan import bind_lir_kernel
-
-        return bind_lir_kernel(self, args, kwargs)
-
-    def __call__(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
-        fast = self._fast_try_call
-        fast_rc: int | None = None
-        if fast is not None and self._contract_sink.get() is None:
-            fast_rc = fast(*args, **kwargs) if kwargs else fast(*args)
-            if fast_rc >= 0:
-                plan = self._call_plan
-                plan.layout_table.hits += 1
-                if plan._has_active_value_checks:
-                    plan._record_value_check_runs()
-                self.call_count += 1
-                sw = self._single_written
-                if sw is not None:
-                    nm, pos = sw
-                    return {nm: args[pos] if pos < len(args) else kwargs[nm]}
-                n_pos = len(args)
-                return {
-                    nm: args[pos] if pos < n_pos else kwargs[nm]
-                    for nm, pos in self._written_user_positions
-                }
-        result = self._execute_lir(self, args, kwargs, fast_rc=fast_rc)
-        self.call_count += 1
-        return result
-
-    def launch(
-        self,
-        queue: Any,
-        *args: Any,
-        wait_for: Any = None,
-        auto_events: bool = True,
-        **kwargs: Any,
-    ) -> dict[str, Any]:
-        """Host launch API matching :class:`~loopty.backends.compiled.Compiled`."""
-        del wait_for, auto_events
-        if queue is not None:
-            raise TypeError(
-                f"{self.name} is a host C kernel; pass queue=None to launch()"
-            )
-        return self(*args, **kwargs)
-
-    def __repr__(self) -> str:
-        return (
-            f"CachedLIRCKernel(name={self.name!r}, cache_hit={self.cache_hit}, "
-            f"tier={self.cache_tier!r}, load_ms={self.load_time_ms:.2f})"
-        )
-
 
 # ---------------------------------------------------------------------------
 # High-Level Schedule / LIRSchedule / LIRKernel Compilation Entrypoint
@@ -1056,57 +953,13 @@ def _build_lir_contract(
     auto_check_once: bool,
 ) -> tuple[Any, frozenset[str], frozenset[str]]:
     """Construct an optional ``CallContract`` for a Schedule (zero ``loopy``)."""
-    term = getattr(schedule, "_term", None) or getattr(schedule, "term", None)
-    if term is None:
-        return None, frozenset(), frozenset()
-
-    written = frozenset(stmt.assignee.array for stmt in term.stmts)
-    param_names = set(term.param_names)
-
-    # Validate static_inputs / checking_once parameter names up front.
-    once_names: set[str] = set()
-    static_set: set[str] = set()
-
-    def _parse_names(val: Any, label: str) -> set[str]:
-        if not val:
-            return set()
-        if val is True or val == "auto":
-            return {n for n in param_names if n not in written}
-        if isinstance(val, str):
-            names = [val]
-        else:
-            names = list(val)
-        for nm in names:
-            if nm not in param_names:
-                raise ValueError(
-                    f"{label}: {nm!r} is not a parameter of {term.name!r}; "
-                    f"available: {sorted(param_names)}"
-                )
-        return set(names)
-
-    s_names = _parse_names(static_inputs, "static_inputs")
-    c_names = _parse_names(checking_once, "checking_once")
-    static_set |= s_names
-    once_names |= s_names | c_names
-    if auto_check_once:
-        ro = {n for n in param_names if n not in written}
-        static_set |= ro
-        once_names |= ro
-
-    # Always construct the full CallContract for parity with compiled() —
-    # checks shapes, disjointness, writeable outputs, scalars, and values.
-    from loopty.backends.device_contract import CallContract
-    from loopty.ir.term import ArrType
-
-    params_map = dict(term.params)
-    for typ in params_map.values():
-        if isinstance(typ, ArrType) and any(typ.ragged):
-            raise LIRCFallbackNeeded(
-                "Ragged Arr parameters require LoopyBackend/Rows runtime"
-            )
-
-    contract = CallContract(params_map, queue=None, once=once_names)
-    return contract, frozenset(static_set), written
+    return _build_term_contract(
+        schedule,
+        static_inputs=static_inputs,
+        checking_once=checking_once,
+        auto_check_once=auto_check_once,
+        reject_ragged_exc=LIRCFallbackNeeded,
+    )
 
 
 def compile_lir_c_cached(

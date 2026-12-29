@@ -12,9 +12,6 @@ from loopty.schedule.fusion.exprs import (
     _collect_buffer_reads as _collect_buffer_reads,
 )
 from loopty.schedule.fusion.exprs import (
-    _contains_reduction as _contains_reduction,
-)
-from loopty.schedule.fusion.exprs import (
     _instantiate_producer_expr as _instantiate_producer_expr,
 )
 from loopty.schedule.fusion.exprs import (

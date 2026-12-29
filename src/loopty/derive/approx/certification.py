@@ -13,7 +13,6 @@ import numpy as np
 
 from loopty.derive.accuracy import (
     _make_call,
-    _make_mul,
     _typed_const,
 )
 
@@ -638,48 +637,6 @@ def _build_poly_expr_horner(
     for c in reversed(coeffs[:-1]):
         acc = _make_call("fma", t_expr, acc, _typed_const(float(c), dtype))
     return acc
-
-
-def _build_poly_expr_estrin(
-    coeffs: Sequence[float],
-    t_expr: Any,
-    dtype: Any,
-) -> tuple[list[tuple[str, Any]], Any]:
-    """Build Estrin tree polynomial evaluation returning ``(power_defs, expr)``.
-
-    ``power_defs`` is a list of ``(name, expr)`` pairs for ``t^2, t^4, t^8, ...``
-    so each even power is evaluated once and shared across all tree levels.
-    """
-    n = len(coeffs)
-    if n == 1:
-        return [], _typed_const(float(coeffs[0]), dtype)
-    if n == 2:
-        return [], _make_call(
-            "fma",
-            t_expr,
-            _typed_const(float(coeffs[1]), dtype),
-            _typed_const(float(coeffs[0]), dtype),
-        )
-
-    level: list[Any] = [_typed_const(float(c), dtype) for c in coeffs]
-    powers: list[Any] = [t_expr]
-    power_defs: list[tuple[str, Any]] = []
-    step = 0
-    while len(level) > 1:
-        p = powers[step]
-        nxt: list[Any] = []
-        for i in range(0, len(level), 2):
-            if i + 1 < len(level):
-                nxt.append(_make_call("fma", p, level[i + 1], level[i]))
-            else:
-                nxt.append(level[i])
-        level = nxt
-        if len(level) > 1:
-            p_next = _make_mul(p, p)
-            power_defs.append((f"_estrin_p{1 << (step + 1)}", p_next))
-            powers.append(p_next)
-        step += 1
-    return power_defs, level[0]
 
 
 #: How many points stand in for a domain, for a callable without an enclosure.

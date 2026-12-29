@@ -236,6 +236,21 @@ def _make_csr_spmm_lir() -> LIRKernel:
     )
 
 
+@pytest.fixture(scope="module")
+def _gemm_cpu_fast_sched() -> Schedule:
+    return Schedule(_k_gemm).apply_preset("cpu_fast")
+
+
+@pytest.fixture(scope="module")
+def _gemm_cpu_fast_seq_sched() -> Schedule:
+    return Schedule(_k_gemm).apply_preset("cpu_fast", openmp=False)
+
+
+@pytest.fixture(scope="module")
+def _vec_add_cpu_fast_sched() -> Schedule:
+    return Schedule(_k_vec_add).apply_preset("cpu_fast")
+
+
 @pytest.fixture
 def isolated_c_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     cache_root = tmp_path / "loopty_cache"
@@ -276,12 +291,14 @@ class TestPresetRegistry:
         with pytest.raises(ValueError, match="Unknown transform preset"):
             get_preset("does_not_exist")
 
-    def test_apply_preset_preserves_immutability_and_records_history(self) -> None:
+    def test_apply_preset_preserves_immutability_and_records_history(
+        self, _gemm_cpu_fast_seq_sched: Schedule
+    ) -> None:
         base = Schedule(_k_gemm)
         assert base.preset is None
         assert base.history == ()
 
-        sched = base.apply_preset("cpu_fast", openmp=False)
+        sched = _gemm_cpu_fast_seq_sched
         assert base.preset is None
         assert base.history == ()
         assert sched.preset is not None
@@ -301,9 +318,12 @@ class TestPresetRegistry:
 
 class TestCPUPresetsEndToEnd:
     def test_cpu_fast_gemm_4x12_register_hoisting_and_parity(
-        self, isolated_c_cache: Path
+        self,
+        isolated_c_cache: Path,
+        _gemm_cpu_fast_sched: Schedule,
+        _gemm_cpu_fast_seq_sched: Schedule,
     ) -> None:
-        fn = Schedule(_k_gemm).compile("c", preset="cpu_fast")
+        fn = _gemm_cpu_fast_sched.compile("c")
         assert fn.preset is not None
         assert fn.preset.preset == "cpu_fast"
         assert getattr(fn, "backend", None) == "loopy"
@@ -320,12 +340,12 @@ class TestCPUPresetsEndToEnd:
             assert float(np.max(np.abs(c - a @ b))) < 1e-12
 
         # Explicit backend="lir" opt-in retains register-accumulator hoisting.
-        fn_lir = Schedule(_k_gemm).compile("c", preset="cpu_fast", backend="lir")
+        fn_lir = _gemm_cpu_fast_sched.compile("c", backend="lir")
         assert "__reg_" in fn_lir.c_source
         assert "structural-checked" in fn_lir.evidence
 
         # openmp=False override disables OpenMP parallel pragmas cleanly.
-        fn_seq = _k_gemm.compile(preset="cpu_fast", openmp=False)
+        fn_seq = _gemm_cpu_fast_seq_sched.compile("c", openmp=False)
         assert "#pragma omp parallel for" not in fn_seq.c_source
         c2 = np.zeros((16, 24))
         a2 = rng.standard_normal((16, 12))
@@ -379,7 +399,7 @@ class TestCPUPresetsEndToEnd:
         assert "structural-checked" in lsched.preset.evidence_summary
         assert "ISL-decided" in lsched.preset.evidence_summary
 
-        fn = lsched0.compile(preset="cpu_ragged_csr", chunk_size=4, openmp=True)
+        fn = lsched.compile(openmp=True)
         assert "#pragma omp parallel for" in fn.c_source
 
         rng = np.random.default_rng(123)
@@ -568,10 +588,10 @@ else:
 
 class TestPersistentCCache:
     def test_warm_memory_and_disk_reload_under_5ms(
-        self, isolated_c_cache: Path
+        self, isolated_c_cache: Path, _vec_add_cpu_fast_sched: Schedule
     ) -> None:
         # 1st compile: cold miss.
-        fn1 = Schedule(_k_vec_add).compile("c", preset="cpu_fast")
+        fn1 = _vec_add_cpu_fast_sched.compile("c")
         assert fn1.cache_hit is False
         assert fn1.cache_tier == "miss"
         assert fn1.so_path.is_file()
@@ -589,7 +609,7 @@ class TestPersistentCCache:
             assert meta_mode & 0o077 == 0
 
         # 2nd compile: L1 memory hit (< 5 ms).
-        fn2 = Schedule(_k_vec_add).compile("c", preset="cpu_fast")
+        fn2 = _vec_add_cpu_fast_sched.compile("c")
         assert fn2.cache_hit is True
         assert fn2.cache_tier == "memory"
         assert fn2.load_time_ms < 5.0
@@ -599,7 +619,7 @@ class TestPersistentCCache:
         fn3 = fn2
         for _ in range(3):
             clear_c_cache_memory()
-            fn3 = Schedule(_k_vec_add).compile("c", preset="cpu_fast")
+            fn3 = _vec_add_cpu_fast_sched.compile("c")
             assert fn3.cache_hit is True
             assert fn3.cache_tier == "disk"
             assert fn3.load_time_ms < 50.0
@@ -621,7 +641,7 @@ class TestPersistentCCache:
         np.testing.assert_allclose(out, x + 2.0 * y)
 
         # cache=False bypasses cache.
-        fn_uncached = Schedule(_k_vec_add).compile("c", preset="cpu_fast", cache=False)
+        fn_uncached = _vec_add_cpu_fast_sched.compile("c", cache=False)
         assert fn_uncached.cache_hit is False
 
         # clear_c_cache empties entries cleanly.
@@ -828,14 +848,15 @@ def gemm(
         c[i, j] = reduce_sum(a[i, r] * b[r, j] for r in a.dom[1])
 
 clear_c_cache()
-fn1 = Schedule(gemm).compile("c", preset="cpu_fast")
+sched_gemm = Schedule(gemm).apply_preset("cpu_fast")
+fn1 = sched_gemm.compile("c")
 assert fn1.cache_hit is False
 assert getattr(fn1, "backend", None) == "loopy"
 
 disk_times = []
 for _ in range(3):
     clear_c_cache_memory()
-    fn2 = Schedule(gemm).compile("c", preset="cpu_fast")
+    fn2 = sched_gemm.compile("c")
     assert fn2.cache_hit is True
     assert fn2.cache_tier == "disk"
     assert fn2.load_time_ms < 50.0

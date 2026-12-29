@@ -111,9 +111,6 @@ from .certification import (
     _bound_from as _bound_from,
 )
 from .certification import (
-    _build_poly_expr_estrin as _build_poly_expr_estrin,
-)
-from .certification import (
     _build_poly_expr_horner as _build_poly_expr_horner,
 )
 from .certification import (

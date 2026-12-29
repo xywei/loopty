@@ -54,9 +54,6 @@ else:
 _lower: Any = _lazy_module("loopty.backends.lower", globals(), "_lower")
 _term_mod: Any = _lazy_module("loopty.ir.term", globals(), "_term_mod")
 
-if TYPE_CHECKING:
-    pass
-
 _C_TARGETS = frozenset({"c", "c-source", "wasm"})
 
 _C99_RESERVED_WORDS = frozenset(

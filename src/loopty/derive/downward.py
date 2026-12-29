@@ -397,13 +397,6 @@ def _divisors_0_1(
     return (size, 0), (size1, zero1)
 
 
-def _divisor(
-    a: Sequence[_Interval], b: Sequence[_Interval], start: int
-) -> tuple[Fraction, int]:
-    """How small ``y[0]`` can be, or 0 with the first index that may be 0."""
-    return _divisors_0_1(a, b, start)[0]
-
-
 def _largest(a: Sequence[_Interval], b: Sequence[_Interval], start: int) -> Fraction:
     """A bound on every value of the loop."""
     top, here, above = Fraction(1), Fraction(1), Fraction(0)

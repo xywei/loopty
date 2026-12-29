@@ -124,16 +124,6 @@ def dmma_m8n8k4_coords(
     return (a_coord, b_coord, (c0, c1))
 
 
-def _fa2_dtype_info(dtype: str) -> tuple[str, str, str, str, str]:
-    s = resolve_half_dtype(dtype, context="FA2 mma.sync")
-    return (s.name, s.header, s.c_type, s.ptx_tag, s.pack_f32x2)
-
-
-def _out_dtype_info(out_dtype: str) -> tuple[str, str, str]:
-    s = resolve_out_dtype(out_dtype)
-    return (s.name, s.c_type, s.header)
-
-
 def emit_fa2_mma_sync_cuda(
     term_or_sched: Any,
     *,

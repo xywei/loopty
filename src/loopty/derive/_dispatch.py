@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from loopty.derive._core import (
     Derivation,
@@ -22,9 +22,6 @@ from loopty.derive._core import (
     SoundnessTier,
 )
 from loopty.derive._evidence import bound_fact, refuted_facts, weakest_evidence
-
-if TYPE_CHECKING:
-    pass
 
 __all__ = [
     "audit_derivation",

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Iterator, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import islpy as isl
 import numpy as np
@@ -30,10 +30,6 @@ from loopty.ir.term import (
     Reduction,
     subtracted,
 )
-
-if TYPE_CHECKING:
-    pass
-
 
 #: The functions of :mod:`loopty.math` that loopty defines in the generated code.
 _INTRINSICS = (

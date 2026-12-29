@@ -132,46 +132,6 @@ def _collect_buffer_reads(
     return found
 
 
-def _contains_reduction(expr: Any) -> bool:
-    """Return True if ``expr`` contains any :class:`~loopty.ir.term.Reduction`."""
-    from loopty.ir.term import Reduction
-
-    if isinstance(expr, Reduction):
-        return True
-    if isinstance(expr, SUBSCRIPT_TYPES):
-        return any(_contains_reduction(i) for i in _subscript_indices(expr))
-    if isinstance(expr, CALL_TYPES):
-        return any(_contains_reduction(p) for p in expr.parameters)
-    if isinstance(expr, IF_TYPES):
-        return (
-            _contains_reduction(expr.condition)
-            or _contains_reduction(expr.then)
-            or _contains_reduction(expr.else_)
-        )
-    if isinstance(expr, COMPARISON_TYPES):
-        return _contains_reduction(expr.left) or _contains_reduction(expr.right)
-    if isinstance(
-        expr, ADD_TYPES | PRODUCT_TYPES | LOGICAL_AND_TYPES | LOGICAL_OR_TYPES
-    ):
-        return any(_contains_reduction(c) for c in expr.children)
-    if isinstance(expr, QUOTIENT_TYPES | FLOORDIV_TYPES | REMAINDER_TYPES):
-        return _contains_reduction(expr.numerator) or _contains_reduction(
-            expr.denominator
-        )
-    if isinstance(expr, POWER_TYPES):
-        return _contains_reduction(expr.base) or _contains_reduction(expr.exponent)
-    if isinstance(expr, LOGICAL_NOT_TYPES | BITWISE_NOT_TYPES):
-        return _contains_reduction(expr.child)
-    cls_name = type(expr).__name__
-    if cls_name == "Abs":
-        return _contains_reduction(
-            getattr(expr, "operand", getattr(expr, "child", None))
-        )
-    if cls_name == "Extremum":
-        return any(_contains_reduction(c) for c in expr.children)
-    return False
-
-
 def _invert_write_indices(
     p_inames: tuple[str, ...],
     write_indices: tuple[Any, ...],

@@ -6,7 +6,7 @@ import itertools
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, overload
+from typing import Any, overload
 
 from loopty.pipeline.mpi import (
     IndexRange,
@@ -27,10 +27,6 @@ from loopty.pipeline.mpi_nd.geometry import (
     _normalize_shape,
     _transfer_kind,
 )
-
-if TYPE_CHECKING:
-    pass
-
 
 # {{{ Static N-D Domain Decomposition & ISL Verification
 
