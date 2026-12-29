@@ -1,0 +1,75 @@
+"""The term interpreter: what a traced term computes, run with numpy semantics."""
+
+from __future__ import annotations
+
+from loopty.ir.interpret.domains import (
+    TABLE_POINTS,
+    CheckFailed,
+    InterpretError,
+    TooLarge,
+    Touch,
+    _box_volume,
+    _enumerate,
+    _fix_param,
+    _fold,
+    _innermost,
+    _intersected,
+    _is_row,
+    _key,
+    _Member,
+    _narrowing,
+    _product,
+    _read_apart,
+    _storage,
+    _text,
+    _Unknown,
+    _volume,
+    _with_domains,
+)
+from loopty.ir.interpret.eval import (
+    _BINARY,
+    _COMPARISONS,
+    _FUNCTIONS,
+    _RULES,
+    _UNSEEN,
+    _access,
+    _itself,
+    _rule_of,
+    _subscript,
+    _variable,
+)
+from loopty.ir.interpret.runner import _Run, interpret
+
+__all__ = ["CheckFailed", "InterpretError", "TooLarge", "Touch", "interpret"]
+
+_INTERNAL_EXPORTS = (
+    TABLE_POINTS,
+    _BINARY,
+    _COMPARISONS,
+    _FUNCTIONS,
+    _Member,
+    _RULES,
+    _Run,
+    _UNSEEN,
+    _Unknown,
+    _access,
+    _box_volume,
+    _enumerate,
+    _fix_param,
+    _fold,
+    _innermost,
+    _intersected,
+    _is_row,
+    _itself,
+    _key,
+    _narrowing,
+    _product,
+    _read_apart,
+    _rule_of,
+    _storage,
+    _subscript,
+    _text,
+    _variable,
+    _volume,
+    _with_domains,
+)
