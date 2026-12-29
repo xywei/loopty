@@ -50,9 +50,6 @@ from loopty.ir.kernel.annotations import (
 from loopty.ir.kernel.annotations import (
     _warn_shadowed as _warn_shadowed,
 )
-from loopty.ir.kernel.annotations import (
-    _where_of as _where_of,
-)
 from loopty.ir.kernel.body_locals import (
     _BODY_LOCALS as _BODY_LOCALS,
 )

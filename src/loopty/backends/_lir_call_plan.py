@@ -33,57 +33,12 @@ from loopty.backends.call_plan import (
 )
 
 __all__ = [
+    "_CachedCKernelMixin",
+    "_build_term_contract",
     "bind_lir_kernel",
     "execute_lir_kernel",
     "validate_lir_buffer_shapes_fallback",
 ]
-
-
-def _eval_lir_dim_expr(dim_expr: Any, sizes: Mapping[str, int]) -> int | None:
-    """Evaluate an LIR axis extent expression under ``sizes``, or ``None``."""
-    if isinstance(dim_expr, bool):
-        return None
-    if isinstance(dim_expr, int):
-        return int(dim_expr)
-    cls_name = type(dim_expr).__name__
-    if cls_name == "LIRConst":
-        val = getattr(dim_expr, "value", None)
-        if isinstance(val, int) and not isinstance(val, bool):
-            return int(val)
-        return None
-    if cls_name == "LIRVar":
-        nm = getattr(dim_expr, "name", None)
-        if isinstance(nm, str) and nm in sizes:
-            return int(sizes[nm])
-        return None
-    if cls_name == "LIRUnary":
-        op = getattr(dim_expr, "op", None)
-        v = _eval_lir_dim_expr(getattr(dim_expr, "operand", None), sizes)
-        if v is not None and op == "-":
-            return -v
-        return None
-    if cls_name == "LIRBinary":
-        op = getattr(dim_expr, "op", None)
-        lv = _eval_lir_dim_expr(getattr(dim_expr, "left", None), sizes)
-        rv = _eval_lir_dim_expr(getattr(dim_expr, "right", None), sizes)
-        if lv is None or rv is None:
-            return None
-        if op == "+":
-            return lv + rv
-        if op == "-":
-            return lv - rv
-        if op == "*":
-            return lv * rv
-        if op == "//" and rv != 0:
-            return lv // rv
-        if op == "%" and rv != 0:
-            return lv % rv
-        if op == "min":
-            return min(lv, rv)
-        if op == "max":
-            return max(lv, rv)
-        return None
-    return None
 
 
 def validate_lir_buffer_shapes_fallback(
@@ -93,42 +48,191 @@ def validate_lir_buffer_shapes_fallback(
     sizes: Mapping[str, int],
 ) -> None:
     """Strict rank and per-axis shape validation for LIR buffer parameters."""
-    # Prefer PR #1008's shared helper when present, with identical fallback.
-    try:
-        from loopty.ir._lir_shapes import (
-            validate_lir_buffer_shapes,  # type: ignore[import-not-found]
-        )
-    except ImportError:
-        validate_lir_buffer_shapes = None
-    if validate_lir_buffer_shapes is not None:
-        validate_lir_buffer_shapes(kernel_name, lir_params, unwrapped, sizes)
-        return
+    from loopty.ir._lir_shapes import validate_lir_buffer_shapes
 
-    for sname, sval in sizes.items():
-        if sval < 0:
-            raise ValueError(f"{kernel_name}(): inferred negative size {sname}={sval}")
+    validate_lir_buffer_shapes(kernel_name, lir_params, unwrapped, sizes)
 
-    for p in lir_params:
-        if not p.is_buffer or p.name not in unwrapped:
-            continue
-        arr = unwrapped[p.name]
-        shape = getattr(arr, "shape", None)
-        if shape is None:
-            continue
-        declared = getattr(p, "shape", ()) or ()
-        if declared and len(shape) != len(declared):
-            raise ValueError(
-                f"shape mismatch in {kernel_name}(): argument {p.name!r} has "
-                f"{len(shape)} axes {tuple(shape)}, expected {len(declared)}"
-            )
-        for ax, dim_expr in enumerate(declared):
-            actual = int(shape[ax])
-            expected = _eval_lir_dim_expr(dim_expr, sizes)
-            if expected is not None and actual != expected:
+
+def _build_term_contract(
+    schedule: Any,
+    *,
+    static_inputs: Any,
+    checking_once: Any,
+    auto_check_once: bool,
+    reject_ragged_exc: type[Exception] | None = None,
+) -> tuple[Any, frozenset[str], frozenset[str]]:
+    """Build ``(CallContract, static_set, written)`` for a Schedule (zero ``loopy``)."""
+    term = getattr(schedule, "_term", None) or getattr(schedule, "term", None)
+    if term is None:
+        return None, frozenset(), frozenset()
+
+    written = frozenset(stmt.assignee.array for stmt in term.stmts)
+    param_names = set(term.param_names)
+
+    def _parse_names(val: Any, label: str) -> set[str]:
+        if not val:
+            return set()
+        if val is True or val == "auto":
+            return {n for n in param_names if n not in written}
+        names = [val] if isinstance(val, str) else list(val)
+        for nm in names:
+            if nm not in param_names:
                 raise ValueError(
-                    f"shape mismatch in {kernel_name}(): argument {p.name!r} has "
-                    f"extent {actual} along axis {ax}, expected {expected}"
+                    f"{label}: {nm!r} is not a parameter of {term.name!r}; "
+                    f"available: {sorted(param_names)}"
                 )
+        return set(names)
+
+    s_names = _parse_names(static_inputs, "static_inputs")
+    c_names = _parse_names(checking_once, "checking_once")
+    static_set = set(s_names)
+    once_names = set(s_names | c_names)
+    if auto_check_once:
+        ro = {n for n in param_names if n not in written}
+        static_set |= ro
+        once_names |= ro
+
+    from loopty.backends.device_contract import CallContract
+
+    params_map = dict(term.params)
+    if reject_ragged_exc is not None:
+        from loopty.ir.term import ArrType
+
+        for typ in params_map.values():
+            if isinstance(typ, ArrType) and any(typ.ragged):
+                raise reject_ragged_exc(
+                    "Ragged Arr parameters require LoopyBackend/Rows runtime"
+                )
+
+    contract = CallContract(params_map, queue=None, once=once_names)
+    return contract, frozenset(static_set), written
+
+
+class _CachedCKernelMixin:
+    """Shared host C kernel interface for LIR and Loopy cached C kernels."""
+
+    name: str
+    cache_hit: bool
+    cache_tier: str
+    load_time_ms: float
+    call_count: int
+    _call_plan: CallPlan
+    _entry_check_artifact: Any
+    _static_inputs: frozenset[str]
+    _contract: Any
+    _user_param_names: tuple[str, ...]
+    _allowed_kw_names: frozenset[str]
+    _fast_try_call: Any
+    _contract_sink: Any
+    _single_written: tuple[str, int] | None
+    _written_user_positions: tuple[tuple[str, int], ...]
+
+    @property
+    def call_plan(self) -> Any:
+        """Shared :class:`~loopty.backends.call_plan.CallPlan` for this kernel."""
+        return self._call_plan
+
+    @property
+    def entry_check_c_source(self) -> str:
+        """Generated companion C99 entry-check source, or empty string."""
+        if self._entry_check_artifact is None:
+            return ""
+        return str(self._entry_check_artifact.c_source)
+
+    def check_report(self) -> dict[str, Any]:
+        """Structured report of classified checks and layout-table statistics."""
+        return self._call_plan.report()
+
+    @property
+    def static_inputs(self) -> frozenset[str]:
+        """Parameter names validated once per live buffer via ``checking_once``."""
+        return self._static_inputs
+
+    @property
+    def contract(self) -> Any:
+        return self._contract
+
+    def _bind_args(
+        self, args: tuple[Any, ...], kwargs: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        if "queue" in kwargs and "queue" not in self._allowed_kw_names:
+            raise TypeError(
+                f"{self.name} is a host C kernel and does not accept queue="
+            )
+        n_max = len(self._user_param_names)
+        if len(args) > n_max:
+            raise TypeError(
+                f"{self.name}() takes at most {n_max} positional arguments "
+                f"({len(args)} given)"
+            )
+        bound: dict[str, Any] = {}
+        for pname, val in zip(self._user_param_names, args, strict=False):
+            bound[pname] = val
+        for k, v in kwargs.items():
+            if k not in self._allowed_kw_names:
+                raise TypeError(
+                    f"{self.name}() got an unexpected keyword argument {k!r}; "
+                    f"expected parameters: {', '.join(self._user_param_names)}"
+                )
+            if k in bound:
+                raise TypeError(f"{self.name}() got multiple values for argument {k!r}")
+            bound[k] = v
+        return bound
+
+    def bind(self, *args: Any, **kwargs: Any) -> BoundCallPlan:
+        """Bind fixed host arrays once and return a zero-overhead callable.
+
+        Supports zero-copy same-layout buffer swaps via ``bound(rhs=new_rhs)``
+        and ``bound.replace(rhs=new_rhs)``, re-running address overlap and
+        value checks cleanly without copying.
+        """
+        return bind_lir_kernel(self, args, kwargs)
+
+    def __call__(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        fast = self._fast_try_call
+        fast_rc: int | None = None
+        if fast is not None and self._contract_sink.get() is None:
+            fast_rc = fast(*args, **kwargs) if kwargs else fast(*args)
+            if fast_rc >= 0:
+                plan = self._call_plan
+                plan.layout_table.hits += 1
+                if plan._has_active_value_checks:
+                    plan._record_value_check_runs()
+                self.call_count += 1
+                sw = self._single_written
+                if sw is not None:
+                    nm, pos = sw
+                    return {nm: args[pos] if pos < len(args) else kwargs[nm]}
+                n_pos = len(args)
+                return {
+                    nm: args[pos] if pos < n_pos else kwargs[nm]
+                    for nm, pos in self._written_user_positions
+                }
+        result = execute_lir_kernel(self, args, kwargs, fast_rc=fast_rc)
+        self.call_count += 1
+        return result
+
+    def launch(
+        self,
+        queue: Any,
+        *args: Any,
+        wait_for: Any = None,
+        auto_events: bool = True,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """Host launch API matching :class:`~loopty.backends.compiled.Compiled`."""
+        del wait_for, auto_events
+        if queue is not None:
+            raise TypeError(
+                f"{self.name} is a host C kernel; pass queue=None to launch()"
+            )
+        return self(*args, **kwargs)
+
+    def __repr__(self) -> str:
+        return (
+            f"{type(self).__name__}(name={self.name!r}, cache_hit={self.cache_hit}, "
+            f"tier={self.cache_tier!r}, load_ms={self.load_time_ms:.2f})"
+        )
 
 
 def _extract_outputs_from_args(
@@ -404,6 +508,31 @@ def _build_lir_layout_key(
     return tuple(parts)
 
 
+def _run_slow_for_kernel(
+    kernel: Any,
+    bound: Mapping[str, Any],
+    unwrapped: Mapping[str, Any],
+    *,
+    for_bind: bool,
+) -> tuple[
+    dict[str, int],
+    list[Any],
+    list[Any],
+    dict[str, Any],
+    list[Any],
+    list[tuple[int, int, int]],
+    list[int],
+    list[int],
+    list[int],
+    list[float],
+    bool,
+]:
+    validator = getattr(kernel, "_run_slow_validation", None)
+    if callable(validator):
+        return validator(bound, unwrapped, for_bind=for_bind)
+    return _run_slow_lir_validation(kernel, unwrapped, for_bind=for_bind)
+
+
 def execute_lir_kernel(
     kernel: Any,
     args: tuple[Any, ...],
@@ -411,7 +540,7 @@ def execute_lir_kernel(
     *,
     fast_rc: int | None = None,
 ) -> dict[str, Any]:
-    """Execute a :class:`CachedLIRCKernel` through its shared :class:`CallPlan`."""
+    """Execute a cached C kernel (LIR or Loopy) through its shared :class:`CallPlan`."""
     import numpy as np
 
     plan: CallPlan = kernel._call_plan
@@ -437,8 +566,8 @@ def execute_lir_kernel(
         handle_entry_check_failure(
             kernel.name,
             ec_code,
-            slow_check=lambda: _run_slow_lir_validation(
-                kernel, unwrapped, for_bind=False
+            slow_check=lambda: _run_slow_for_kernel(
+                kernel, bound, unwrapped, for_bind=False
             ),
             buf_names=plan.buffer_names,
             arrays=buf_list,
@@ -464,15 +593,18 @@ def execute_lir_kernel(
             plan.written_indices,
         )
         # Value-dependent checks on EVERY call (respecting explicit static/once tokens)
+        src_map = (
+            bound if getattr(kernel, "_contract_uses_bound", False) else unwrapped
+        )
         supplied = {
-            pname: unwrapped[pname]
+            pname: src_map[pname]
             for pname in kernel._term_params
-            if pname in unwrapped
+            if pname in src_map
         }
         once_ok = _all_once_buffers_proven(
             kernel._contract, kernel._term_params, supplied, entry.sizes
         )
-        if not once_ok:
+        if not once_ok and kernel._contract is not None:
             # Unproven static_inputs buffer -> run slow check to validate & remember!
             kernel._contract.check(
                 kernel._term_params, supplied, {}, kernel._written_names
@@ -501,8 +633,8 @@ def execute_lir_kernel(
                     handle_entry_check_failure(
                         kernel.name,
                         rc,
-                        slow_check=lambda: _run_slow_lir_validation(
-                            kernel, unwrapped, for_bind=False
+                        slow_check=lambda: _run_slow_for_kernel(
+                            kernel, bound, unwrapped, for_bind=False
                         ),
                         buf_names=plan.buffer_names,
                         arrays=buf_arrays,
@@ -565,7 +697,7 @@ def execute_lir_kernel(
         i64_vals,
         f64_vals,
         direct_ok,
-    ) = _run_slow_lir_validation(kernel, unwrapped, for_bind=False)
+    ) = _run_slow_for_kernel(kernel, bound, unwrapped, for_bind=False)
 
     # Also verify compiled entry-check agrees with slow check (fail-closed!)
     art = plan.entry_check_artifact
@@ -630,7 +762,7 @@ def bind_lir_kernel(
     args: tuple[Any, ...],
     kwargs: Mapping[str, Any],
 ) -> BoundCallPlan:
-    """Bind fixed host arrays to a :class:`CachedLIRCKernel` (zero-copy)."""
+    """Bind fixed host arrays to a cached C kernel (zero-copy)."""
     import numpy as np
 
     bound = kernel._bind_args(args, kwargs)
@@ -653,7 +785,7 @@ def bind_lir_kernel(
         i64_vals,
         f64_vals,
         _direct_ok,
-    ) = _run_slow_lir_validation(kernel, unwrapped, for_bind=True)
+    ) = _run_slow_for_kernel(kernel, bound, unwrapped, for_bind=True)
 
     plan: CallPlan = kernel._call_plan
     art = plan.entry_check_artifact
@@ -688,7 +820,7 @@ def bind_lir_kernel(
 
     def _slow_validator(buf_map: Mapping[str, Any]) -> None:
         merged = {**scalar_snapshot, **buf_map}
-        _run_slow_lir_validation(kernel, merged, for_bind=True)
+        _run_slow_for_kernel(kernel, merged, merged, for_bind=True)
 
     once_tokens = _once_tokens_for(kernel._contract, unwrapped)
 

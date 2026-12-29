@@ -15,7 +15,7 @@ from typing import Any
 
 import numpy as np
 
-from loopty.backends.hooks import ACTIVE_LAUNCH_OBSERVER, CONTRACT_SINK
+from loopty.backends.hooks import ACTIVE_LAUNCH_OBSERVER
 
 __all__ = [
     "LaunchRecord",
@@ -45,7 +45,6 @@ class LaunchRecord:
 
 
 _ACTIVE_TRACER = ACTIVE_LAUNCH_OBSERVER
-_CONTRACT_SINK = CONTRACT_SINK
 
 
 def _queue_has_profiling(queue: Any) -> bool:

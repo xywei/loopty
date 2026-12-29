@@ -832,6 +832,7 @@ class BoundCallPlan:
         "_lib",
         "_once_tokens",
         "_return_outputs",
+        "_single_fixed_output",
         "_slow_validator",
         "_strides_flat",
         "_written_indices",
@@ -933,6 +934,11 @@ class BoundCallPlan:
         self._fixed_outputs = (
             {self._buf_names[i]: self._bound_arrays[i] for i in self._written_indices}
             if self._return_outputs
+            else None
+        )
+        self._single_fixed_output: tuple[str, Any] | None = (
+            next(iter(self._fixed_outputs.items()))
+            if self._fixed_outputs is not None and len(self._fixed_outputs) == 1
             else None
         )
         self._has_call_count = hasattr(self._kernel, "call_count")
@@ -1066,6 +1072,9 @@ class BoundCallPlan:
                         self._call_plan._record_value_check_runs()
                     if self._has_call_count:
                         self._kernel.call_count += 1
+                    so = self._single_fixed_output
+                    if so is not None:
+                        return {so[0]: so[1]}
                     return (
                         self._fixed_outputs.copy()
                         if self._fixed_outputs is not None
@@ -1087,6 +1096,9 @@ class BoundCallPlan:
                         self._call_plan._record_value_check_runs()
                     if self._has_call_count:
                         self._kernel.call_count += 1
+                    so = self._single_fixed_output
+                    if so is not None:
+                        return {so[0]: so[1]}
                     return (
                         self._fixed_outputs.copy()
                         if self._fixed_outputs is not None

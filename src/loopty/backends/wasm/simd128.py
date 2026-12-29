@@ -10,7 +10,6 @@ import re
 
 _INT_RE = re.compile(r"-?\d+")
 _DIGITS_RE = re.compile(r"\d+")
-_MUL_CONST_RE = re.compile(r"(\d+)\s*\*\s*(\d+)")
 _WS_RE = re.compile(r"\s+")
 _DIM_SYM_RE = re.compile(r"-1\s*\+\s*([A-Za-z_]\w*)")
 

@@ -1075,3 +1075,18 @@ class TestZeroLoopyZeroRegexIsolation:
         assert proc.returncode == 0, (
             f"subprocess failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
         )
+
+
+def test_sort_to_lir_type_numpy_scalar_types() -> None:
+    """NumPy scalar classes like np.float32 must not recurse on numpy.generic.base."""
+    from loopty.ir.lir import C64, C128, F32, F64, I32, I64
+    from loopty.ir.lir_frontend.types import _sort_to_lir_type
+
+    assert _sort_to_lir_type(np.float32) == F32
+    assert _sort_to_lir_type(np.float64) == F64
+    assert _sort_to_lir_type(np.int32) == I32
+    assert _sort_to_lir_type(np.int64) == I64
+    assert _sort_to_lir_type(np.complex64) == C64
+    assert _sort_to_lir_type(np.complex128) == C128
+    assert _sort_to_lir_type(np.dtype("float32")) == F32
+    assert _sort_to_lir_type(np.dtype("float64")) == F64

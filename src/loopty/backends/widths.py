@@ -57,7 +57,6 @@ INT32, INT64 = np.dtype(np.int32), np.dtype(np.int64)
 Interval = tuple[int, int] | None
 
 _LEAST, _MOST = -(2**31), 2**31 - 1
-_WHOLE32: Interval = (_LEAST, _MOST)
 _HARDWARE = (GroupHardwareAxisIndex, LocalHardwareAxisIndex)
 
 

@@ -29,10 +29,12 @@ def _sort_to_lir_type(sort: Any) -> LIRType:
     """Convert a Loopty/Lanky sort, NumPy dtype, or Python type to ``LIRType``."""
     if isinstance(sort, LIRType):
         return sort
-    # Handle Refined(base, ...) / FinType / etc.
-    base = getattr(sort, "base", None)
-    if base is not None and base is not sort:
-        return _sort_to_lir_type(base)
+    # Handle Refined(base, ...) / FinType / etc. (avoid class descriptors like
+    # numpy.generic.base when sort is a NumPy scalar type such as np.float32).
+    if not isinstance(sort, type):
+        base = getattr(sort, "base", None)
+        if base is not None and base is not sort:
+            return _sort_to_lir_type(base)
     cls_name = type(sort).__name__
     if cls_name in ("FinType", "Fin", "Distinct", "IndexSort"):
         return I64

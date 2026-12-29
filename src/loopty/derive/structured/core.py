@@ -197,53 +197,50 @@ def _adapt_derivation_method(fn: Callable[..., DerivedKernel]) -> Callable[..., 
         if hasattr(self_or_kernel, "_with_step") and hasattr(
             self_or_kernel, "kernel"
         ):
+            from loopty.derive._core import (
+                DerivationStep,
+                ErrorBound,
+                SoundnessTier,
+            )
+            from loopty.derive._evidence import bound_fact, weakest_evidence
+
             res = fn(self_or_kernel.kernel, *args, **kwargs)
             ev = res.evidence
-            try:
-                from loopty.derive._core import (
-                    DerivationStep,
-                    ErrorBound,
-                    SoundnessTier,
+            tier_map = {
+                "Exact": SoundnessTier.EXACT,
+                "AccuracyRescue": SoundnessTier.ACCURACY_RESCUE,
+                "BoundedApprox": SoundnessTier.BOUNDED_APPROX,
+            }
+            s_tier = tier_map.get(ev.tier, SoundnessTier.EXACT)
+            own = bound_fact(ev.ledger_facts)
+            eb = (
+                ErrorBound(
+                    max_abs=float(ev.max_error_bound or 0.0),
+                    domain=str(ev.metadata.get("domain", "")),
+                    notes=ev.summary,
+                    evidence="assumed" if own is None else own.status.value,
                 )
-                from loopty.derive._evidence import bound_fact, weakest_evidence
-
-                tier_map = {
-                    "Exact": SoundnessTier.EXACT,
-                    "AccuracyRescue": SoundnessTier.ACCURACY_RESCUE,
-                    "BoundedApprox": SoundnessTier.BOUNDED_APPROX,
-                }
-                s_tier = tier_map.get(ev.tier, SoundnessTier.EXACT)
-                own = bound_fact(ev.ledger_facts)
-                eb = (
-                    ErrorBound(
-                        max_abs=float(ev.max_error_bound or 0.0),
-                        domain=str(ev.metadata.get("domain", "")),
-                        notes=ev.summary,
-                        evidence="assumed" if own is None else own.status.value,
-                    )
-                    if s_tier is SoundnessTier.BOUNDED_APPROX
-                    else None
-                )
-                step = DerivationStep(
-                    name=ev.name,
-                    tier=s_tier,
-                    target=res.kernel.term.name,
-                    axis=None,
-                    proof_mode="algebraic",
-                    status=weakest_evidence(ev.ledger_facts)[0],
-                    summary=ev.summary,
-                    facts=ev.ledger_facts,
-                    error_bound=eb,
-                    metadata=dict(ev.metadata),
-                )
-                return self_or_kernel._with_step(
-                    res.kernel.term,
-                    step,
-                    qualname_suffix=ev.name,
-                    extra_metadata=dict(res.auxiliary),
-                )
-            except ImportError:
-                return res
+                if s_tier is SoundnessTier.BOUNDED_APPROX
+                else None
+            )
+            step = DerivationStep(
+                name=ev.name,
+                tier=s_tier,
+                target=res.kernel.term.name,
+                axis=None,
+                proof_mode="algebraic",
+                status=weakest_evidence(ev.ledger_facts)[0],
+                summary=ev.summary,
+                facts=ev.ledger_facts,
+                error_bound=eb,
+                metadata=dict(ev.metadata),
+            )
+            return self_or_kernel._with_step(
+                res.kernel.term,
+                step,
+                qualname_suffix=ev.name,
+                extra_metadata=dict(res.auxiliary),
+            )
         return fn(self_or_kernel, *args, **kwargs)
 
     method.__name__ = fn.__name__

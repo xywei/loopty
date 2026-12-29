@@ -945,25 +945,6 @@ def _find_reduction_in_expr(expr: Any, op: str = "sum") -> Any | None:
     return None
 
 
-def _replace_term_reduction(
-    term: Any,
-    stmt_idx: int,
-    new_stmts_for_stmt: Sequence[Any],
-) -> list[Any]:
-    """Replace ``term.stmts[stmt_idx]`` with ``new_stmts_for_stmt``."""
-    result: list[Any] = []
-    for idx, st in enumerate(term.stmts):
-        if idx == stmt_idx:
-            result.extend(new_stmts_for_stmt)
-        else:
-            result.append(st)
-    # Assign monotonic top-level order prefixes preserving relative order
-    renumbered: list[Any] = []
-    for pos, st in enumerate(result):
-        renumbered.append(dataclasses.replace(st, order=(pos,)))
-    return renumbered
-
-
 def _higham_gamma(n: int, u: float) -> float:
     nu = n * u
     return math.inf if nu >= 1.0 else nu / (1.0 - nu)

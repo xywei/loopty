@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import dataclasses
 import inspect
-import os
 from collections.abc import Mapping
 from types import FunctionType, ModuleType
 from typing import TYPE_CHECKING, Annotated, Any
@@ -414,8 +413,3 @@ def _warn_shadowed(obj: Any) -> None:
     from loopty.ir.handles import warn_shadowed
 
     warn_shadowed(obj)
-
-
-def _where_of(frame: Any) -> str:
-    """``file:line`` of a frame."""
-    return f"{os.path.basename(frame.f_code.co_filename)}:{frame.f_lineno}"

@@ -560,12 +560,19 @@ def LooptyIntrinsicCallable(
     )
 
 
+_BUILTIN_INTRINSICS_TUPLE: tuple[IntrinsicSpec, ...] = tuple(
+    BUILTIN_INTRINSICS[k] for k in sorted(BUILTIN_INTRINSICS)
+)
+
+
 def normalize_intrinsics(
     intrinsics: Iterable[IntrinsicSpec | str] | Mapping[str, IntrinsicSpec] = (),
     *,
     include_builtins: bool = False,
 ) -> tuple[IntrinsicSpec, ...]:
     """Normalize intrinsic names/specs into a deduplicated tuple."""
+    if not intrinsics:
+        return _BUILTIN_INTRINSICS_TUPLE if include_builtins else ()
     by_name: dict[str, IntrinsicSpec] = {}
     if include_builtins:
         by_name.update(BUILTIN_INTRINSICS)

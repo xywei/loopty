@@ -421,7 +421,28 @@ def test_derivation_split_complex_fold_symmetric_and_extension_hook() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_horner_estrin_paterson_stockmeyer_accuracy_and_edge_cases() -> None:
+@pytest.fixture(scope="module")
+def _radial_poly_schemes() -> dict[str, tuple[Derivation, Schedule, Any]]:
+    """Derive, ISL-check, and compile symbolic radial_t2e_sym schemes once."""
+    schemes: dict[str, tuple[Derivation, Schedule, Any]] = {}
+    for name, d_obj in (
+        ("horner", derive(radial_t2e_sym).horner("out", "d")),
+        ("estrin", derive(radial_t2e_sym).estrin("out", "d")),
+        (
+            "paterson_stockmeyer",
+            derive(radial_t2e_sym).paterson_stockmeyer("out", "d", block_size=3),
+        ),
+    ):
+        _assert_zero_refuted(d_obj)
+        sc = d_obj.schedule(target="c")
+        _assert_zero_refuted(sc)
+        schemes[name] = (d_obj, sc, sc.compiled())
+    return schemes
+
+
+def test_horner_estrin_paterson_stockmeyer_accuracy_and_edge_cases(
+    _radial_poly_schemes: dict[str, tuple[Derivation, Schedule, Any]],
+) -> None:
     rng = np.random.default_rng(42)
     lam = rng.uniform(-0.95, 0.95, size=24)
 
@@ -432,16 +453,9 @@ def test_horner_estrin_paterson_stockmeyer_accuracy_and_edge_cases() -> None:
             if p_len > 0
             else np.zeros_like(lam)
         )
-        for d_obj in (
-            derive(radial_t2e_sym).horner("out", "d"),
-            derive(radial_t2e_sym).estrin("out", "d"),
-            derive(radial_t2e_sym).paterson_stockmeyer("out", "d", block_size=3),
-        ):
-            _assert_zero_refuted(d_obj)
-            sc = d_obj.schedule(target="c")
-            _assert_zero_refuted(sc)
+        for _d_obj, _sc, compiled_fn in _radial_poly_schemes.values():
             out = np.zeros_like(lam)
-            sc.compiled()(c=c, lam=lam, out=out)
+            compiled_fn(c=c, lam=lam, out=out)
             np.testing.assert_allclose(out, ref, atol=1e-13)
 
     # Static-degree Estrin binary tree (Fin[8])
@@ -708,7 +722,9 @@ def test_verify_lean_produces_lanky_induction_certificates() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_volumential_wave11_azimuthal_and_radial_t2e_accuracy_and_speedup() -> None:
+def test_volumential_wave11_azimuthal_and_radial_t2e_accuracy_and_speedup(
+    _radial_poly_schemes: dict[str, tuple[Derivation, Schedule, Any]],
+) -> None:
     """Mirror Volumential Wave-11 azimuthal & radial T2E: accuracy + C speedup."""
     rng = np.random.default_rng(2026)
 
@@ -774,10 +790,8 @@ def test_volumential_wave11_azimuthal_and_radial_t2e_accuracy_and_speedup() -> N
     lam = rng.uniform(-0.85, 0.85, size=n_pts)
 
     sched_rad_ref = Schedule(radial_t2e_sym, target="c")
-    sched_rad_horner = derive(radial_t2e_sym).horner("out", "d").schedule(target="c")
-    sched_rad_estrin = derive(radial_t2e_sym).estrin("out", "d").schedule(target="c")
-    _assert_zero_refuted(sched_rad_horner)
-    _assert_zero_refuted(sched_rad_estrin)
+    _d_h, sched_rad_horner, fn_rad_horner = _radial_poly_schemes["horner"]
+    _d_e, sched_rad_estrin, fn_rad_estrin = _radial_poly_schemes["estrin"]
 
     # Zero power calls in emitted C
     for s_opt in (sched_rad_horner, sched_rad_estrin):
@@ -785,8 +799,6 @@ def test_volumential_wave11_azimuthal_and_radial_t2e_accuracy_and_speedup() -> N
         assert "pow(" not in c_rad_src and "ipow" not in c_rad_src
 
     fn_rad_ref = sched_rad_ref.compiled()
-    fn_rad_horner = sched_rad_horner.compiled()
-    fn_rad_estrin = sched_rad_estrin.compiled()
     out_r_ref = np.zeros(n_pts)
     out_r_hor = np.zeros(n_pts)
     out_r_est = np.zeros(n_pts)

@@ -18,6 +18,8 @@ Provides:
 
 from __future__ import annotations
 
+import threading
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -1073,6 +1075,21 @@ def _extract_lir_defs(ast: Any) -> list[LIRFunctionDef]:
     return []
 
 
+_DEFAULT_LIR_TARGET: LIRTarget | None = None
+_LOWER_UNIT_CACHE_LOCK = threading.Lock()
+_LOWER_UNIT_CACHE: OrderedDict[Any, tuple[Any, LIRLoweredUnit]] = OrderedDict()
+_LOWER_UNIT_CACHE_MAX = 128
+
+
+def _get_default_lir_target() -> LIRTarget:
+    global _DEFAULT_LIR_TARGET
+    tgt = _DEFAULT_LIR_TARGET
+    if tgt is None:
+        tgt = LIRTarget()
+        _DEFAULT_LIR_TARGET = tgt
+    return tgt
+
+
 def lower_loopy_to_lir_unit(
     t_unit_or_schedule: Any,
     *,
@@ -1108,6 +1125,8 @@ def lower_loopy_to_lir_unit(
                 lir_target = lir_target.with_lir_callees(
                     tuple(collected_callees.values())
                 )
+        elif not intrinsics and include_builtin_intrinsics and not collected_callees:
+            lir_target = _get_default_lir_target()
         else:
             lir_target = LIRTarget(
                 intrinsics=intrinsics,
@@ -1128,6 +1147,27 @@ def lower_loopy_to_lir_unit(
             t_unit = lp.register_callable(
                 t_unit, spec.name, spec.to_callable(), redefining_not_ok=False
             )
+
+    sched_term = (
+        getattr(t_unit_or_schedule, "_term", None)
+        or getattr(t_unit_or_schedule, "term", None)
+    )
+    sched_windows = getattr(t_unit_or_schedule, "_windows", None)
+    win_key = tuple(sorted(sched_windows.keys())) if sched_windows else ()
+    cache_key: Any = None
+    try:
+        cand = (t_unit, lir_target, id(sched_term), win_key, bool(verify))
+        hash(cand)
+        cache_key = cand
+    except TypeError:
+        cache_key = None
+
+    if cache_key is not None:
+        with _LOWER_UNIT_CACHE_LOCK:
+            hit = _LOWER_UNIT_CACHE.get(cache_key)
+            if hit is not None and hit[0] is sched_term:
+                _LOWER_UNIT_CACHE.move_to_end(cache_key)
+                return hit[1]
 
     t_unit = t_unit.copy(target=lir_target)
 
@@ -1183,6 +1223,13 @@ def lower_loopy_to_lir_unit(
         errors = unit.verify()
         if errors:
             raise LIRVerificationError(unit.kernel.name, errors)
+
+    if cache_key is not None:
+        with _LOWER_UNIT_CACHE_LOCK:
+            _LOWER_UNIT_CACHE[cache_key] = (sched_term, unit)
+            _LOWER_UNIT_CACHE.move_to_end(cache_key)
+            while len(_LOWER_UNIT_CACHE) > _LOWER_UNIT_CACHE_MAX:
+                _LOWER_UNIT_CACHE.popitem(last=False)
 
     return unit
 

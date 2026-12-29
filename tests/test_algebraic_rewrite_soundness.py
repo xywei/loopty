@@ -154,6 +154,12 @@ def _cx_self_matvec(
         x[i] = reduce_sum(A[i, j] * x[j] for j in A.dom[i])
 
 
+@pytest.fixture(scope="module")
+def _opencl_queue():
+    """Return a shared PyOpenCL CommandQueue (preferring CPU/PoCL) or None."""
+    return _get_opencl_queue()
+
+
 @pytest.mark.parametrize(
     ("knl", "uses_a", "ref_fn"),
     [
@@ -165,7 +171,7 @@ def _cx_self_matvec(
     ],
 )
 def test_split_complex_inplace_updates_c_native_opencl_and_derive(
-    knl, uses_a: bool, ref_fn
+    knl, uses_a: bool, ref_fn, _opencl_queue
 ) -> None:
     """split_complex preserves imag part on self-updating complex statements (#731)."""
     rng = np.random.default_rng(731)
@@ -216,7 +222,7 @@ def test_split_complex_inplace_updates_c_native_opencl_and_derive(
     s_ocl = Schedule(knl, target="opencl").split_complex().on_groups(knl.i)
     _assert_zero_refuted(s_ocl)
     s_ocl.require_buildable()
-    q = _get_opencl_queue()
+    q = _opencl_queue
     if q is not None:
         kw_ocl = split_complex_args(
             {"x": x0.copy(), **({"a": a0.copy()} if uses_a else {})},
@@ -362,30 +368,36 @@ def _fold_independent_sibling(
         y[i] = reduce_sum(M[i, j] * x[j] for j in M.dom[i])
 
 
-@pytest.mark.parametrize("n", [5, 6])
 @pytest.mark.parametrize(
     "parity", ["even_odd", "anti_even_odd", "even", "odd", "alternating"]
 )
-def test_fold_symmetric_recomputes_input_after_write(n: int, parity: str) -> None:
-    """Case 1 (#730): second contraction re-reads x after x[k]=y[k] for all parities."""
-    rng = np.random.default_rng(730 + n)
-    mat = _make_symmetric_matrices(rng, n, n)[parity]
-    xv = rng.standard_normal(n)
-    expected = mat @ (mat @ xv)
-
+def test_fold_symmetric_recomputes_input_after_write(parity: str) -> None:
+    """Case 1 (#730): second contraction re-reads x after x[k]=y[k] for odd & even n."""
+    # Compile symbolic-in-n Schedule and Derivation once per parity, then verify
+    # both odd (n=5) and even (n=6) sizes against exact NumPy.
+    mat5 = _make_symmetric_matrices(np.random.default_rng(735), 5, 5)[parity]
     s = Schedule(_fold_two_passes, target="c").fold_symmetric(
-        "j", parity=parity, matrix=mat
+        "j", parity=parity, matrix=mat5
     )
     _assert_zero_refuted(s)
-    yv = np.zeros(n)
-    s.compiled()(M=mat, x=xv.copy(), y=yv)
-    np.testing.assert_allclose(yv, expected, rtol=1e-13, atol=1e-13)
+    fn_s = s.compiled()
 
-    # Also through derive(...).fold_symmetric(...)
-    d = derive(_fold_two_passes).fold_symmetric("j", parity=parity, matrix=mat)
-    yv_d = np.zeros(n)
-    d.schedule(target="c").compiled()(M=mat, x=xv.copy(), y=yv_d)
-    np.testing.assert_allclose(yv_d, expected, rtol=1e-13, atol=1e-13)
+    d = derive(_fold_two_passes).fold_symmetric("j", parity=parity, matrix=mat5)
+    fn_d = d.schedule(target="c").compiled()
+
+    for n in (5, 6):
+        rng = np.random.default_rng(730 + n)
+        mat = _make_symmetric_matrices(rng, n, n)[parity]
+        xv = rng.standard_normal(n)
+        expected = mat @ (mat @ xv)
+
+        yv = np.zeros(n)
+        fn_s(M=mat, x=xv.copy(), y=yv)
+        np.testing.assert_allclose(yv, expected, rtol=1e-13, atol=1e-13)
+
+        yv_d = np.zeros(n)
+        fn_d(M=mat, x=xv.copy(), y=yv_d)
+        np.testing.assert_allclose(yv_d, expected, rtol=1e-13, atol=1e-13)
 
 
 @pytest.mark.parametrize(

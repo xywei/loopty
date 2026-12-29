@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from loopty.pipeline.mpi import (
     _c_mpi_datatype,
@@ -15,10 +15,6 @@ from loopty.pipeline.mpi_nd.geometry import (
     _normalize_halo_nd,
     _normalize_periodic,
 )
-
-if TYPE_CHECKING:
-    pass
-
 
 # {{{ Standalone C99 + MPI 2D/3D Cartesian Halo & Allreduce Driver Codegen
 

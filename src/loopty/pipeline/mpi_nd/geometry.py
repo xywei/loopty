@@ -5,17 +5,13 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from loopty.pipeline.mpi import (
     IndexRange,
     _normalize_halo,
     _require_int,
 )
-
-if TYPE_CHECKING:
-    pass
-
 
 # {{{ Normalization & Internal Helpers
 
