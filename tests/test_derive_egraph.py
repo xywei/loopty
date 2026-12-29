@@ -685,15 +685,18 @@ class TestFallbackAndZeroLoopyIsolation:
         assert kres.improved and kres.all_verified
 
     def test_static_ast_zero_loopy_imports(self) -> None:
-        path = REPO_SRC / "loopty" / "derive" / "egraph_opt.py"
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        pkg_dir = REPO_SRC / "loopty" / "derive" / "egraph_opt"
+        py_files = sorted(pkg_dir.rglob("*.py"))
+        assert len(py_files) >= 2
         roots: set[str] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    roots.add(alias.name.split(".")[0])
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                roots.add(node.module.split(".")[0])
+        for path in py_files:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        roots.add(alias.name.split(".")[0])
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    roots.add(node.module.split(".")[0])
         assert "loopy" not in roots
         assert "islpy" not in roots
         assert "sympy" not in roots

@@ -72,10 +72,14 @@ def _make_centrosymmetric(
 
 
 def test_zero_loopy_ast_imports_in_r0_fmm_methods() -> None:
-    """Neither special_recurrences.py nor tensor_sweep.py may import loopy."""
+    """Neither special_recurrences.py nor tensor_sweep/ may import loopy."""
+    sweep_files = sorted(
+        (REPO_SRC / "loopty" / "methods" / "tensor_sweep").rglob("*.py")
+    )
+    assert len(sweep_files) >= 2
     targets = (
         REPO_SRC / "loopty" / "methods" / "special_recurrences.py",
-        REPO_SRC / "loopty" / "methods" / "tensor_sweep.py",
+        *sweep_files,
     )
     violations: list[str] = []
     for path in targets:
