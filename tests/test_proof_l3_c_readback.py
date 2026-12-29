@@ -307,22 +307,27 @@ def test_clean_rich_lir_kernel_strided_alloc_atomic_barrier() -> None:
 
 
 def test_zero_loopy_isolation_ast_and_runtime() -> None:
-    """``c_readback.py`` imports zero ``loopy`` and runs without ``loopy``."""
-    mod_path = (
+    """``verify/c_readback/`` imports zero ``loopy`` and runs without ``loopy``."""
+    pkg_dir = (
         Path(__file__).resolve().parents[1]
         / "src"
         / "loopty"
         / "verify"
-        / "c_readback.py"
+        / "c_readback"
     )
-    tree = ast.parse(mod_path.read_text(encoding="utf-8"))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                assert not alias.name.startswith("loopy"), alias.name
-        elif isinstance(node, ast.ImportFrom):
-            mod = node.module or ""
-            assert not mod.startswith("loopy"), mod
+    py_files = sorted(pkg_dir.rglob("*.py"))
+    assert py_files, f"No Python modules found in {pkg_dir}"
+    for mod_path in py_files:
+        tree = ast.parse(mod_path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert not alias.name.startswith("loopy"), (
+                        f"{mod_path.name}: {alias.name}"
+                    )
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                assert not mod.startswith("loopy"), f"{mod_path.name}: {mod}"
 
     # Execute verify_c_readback in a fresh interpreter with loopy explicitly blocked.
     script = (

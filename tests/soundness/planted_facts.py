@@ -649,7 +649,10 @@ NOTHING_TO_REFUTE: dict[str, str] = {
 #: Places whose kind the reader cannot see, and the kinds they make: none where
 #: they decide a fact again under the kind it has.
 UNREAD: dict[str, tuple[str, ...]] = {
-    "derive/structured.py:_build_evidence": ("derive.exact", "derive.accuracyrescue"),
+    "derive/structured/core.py:_build_evidence": (
+        "derive.exact",
+        "derive.accuracyrescue",
+    ),
     "ir/kernel.py:_decided": (),
     "ir/kernel.py:_composition_postcondition": (),
     "ir/layout.py:_make_facts": (
