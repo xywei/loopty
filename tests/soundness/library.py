@@ -43,6 +43,7 @@ def library_kernels() -> dict[tuple[str, int], str]:
     A name is ``module.function``, with ``#2`` where a module has two of a name.
     """
     found = {}
+    names_by_module: dict[str, list[str]] = {}
     for path in sorted(_root().rglob("*.py")):
         text = path.read_text(encoding="utf-8")
         if "@kernel" not in text:
@@ -53,12 +54,14 @@ def library_kernels() -> dict[tuple[str, int], str]:
                 ast.unparse(mark).startswith("kernel") for mark in node.decorator_list
             )
         ]
-        names: list[str] = []
+        rel = path.relative_to(_root())
+        module = rel.parts[1] if len(rel.parts) >= 3 else path.stem
+        names = names_by_module.setdefault(module, [])
         for node in sorted(functions, key=lambda node: node.lineno):
             names.append(node.name)
             again = f"#{names.count(node.name)}" if names.count(node.name) > 1 else ""
-            key = (str(path.relative_to(_root())), node.decorator_list[0].lineno)
-            found[key] = f"{path.stem}.{node.name.lstrip('_')}{again}"
+            key = (str(rel), node.decorator_list[0].lineno)
+            found[key] = f"{module}.{node.name.lstrip('_')}{again}"
     return found
 
 

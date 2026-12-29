@@ -6,6 +6,54 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-29
+
+### Added
+
+- **`c_vec` and `omp_simd` vector-split tags with ISL-verified existential `Schedule.assume`** (#1022, closes #190):
+  - Added `HostCVec(UniqueTag)` host C vector-split lowering (emitting compiler-guarded
+    `#pragma GCC ivdep` / `#pragma clang loop vectorize(enable)` with shared-scalar privatization
+    safety checks and nested-thread refusal) and `LooptyOmpSimdTag(LooptySimdTag)` (with optional
+    `safelen`) in `loopty.backends.lir_target`, preserving exact inferred split lane widths and
+    SIMD metadata on lowered `LIRLoweredUnit`s without upstream `loopy` tag-parser changes.
+  - Wired `"c_vec"` and `"omp_simd"` on `Schedule` with width `>= 2` and complete active-lane
+    verification across both `split(...)` and `tile(...)` inner loops.
+  - Added ISL-verified existential assumption lowering in `Schedule.assume(...)` (e.g.
+    `Schedule.assume("exists zz: end = 4 * zz + start")` or `"exists zz: end = 4 zz + start"`),
+    eliminating quantifiers via ISL into equivalent quantifier-free runtime/Lean expressions
+    (self-verified with `isl.Set.is_equal`) and propagating explicit runtime-checked assumptions
+    into `proof_gate` baselines for `compile_c(backend="lir" | "loopy")`.
+- **Lazy public host ISA and size-resolution helper exports** (#1021):
+  - Lazily exposed `detect_host_c_isa` and `HostCIsa` on `loopty.backends.native_c` and top-level
+    `loopty` (preserving the stdlib-only zero-NumPy import boundary and bounded `loopty.__all__`),
+    alongside lazy `resolve_sizes` on `loopty`.
+
+### Fixed
+
+- **`NativeCKernel.bind()` array lifetime leak and `BoundNativeCKernel.replace()` stale buffer retention** (#1021):
+  - Removed mutable `self._last_bind_meta` stashing in `_NativeCInvocationMixin._prepare_invocation`,
+    returning `bind_meta` directly so cached `NativeCKernel` and polymorphic variant instances
+    never retain strong references to caller scratch arrays or race across concurrent `bind()` /
+    `_slow_val()` calls.
+  - Stopped populating or retaining `BoundNativeCKernel._buffers` across `replace()` when
+    `plan_bound` is active, backed by strict `weakref.ref` garbage-collection regression tests.
+
+### Changed
+
+- **Modularity decomposition of 16 monoliths (~54.7k LOC) into `< 1,500 LOC/file` subpackages**
+  (#1020, #1024, #1025 — Waves M6–M8 for #964):
+  - Split `backends/lower`, `backends/lir_emitters`, `derive/predicates`, `backends/native_c`
+    (#1020), `verify/c_readback`, `perf/evolve`, `derive/spectral`, `derive/series`,
+    `verify/refusal`, `derive/structured` (#1024), and `ir/lir_schedule`, `ir/lir`, `ir/kernel`,
+    `ir/trace` (including `proxies.py`), `ir/lir_frontend` (#1025) into strictly acyclic
+    subpackages while preserving public/internal exports, runtime monkeypatch hooks, lazy
+    boundaries, zero-`loopy` isolation, and import-layering invariants (tightening the
+    `>= 1,500 LOC` file ratchet from `52` down to `<= 36`, from `73` originally).
+- **Soundness and Loopy backend-adoption documentation alignment** (#1023, closes #756):
+  - Updated `docs/compilation.md`, `docs/storage-plans.md`, and `docs/loopy-main.md` to reflect
+    safe-by-default polyhedral `@kernel`, retirement of `_TransformedTermLowerer` in favor of
+    `loopy -> LIRTarget`, and current `loopy 2025.2` / `2026.1` compatibility notes.
+
 ## [0.19.0] - 2026-12-28
 
 ### Added
