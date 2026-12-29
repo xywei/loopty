@@ -15,6 +15,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_skill_path_exists_and_is_lazy() -> None:
+    from loopty._skill import (
+        BUNDLED_SKILLS,
+        checklist_path,
+        contributor_skill_path,
+        list_skills,
+    )
+
     p = loopty.skill_path()
     assert isinstance(p, Path)
     assert p.is_file()
@@ -22,11 +29,23 @@ def test_skill_path_exists_and_is_lazy() -> None:
     assert (p.parent / "zen.md").is_file()
     assert "skill_path" in loopty.__all__
 
+    cp = loopty.skill_path("loopty-contributor")
+    assert cp == contributor_skill_path()
+    assert cp.is_file()
+    assert cp.name == "SKILL.md"
+    assert checklist_path().is_file()
+    assert list_skills() == BUNDLED_SKILLS
+    assert "loopty-contributor" in list_skills()
+    with pytest.raises(ValueError, match="unknown skill"):
+        loopty.skill_path("does-not-exist")
+
     # Fresh interpreter check: calling loopty.skill_path() loads zero heavy deps.
     probe = """import sys
 import loopty
 p = loopty.skill_path()
+c = loopty.skill_path("loopty-contributor")
 assert p.is_file(), p
+assert c.is_file(), c
 heavy = ('numpy', 'loopy', 'islpy', 'pymbolic', 'lanky', 'pyopencl')
 loaded = [m for m in heavy if m in sys.modules]
 assert not loaded, loaded
@@ -41,11 +60,23 @@ def test_skill_cli_prints_skill_and_zen(capsys) -> None:
     assert "# Idiomatic Loopty" in out
     assert "./zen.md" in out
     assert "https://xywei.github.io/loopty/zen.html" in out
+    assert "loopty-contributor" in out
 
     assert main(["skill", "--zen"]) == 0
     zen_out = capsys.readouterr().out
     assert "# The Zen of Loopty" in zen_out
     assert "Write the math, not the machine." in zen_out
+
+    assert main(["skill", "--contributor"]) == 0
+    contrib_out = capsys.readouterr().out
+    assert "name: loopty-contributor" in contrib_out
+    assert "# Loopty Contributor Playbook" in contrib_out
+    assert "./checklist.md" in contrib_out
+
+    assert main(["skill", "--checklist"]) == 0
+    checklist_out = capsys.readouterr().out
+    assert "# Loopty Contributor Checklists & Templates" in checklist_out
+    assert "gh issue create --repo xywei/loopty" in checklist_out
 
 
 def test_discovery_pointers_in_doc_and_help(capsys) -> None:
@@ -65,15 +96,28 @@ def test_install_skill_project_default_and_agents(
 ) -> None:
     monkeypatch.chdir(tmp_path)
 
-    # Default (no --project / --global) installs into ./.agents/skills/idiomatic-loopty/
+    # Default installs both idiomatic-loopty and loopty-contributor
     assert main(["install-skill"]) == 0
     out = capsys.readouterr().out
     expected_skill = tmp_path / ".agents" / "skills" / "idiomatic-loopty" / "SKILL.md"
     expected_zen = tmp_path / ".agents" / "skills" / "idiomatic-loopty" / "zen.md"
+    expected_contrib = (
+        tmp_path / ".agents" / "skills" / "loopty-contributor" / "SKILL.md"
+    )
+    expected_checklist = (
+        tmp_path / ".agents" / "skills" / "loopty-contributor" / "checklist.md"
+    )
     assert expected_skill.is_file()
     assert expected_zen.is_file()
+    assert expected_contrib.is_file()
+    assert expected_checklist.is_file()
     assert str(expected_skill) in out
+    assert str(expected_contrib) in out
     assert expected_skill.read_bytes() == loopty.skill_path().read_bytes()
+    assert (
+        expected_contrib.read_bytes()
+        == loopty.skill_path("loopty-contributor").read_bytes()
+    )
 
     # Re-running is idempotent (up to date, exit 0)
     assert main(["install-skill", "--project"]) == 0
@@ -89,11 +133,25 @@ def test_install_skill_project_default_and_agents(
     assert main(["install-skill", "--project", "--force"]) == 0
     assert expected_skill.read_bytes() == loopty.skill_path().read_bytes()
 
-    # --project --agent claude targets ./.claude/skills/idiomatic-loopty/
+    # --project --agent claude targets ./.claude/skills/<skill>/
     assert main(["install-skill", "--project", "--agent", "claude"]) == 0
     claude_skill = tmp_path / ".claude" / "skills" / "idiomatic-loopty" / "SKILL.md"
+    claude_contrib = tmp_path / ".claude" / "skills" / "loopty-contributor" / "SKILL.md"
     assert claude_skill.is_file()
     assert (claude_skill.parent / "zen.md").is_file()
+    assert claude_contrib.is_file()
+    assert (claude_contrib.parent / "checklist.md").is_file()
+
+    # --skill loopty-contributor installs only loopty-contributor into a clean dir
+    solo = tmp_path / "solo"
+    solo.mkdir()
+    monkeypatch.chdir(solo)
+    assert main(["install-skill", "--project", "--skill", "loopty-contributor"]) == 0
+    assert (solo / ".agents" / "skills" / "loopty-contributor" / "SKILL.md").is_file()
+    assert (
+        solo / ".agents" / "skills" / "loopty-contributor" / "checklist.md"
+    ).is_file()
+    assert not (solo / ".agents" / "skills" / "idiomatic-loopty").exists()
 
 
 @pytest.mark.parametrize(
@@ -126,6 +184,17 @@ def test_install_skill_global_agents(
         assert zen_file.is_file(), f"missing {zen_file}"
         assert str(skill_file) in out
         assert skill_file.read_bytes() == loopty.skill_path().read_bytes()
+
+        contrib_rel = rel.replace("idiomatic-loopty", "loopty-contributor")
+        contrib_file = tmp_path / contrib_rel / "SKILL.md"
+        checklist_file = tmp_path / contrib_rel / "checklist.md"
+        assert contrib_file.is_file(), f"missing {contrib_file}"
+        assert checklist_file.is_file(), f"missing {checklist_file}"
+        assert str(contrib_file) in out
+        assert (
+            contrib_file.read_bytes()
+            == loopty.skill_path("loopty-contributor").read_bytes()
+        )
 
 
 def test_check_emits_idiom_hints_without_breaking_exit_code(
@@ -231,3 +300,56 @@ def test_skill_and_zen_copies_stay_in_sync() -> None:
     for p in zen_paths[1:]:
         assert p.is_file(), f"missing {p}"
         assert p.read_bytes() == canonical_zen, f"{p} drifted from {zen_paths[0]}"
+
+
+def test_contributor_skill_copies_stay_in_sync() -> None:
+    skill_paths = [
+        REPO_ROOT / "src" / "loopty" / "_skills" / "loopty-contributor" / "SKILL.md",
+        REPO_ROOT / "skills" / "loopty-contributor" / "SKILL.md",
+        REPO_ROOT / ".agents" / "skills" / "loopty-contributor" / "SKILL.md",
+    ]
+    canonical_skill = skill_paths[0].read_bytes()
+    for p in skill_paths[1:]:
+        assert p.is_file(), f"missing {p}"
+        assert p.read_bytes() == canonical_skill, f"{p} drifted from {skill_paths[0]}"
+
+    text = canonical_skill.decode("utf-8")
+    for required in (
+        "name: loopty-contributor",
+        "NonPolyhedralError",
+        "ISL refusal",
+        "AOTExternalCModule",
+        "lanky",
+        "LIRTarget",
+        "CallPlan",
+        "LIRKernelCall",
+        "test_import_layering.py",
+        "test_monolith_ratchet.py",
+        "Lean-proved",
+        "ISL-decided",
+        "readback-checked",
+        "structural-checked",
+        "numerically tested",
+        "0 refuted",
+        "gh issue create",
+    ):
+        assert required in text, f"missing expected content: {required}"
+
+    checklist_paths = [
+        (
+            REPO_ROOT
+            / "src"
+            / "loopty"
+            / "_skills"
+            / "loopty-contributor"
+            / "checklist.md"
+        ),
+        REPO_ROOT / "skills" / "loopty-contributor" / "checklist.md",
+        REPO_ROOT / ".agents" / "skills" / "loopty-contributor" / "checklist.md",
+    ]
+    canonical_checklist = checklist_paths[0].read_bytes()
+    for p in checklist_paths[1:]:
+        assert p.is_file(), f"missing {p}"
+        assert p.read_bytes() == canonical_checklist, (
+            f"{p} drifted from {checklist_paths[0]}"
+        )
