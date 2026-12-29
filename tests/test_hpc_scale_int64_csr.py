@@ -55,7 +55,7 @@ def csr_row_lengths_explicit(
 
 @kernel
 def wide_fin_copy(
-    idx: Arr[Fin[n], Fin[m]],  # noqa: F821
+    idx: Arr[Fin[n], Fin[2**48]],  # noqa: F821
     out: Arr[Fin[n], Int],  # noqa: F821
 ):
     for i in out.dom:

@@ -418,17 +418,26 @@ def register_commutativity_family(
         )
 
 
+def _qualname_candidates(base: type[Any]) -> tuple[tuple[str, str], ...]:
+    """Return ``(module, qualname)`` keys for ``base`` and its parent package."""
+    mod = base.__module__
+    qname = base.__qualname__
+    if "." in mod:
+        return ((mod, qname), (mod.rsplit(".", 1)[0], qname))
+    return ((mod, qname),)
+
+
 def _lookup_entry(cls: type[Any]) -> _RegistryEntry | None:
     """Resolve a trait registry entry along ``cls.__mro__``."""
     for base in cls.__mro__:
         entry = _CLASS_TRAITS.get(base)
         if entry is not None:
             return entry
-        qkey = (base.__module__, base.__qualname__)
-        qentry = _QUALNAME_TRAITS.get(qkey)
-        if qentry is not None:
-            _CLASS_TRAITS[base] = qentry
-            return qentry
+        for qkey in _qualname_candidates(base):
+            qentry = _QUALNAME_TRAITS.get(qkey)
+            if qentry is not None:
+                _CLASS_TRAITS[base] = qentry
+                return qentry
     return None
 
 
@@ -605,11 +614,11 @@ def _resolve_class_family(cls: type[Any]) -> str | Callable[[Any], str | None] |
         fam = _CLASS_COMMUTATIVITY_FAMILY.get(base)
         if fam is not None:
             return fam
-        qkey = (base.__module__, base.__qualname__)
-        qfam = _QUALNAME_COMMUTATIVITY_FAMILY.get(qkey)
-        if qfam is not None:
-            _CLASS_COMMUTATIVITY_FAMILY[base] = qfam
-            return qfam
+        for qkey in _qualname_candidates(base):
+            qfam = _QUALNAME_COMMUTATIVITY_FAMILY.get(qkey)
+            if qfam is not None:
+                _CLASS_COMMUTATIVITY_FAMILY[base] = qfam
+                return qfam
     return None
 
 

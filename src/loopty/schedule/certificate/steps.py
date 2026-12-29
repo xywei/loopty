@@ -19,8 +19,8 @@ if TYPE_CHECKING:
 #: The steps that only choose loops, their order and where they run.
 _LOOP_STEPS = frozenset({
     "affine", "assume", "atomic", "fuse", "interchange", "on_groups", "on_items",
-    "parallel", "prioritize", "reorder", "simd", "skew", "split", "tag", "tile",
-    "tile_image", "unroll", "with_host_isa",
+    "parallel", "parallelize", "prioritize", "reorder", "simd", "skew", "split",
+    "tag", "tile", "tile_image", "unroll", "with_host_isa",
 })
 
 #: The steps a certificate can be written for.
@@ -67,6 +67,10 @@ NO_RULE = {
     "fission": "it transforms an enclosing LIR loop nest outside the Lean syntax",
     "hoist_invariant": (
         "it transforms an enclosing LIR loop nest outside the Lean syntax"
+    ),
+    "with_ftz": (
+        "it sets opt-in fp_relaxed x86 MXCSR subnormal flushing outside Lean's "
+        "exact arithmetic model"
     ),
     "on_region": "it transforms a named region inside an enclosing LIR loop nest",
     "optimize_lir": "it optimizes lowered LIR instructions outside the Lean syntax",

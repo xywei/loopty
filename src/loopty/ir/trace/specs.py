@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 import islpy as isl
@@ -510,14 +510,21 @@ def check_unbound_fin_bounds(
     *,
     const_names: Sequence[str] = (),
     extra_arrays: Sequence[tuple[str, Any]] = (),
+    written_arrays: Iterable[str] = (),
 ) -> None:
-    """Reject any ``Fin[d]`` element or scalar bound referencing an unbound size.
+    """Reject any ``Fin[d]`` input-element, local, or scalar bound with an unbound size.
 
     A size symbol in ``Fin[d]`` is bound if it is:
     - a free size name in the shape/domain of any array parameter,
     - a scalar parameter name, or
     - a ``Const`` parameter name.
+
+    Written output array parameters (e.g. a prefix-scan producer whose output
+    element sort ``Fin[nnz + 1]`` names a downstream buffer size unified at
+    composition time) are exempt because their pre-call contents are not
+    trusted as unchecked input indices.
     """
+    written = frozenset(written_arrays)
     bound_sizes: set[str] = set(const_names)
     for pname, ptyp in params:
         if isinstance(ptyp, ArrType):
@@ -533,7 +540,12 @@ def check_unbound_fin_bounds(
         else:
             bound_sizes.add(pname)
 
-    for pname, ptyp in (*params, *extra_arrays):
+    for is_extra, (pname, ptyp) in (
+        *((False, item) for item in params),
+        *((True, item) for item in extra_arrays),
+    ):
+        if not is_extra and isinstance(ptyp, (ArrType, ArrSpec)) and pname in written:
+            continue
         if isinstance(ptyp, ArrType):
             elem_sort = ptyp.dtype
             where_label = f"array parameter {pname!r} element type"

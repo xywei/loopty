@@ -425,12 +425,6 @@ def trace(
             tracer.array_types[local_name] = arrtype
             tracer.reflections.reserve(needed_sizes)
             body_sym[local_name] = SymArr(local_name, arrtype, tracer)
-    check_unbound_fin_bounds(
-        name,
-        params,
-        const_names=tuple(consts.keys()),
-        extra_arrays=body_local_types,
-    )
     if consts or any(
         p.kind is inspect.Parameter.KEYWORD_ONLY for p in sig.parameters.values()
     ):
@@ -511,6 +505,13 @@ def trace(
         _TRACERS.pop()
     tracer.stmts = stmts
     tracer.calls = calls
+    check_unbound_fin_bounds(
+        name,
+        params,
+        const_names=tuple(consts.keys()),
+        extra_arrays=body_local_types,
+        written_arrays=frozenset(stmt.assignee.array for stmt in stmts),
+    )
     tracer.binder_records = list(
         dict.fromkeys(binder for run in tracer._done for binder in run.binders)
     )

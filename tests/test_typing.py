@@ -598,7 +598,7 @@ def indirect_rows(
 def indirect_rows_anywhere(
     cnt: Arr[Fin[n], Nat],  # noqa: F821
     off: Arr[Fin[n + 1], Nat],  # noqa: F821
-    p: Arr[Fin[k], Fin[m]],  # noqa: F821
+    p: Arr[Fin[k], Nat],  # noqa: F821
     val: Arr[Fin[n], Fin[cnt], Real],  # noqa: F821
     y: Arr[Fin[k], Real],  # noqa: F821
 ):

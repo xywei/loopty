@@ -283,6 +283,7 @@ neither, because it needs a CUDA device. A test keeps this table and the code th
 | `parallel` | certified | without barriers |
 | `parallel_for` | certified | as `split`, `on_groups` and `on_items`; not where the size is chosen at the launch |
 | `parallel_reduce` | tested only | it adds up the parts of a sum on their own |
+| `parallelize` | certified | without barriers (alias of `parallel`) |
 | `parallelize_disjoint` | tested only | it parallelizes an enclosing LIR loop under a Lanky disjointness contract |
 | `precision` | tested only | it computes with other types |
 | `precompute` | tested only | it computes with other operations |
@@ -298,6 +299,7 @@ neither, because it needs a CUDA device. A test keeps this table and the code th
 | `rewrite` | tested only | it computes with other operations |
 | `ring_buffer` | tested only | it puts values in other cells |
 | `running` | tested only | it computes with other operations |
+| `scale_output` | tested only | it computes with other operations (output post-scale, accumulate, or cast) |
 | `schedule_dynamic` | tested only | it attaches dynamic OpenMP scheduling to an enclosing LIR loop nest |
 | `set_memory` | tested only | it puts values in other cells |
 | `simd` | certified | for all sizes |
@@ -321,7 +323,10 @@ neither, because it needs a CUDA device. A test keeps this table and the code th
 | `use_tensor_core` | tested only | it asks for a processor instruction that the Lean syntax does not have |
 | `vectorize` | certified | as `split` and `simd` |
 | `warp_specialize` | not covered | it asks for a CUDA instruction that the Lean syntax does not have |
+| `with_epilogue` | tested only | it computes with other operations (fused caller-supplied post-processing epilogue) |
+| `with_ftz` | tested only | it sets opt-in fp_relaxed x86 MXCSR subnormal flushing outside Lean's exact arithmetic model |
 | `with_host_isa` | certified | it changes how C is compiled, which is trusted |
+| `with_prologue` | tested only | it computes with other operations (fused caller-supplied input prologue view) |
 
 `certify()` is about one kernel. These make another pipeline, and none is certified:
 

@@ -32,6 +32,7 @@ from loopty import (
     Arr,
     Dim,
     Fin,
+    Nat,
     Schedule,
     Sigma,
     Where,
@@ -165,7 +166,7 @@ def _sigma_noncanonical_ragged(
 
 @kernel
 def _data_ragged_cnt(
-    cnt: Arr[Fin[n], Fin[m]],
+    cnt: Arr[Fin[n], Nat],
     val: Arr[Fin[n], Fin[cnt], np.float32],
     out: Arr[Fin[n], np.float32],
 ):

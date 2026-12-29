@@ -283,6 +283,7 @@ STEPS: dict[str, Step] = {
         f"s.pack(k.{name}, tile=(4, 4), micro_tile=(2, 2))" for name in x.read_only
     ],
     "parallel": _each_loop("s.parallel({loop})"),
+    "parallelize": _each_loop("s.parallelize({loop})"),
     "part": _plans,
     "precision": lambda x: ["s.precision('fp32', strict=False)"],
     "precompute": _tables,
@@ -446,6 +447,13 @@ NOT_TRIED: dict[str, str] = {
         ("equilibrate_edges", "propagate_layouts", "prune_dead_slices"),
         "it transforms multi-stage schedules; multi-stage test suites check parity",
     ),
+    **dict.fromkeys(
+        ("scale_output", "with_epilogue", "with_prologue"),
+        "it fuses a caller-supplied operation that changes the kernel's result; "
+        "test_natural_boundaries_pilot1.py checks parity and strict C99 readback",
+    ),
+    "with_ftz": "opt-in fp_relaxed MXCSR subnormal flushing; "
+    "test_v020_w3_linalg_special_csr.py checks parity, speedup, and MXCSR restore",
 }
 
 

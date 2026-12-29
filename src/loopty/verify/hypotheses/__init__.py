@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from loopty.ir.term import Hypothesis
 from loopty.verify.hypotheses.discharge import (
     Discharge,
     _align,
@@ -65,6 +66,7 @@ __all__ = [
     "MAX_INSTANCES",
     "ROUNDS",
     "Discharge",
+    "Hypothesis",
     "canonical_cells",
     "cells_in",
     "discharge",

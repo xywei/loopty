@@ -34,7 +34,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from loopty import Arr, Dim, Fin, Sigma, Where, kernel, reduce_sum
+from loopty import Arr, Dim, Fin, Nat, Sigma, Where, kernel, reduce_sum
 from loopty.backends.cuda import (
     SwizzleLayout,
     cp_async_swizzle_preamble,
@@ -202,7 +202,7 @@ def _bad_sigma_ragged(
 
 @kernel
 def _bad_data_ragged(
-    cnt: Arr[Fin[N], Fin[M]],
+    cnt: Arr[Fin[N], Nat],
     val: Arr[Fin[N], Fin[cnt], np.float32],
     out: Arr[Fin[N], np.float32],
 ):

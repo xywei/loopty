@@ -444,6 +444,7 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
             getattr(self.kernel_obj, "__name__", self.func_node.name),
             sig_ann_pairs,
             const_names=tuple(const_param_names),
+            written_arrays=written_bufs,
         )
 
         for pname in sig.parameters:

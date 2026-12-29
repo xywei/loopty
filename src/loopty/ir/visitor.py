@@ -73,9 +73,13 @@ def _is_leaf_scalar(node: Any) -> bool:
     return node is None or isinstance(node, bool | str | bytes | numbers.Number)
 
 
+def _is_term_module(module: str) -> bool:
+    return module == "loopty.ir.term" or module.startswith("loopty.ir.term.")
+
+
 def _is_term_node(node: Any, name: str) -> bool:
     cls = type(node)
-    return cls.__name__ == name and cls.__module__ == "loopty.ir.term"
+    return cls.__name__ == name and _is_term_module(cls.__module__)
 
 
 _DISPATCH_ALIASES: dict[tuple[str, str], str] = {
@@ -97,7 +101,7 @@ def _dispatch_names(node_cls: type[Any]) -> tuple[str, ...]:
             continue
         # Disambiguate loopty.ir.term.Call from pymbolic/lanky Call, and
         # lanky.terms.Term from loopty.ir.term.Term.
-        if base.__name__ == "Call" and base.__module__ == "loopty.ir.term":
+        if base.__name__ == "Call" and _is_term_module(base.__module__):
             method = "visit_KernelCall"
         elif base.__name__ == "Term" and base.__module__ == "lanky.terms":
             method = "visit_LankyTerm"
