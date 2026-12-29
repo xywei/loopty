@@ -32,7 +32,7 @@ loopty --version
 are namedisl sets:
 
 ```text
-loopty 0.16.1 on loopy 2026.1 (namedisl domains)
+loopty 0.19.0 on loopy 2026.1 (namedisl domains)
 ```
 
 On loopy 2025.2 it says `(islpy domains)`. In a development checkout, put the
