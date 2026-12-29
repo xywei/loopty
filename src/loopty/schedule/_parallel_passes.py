@@ -943,7 +943,7 @@ class _ScheduleParallelMixin:
                 draft.kernel, _replicate_row_lengths, self._lowering.row_length_inits
             )
             if any(
-                value == "c_vec" or value.split(".")[0] in ("ilp", "vec")
+                value.split(".")[0] in ("ilp", "vec")
                 for value in inames.values()
             ):
                 draft.kernel = _transformed(draft.kernel, _expecting_v1_scheduler)

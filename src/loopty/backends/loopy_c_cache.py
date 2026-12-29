@@ -1087,7 +1087,13 @@ def compile_loopy_c_cached(
 
             traced = raw_traced if isinstance(raw_traced, Term) else term
             assumed = tuple(getattr(schedule, "_assumptions", ()) or ())
-            baseline = known_facts(traced, assumed)
+            baseline = list(known_facts(traced, assumed))
+            baseline.extend(
+                f
+                for f in schedule.facts()
+                if getattr(f, "kind", None) == "assumption"
+                and getattr(f, "status", None) is Status.ASSUMED
+            )
             reason, weakest, _facts = proof_gate(
                 schedule, baseline, minimum=minimum_proof
             )

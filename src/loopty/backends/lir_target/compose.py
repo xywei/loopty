@@ -30,6 +30,7 @@ from loopty.backends.lir_emitters import LIRVerificationError
 from loopty.backends.lir_target.ast_builder import LIRCollection, LIRFunctionDef
 from loopty.backends.lir_target.tags import (
     IntrinsicSpec,
+    LooptyOmpSimdTag,
     LooptyOmpTag,
     LooptySimdTag,
     LooptyUnrollTag,
@@ -642,21 +643,22 @@ def register_lir_callee(
 
 
 def _infer_iname_unroll_factor(entry: Any, iname: str, default: int = 4) -> int:
-    """Infer a constant unroll trip-count bound for ``iname`` from ISL domains."""
+    """Infer a constant trip-count bound for ``iname`` from ISL domains."""
     try:
-        import islpy as isl
+        from loopty.verify.named import as_isl
 
-        for dom in entry.domains:
-            names = dom.get_var_names(isl.dim_type.set)
-            if iname not in names:
-                continue
-            pos = names.index(iname)
-            lo = dom.dim_min_val(pos)
-            hi = dom.dim_max_val(pos)
-            if lo.is_int() and hi.is_int():
-                trip = int(hi.to_python()) - int(lo.to_python()) + 1
-                if 2 <= trip <= 64:
-                    return trip
+        bounds = entry.get_iname_bounds(iname)
+        lo_pieces = as_isl(bounds.lower_bound_pw_aff).coalesce().get_pieces()
+        hi_pieces = as_isl(bounds.upper_bound_pw_aff).coalesce().get_pieces()
+        if len(lo_pieces) == 1 and len(hi_pieces) == 1:
+            lo_aff, hi_aff = lo_pieces[0][1], hi_pieces[0][1]
+            if lo_aff.is_cst() and hi_aff.is_cst():
+                lo_val = lo_aff.get_constant_val()
+                hi_val = hi_aff.get_constant_val()
+                if lo_val.is_int() and hi_val.is_int():
+                    trip = int(hi_val.to_python()) - int(lo_val.to_python()) + 1
+                    if 2 <= trip <= 64:
+                        return trip
     except Exception:  # noqa: BLE001
         pass
     return default
@@ -714,10 +716,16 @@ def _upgrade_schedule_t_unit_for_lir(
             isinstance(t, LooptyOmpTag) for t in existing
         ):
             updated.add(LooptyOmpTag())
-        elif tag_val in ("lanes", "simd", "vectorize", "vec") and not any(
+        elif tag_val == "omp_simd" and not any(
+            isinstance(t, LooptyOmpSimdTag) for t in existing
+        ):
+            width = _infer_iname_unroll_factor(entry, iname, default=4)
+            updated.add(LooptyOmpSimdTag(width))
+        elif tag_val in ("c_vec", "lanes", "simd", "vectorize", "vec") and not any(
             isinstance(t, LooptySimdTag) for t in existing
         ):
-            updated.add(LooptySimdTag(4))
+            width = _infer_iname_unroll_factor(entry, iname, default=4)
+            updated.add(LooptySimdTag(width))
 
         if has_unroll_tag or tag_val == "unr" or (
             isinstance(tag_val, str) and tag_val.startswith("unroll:")

@@ -35,6 +35,7 @@ __all__ = [
     "LooptyIntrinsicCallable",
     "LooptyIntrinsicTag",
     "LooptyNoAliasTag",
+    "LooptyOmpSimdTag",
     "LooptyOmpTag",
     "LooptyPrefetchTag",
     "LooptySimdTag",
@@ -63,6 +64,25 @@ class LooptySimdTag(Tag):
         ):
             raise ValueError(
                 f"LooptySimdTag width must be a positive int, got {self.width!r}"
+            )
+
+
+@dataclass(frozen=True)
+class LooptyOmpSimdTag(LooptySimdTag):
+    """Marks a loop iname for OpenMP SIMD vectorization (``#pragma omp simd``)."""
+
+    safelen: int | None = None
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.safelen is not None and (
+            not isinstance(self.safelen, int)
+            or isinstance(self.safelen, bool)
+            or self.safelen < 1
+        ):
+            raise ValueError(
+                f"LooptyOmpSimdTag safelen must be a positive int or None, "
+                f"got {self.safelen!r}"
             )
 
 

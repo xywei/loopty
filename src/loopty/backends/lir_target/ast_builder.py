@@ -34,6 +34,7 @@ from loopty.backends.lir_target.expr_mapper import (
 from loopty.backends.lir_target.tags import (
     LooptyIntrinsicTag,
     LooptyNoAliasTag,
+    LooptyOmpSimdTag,
     LooptyOmpTag,
     LooptyPrefetchTag,
     LooptySimdTag,
@@ -487,6 +488,28 @@ def _flatten_to_lir_stmts(
     return tuple(out)
 
 
+def _infer_iname_lane_width(kernel: Any, iname: str, default: int = 4) -> int:
+    """Infer a constant SIMD lane width for ``iname`` from ISL domains."""
+    try:
+        from loopty.verify.named import as_isl
+
+        bounds = kernel.get_iname_bounds(iname)
+        lo_pieces = as_isl(bounds.lower_bound_pw_aff).coalesce().get_pieces()
+        hi_pieces = as_isl(bounds.upper_bound_pw_aff).coalesce().get_pieces()
+        if len(lo_pieces) == 1 and len(hi_pieces) == 1:
+            lo_aff, hi_aff = lo_pieces[0][1], hi_pieces[0][1]
+            if lo_aff.is_cst() and hi_aff.is_cst():
+                lo_val = lo_aff.get_constant_val()
+                hi_val = hi_aff.get_constant_val()
+                if lo_val.is_int() and hi_val.is_int():
+                    trip = int(hi_val.to_python()) - int(lo_val.to_python()) + 1
+                    if 2 <= trip <= 64:
+                        return trip
+    except Exception:  # noqa: BLE001
+        pass
+    return default
+
+
 def _extract_loop_tag_metadata(
     kernel: Any,
     iname: str,
@@ -517,12 +540,26 @@ def _extract_loop_tag_metadata(
         elif tname == "HostThreads":
             parallel = True
             meta.setdefault("omp_schedule", "static")
+        elif isinstance(tag, LooptyOmpSimdTag):
+            vector_lanes = max(vector_lanes, tag.width)
+            meta["simd_width"] = tag.width
+            meta["simd_kind"] = "omp_simd"
+            if tag.safelen is not None:
+                meta["simd_safelen"] = tag.safelen
         elif isinstance(tag, LooptySimdTag):
             vector_lanes = max(vector_lanes, tag.width)
             meta["simd_width"] = tag.width
+            meta.setdefault("simd_kind", "c_vec")
         elif tname == "HostLanes":
-            vector_lanes = max(vector_lanes, 4)
-            meta.setdefault("simd_width", 4)
+            inferred = _infer_iname_lane_width(kernel, iname, default=4)
+            vector_lanes = max(vector_lanes, inferred)
+            meta.setdefault("simd_width", inferred)
+            meta.setdefault("simd_kind", "omp_simd")
+        elif tname == "HostCVec":
+            inferred = _infer_iname_lane_width(kernel, iname, default=4)
+            vector_lanes = max(vector_lanes, inferred)
+            meta.setdefault("simd_width", inferred)
+            meta.setdefault("simd_kind", "c_vec")
         elif isinstance(tag, LooptyUnrollTag):
             unroll = tag.factor
             meta["unroll_factor"] = tag.factor
@@ -550,10 +587,22 @@ def _collect_kernel_metadata(kernel: Any) -> dict[str, Any]:
     for iname, iname_obj in kernel.inames.items():
         info: dict[str, Any] = {}
         for tag in getattr(iname_obj, "tags", ()):
+            tname = type(tag).__name__
             if isinstance(tag, LooptyOmpTag):
                 info["omp"] = {"schedule": tag.schedule, "chunk": tag.chunk}
+            elif isinstance(tag, LooptyOmpSimdTag):
+                info["omp_simd"] = {"width": tag.width, "safelen": tag.safelen}
+                info.setdefault("simd", {"width": tag.width})
             elif isinstance(tag, LooptySimdTag):
                 info["simd"] = {"width": tag.width}
+            elif tname == "HostLanes":
+                width = _infer_iname_lane_width(kernel, iname, default=4)
+                info.setdefault("omp_simd", {"width": width, "safelen": None})
+                info.setdefault("simd", {"width": width})
+            elif tname == "HostCVec":
+                width = _infer_iname_lane_width(kernel, iname, default=4)
+                info.setdefault("c_vec", {"width": width})
+                info.setdefault("simd", {"width": width})
             elif isinstance(tag, LooptyUnrollTag):
                 info["unroll"] = {"factor": tag.factor}
             elif isinstance(tag, LooptyPrefetchTag):

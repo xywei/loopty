@@ -757,7 +757,6 @@ def test_a_later_step_puts_an_unrolled_loop_right_by_splitting_it() -> None:
 
 def test_backend_simd_tags_require_complete_active_lane_groups():
     import numpy as np
-    from loopy.kernel.data import parse_tag
 
     from loopty.backends.executor import LoopyExecutor
     from loopty.schedule import _full_simd_lanes, parallel_tag
@@ -773,13 +772,6 @@ def test_backend_simd_tags_require_complete_active_lane_groups():
     assert not _full_simd_lanes(partial.kernel.default_entrypoint, "i_inner", 4)
     assert _full_simd_lanes(complete.kernel.default_entrypoint, "i_inner", 4)
     for tag in ("c_vec", "omp_simd"):
-        if tag == "c_vec":
-            try:
-                parse_tag(tag)
-            except ValueError:
-                with pytest.raises(ValueError, match="installed loopy backend"):
-                    split.tag(copy8.i.inner, tag)
-                continue
         assert split.tag(copy8.i.inner, tag).buildable[0]
         assert not tail.tag(copy8.i.inner, tag).buildable[0]
         emitted = complete.tag(copy_n.i.inner, tag)
@@ -788,6 +780,26 @@ def test_backend_simd_tags_require_complete_active_lane_groups():
         output = LoopyExecutor().run(emitted, x=values, y=np.zeros_like(values))
         np.testing.assert_array_equal(output["y"], values)
         assert not partial.tag(copy_n.i.inner, tag).buildable[0]
+
+
+@pytest.mark.parametrize("target", ["c", "c-source"])
+def test_c_vec_uses_the_host_c_vec_lowering(target):
+    from loopty.backends.executor import emit_code
+
+    s = Schedule(copy_n, target=target).assume(copy_n.n % 4 == 0)
+    tagged = s.split(copy_n.i, 4).tag(copy_n.i.inner, "c_vec")
+    assert tagged.buildable == (True, "")
+    code = emit_code(tagged)
+    ivdep = code.index("#pragma GCC ivdep")
+    clang_vec = code.index("#pragma clang loop vectorize(enable)")
+    assert code.index("i_outer") < ivdep < clang_vec < code.index("i_inner")
+    assert not s.tag(copy_n.i, "c_vec").buildable[0]
+    assert not s.split(copy_n.i, 1).tag(copy_n.i.inner, "c_vec").buildable[0]
+
+    with pytest.raises(ValueError, match="already has tag"):
+        tagged.tag(copy_n.i.inner, "for")
+    with pytest.raises(ValueError, match="already has tag"):
+        s.split(copy_n.i, 4).tag(copy_n.i.inner, "unr").tag(copy_n.i.inner, "c_vec")
 
 
 @pytest.mark.parametrize("target", ["c", "c-source"])

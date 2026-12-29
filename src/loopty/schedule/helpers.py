@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextvars
 import functools
 import os
+import re
 import sys
 import sysconfig
 from collections.abc import Collection, Iterable, Mapping, Sequence
@@ -194,13 +195,16 @@ _C_SIMD_TAGS = {"c_vec", "omp_simd"}
 #: The host's own concurrency on the C target, which loopy 2025.2 has no tag
 # omp_simd requests the same code generation as simd(), with an additional
 # full-width split requirement checked on every subsequent schedule step.
+# c_vec lowers to compiler vectorization pragmas (GCC ivdep / Clang vectorize)
+# on C with the same full-width split check and unordered-lane semantics.
 class _LazyHostTags(Mapping[str, Any]):
-    """Host tag mapping that loads ``HostThreads``/``HostLanes`` on lookup only."""
+    """Host tag mapping that loads ``HostThreads``/``HostLanes``/``HostCVec`` lazily."""
 
     _ATTRS: Mapping[str, str] = {
         "threads": "HostThreads",
         "lanes": "HostLanes",
         "omp_simd": "HostLanes",
+        "c_vec": "HostCVec",
     }
 
     def __getitem__(self, key: str) -> Any:
@@ -219,7 +223,7 @@ class _LazyHostTags(Mapping[str, Any]):
 _HOST_TAGS: Mapping[str, Any] = _LazyHostTags()
 
 #: Host vector-lane tags that cannot host OpenMP atomic updates.
-_HOST_SIMD_TAGS = {"lanes", "omp_simd"}
+_HOST_SIMD_TAGS = {"lanes", "omp_simd", "c_vec"}
 
 PARALLEL_TAG_PREFIXES = ("g.", "l.", "ilp", "vec")
 
@@ -414,10 +418,10 @@ def _unbuildable_fix_hint(reason: str, target: str, step: str | None) -> str:
             "Say in the kernel in which type to compute: write np.float32(0) + x[i] "
             "for each float16 element x[i]."
         )
-    if "omp_simd" in low:
+    if "omp_simd" in low or "c_vec" in low:
         return (
             "Split the loop by a constant width >= 2 with full SIMD lanes on "
-            "target='c' before tagging 'omp_simd'."
+            "target='c' before tagging 'omp_simd' or 'c_vec'."
         )
     if "not one basic set" in low or "ordered outside" in low:
         return (
@@ -497,6 +501,192 @@ def _assumption_text(expr: Any, sizes: set[str], condition: str) -> str:
         ) from exc
     operator = "=" if expr.operator == "==" else expr.operator
     return f"{left} {operator} {right}"
+
+
+_EXISTS_HEADER_RE = re.compile(r"^\s*exists\s+([^:]+?)\s*:\s*(.+)$", re.DOTALL)
+_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
+
+
+def _linear_terms_to_expr(
+    const: int,
+    param_coeffs: Sequence[tuple[str, int]],
+    div_terms: Sequence[tuple[Any, int]] = (),
+) -> Any:
+    """Build a canonical pymbolic affine expression from integer coefficients."""
+    terms: list[Any] = []
+    for name, coeff in param_coeffs:
+        if coeff == 0:
+            continue
+        var = prim.Variable(name)
+        terms.append(var if coeff == 1 else prim.Product((coeff, var)))
+    for div_expr, coeff in div_terms:
+        if coeff == 0:
+            continue
+        terms.append(div_expr if coeff == 1 else prim.Product((coeff, div_expr)))
+    if const != 0 or not terms:
+        terms.append(const)
+    return terms[0] if len(terms) == 1 else prim.Sum(tuple(terms))
+
+
+def _isl_basic_set_to_expr(bset: Any, param_names: Sequence[str]) -> Any:
+    """Convert a 0-dim parameter ``isl.BasicSet`` into a pymbolic expression."""
+    n_param = bset.dim(isl.dim_type.param)
+    n_div = bset.dim(isl.dim_type.div)
+    ls = bset.get_local_space()
+    ctx = bset.get_ctx()
+
+    divs: list[tuple[int, tuple[int, ...], tuple[int, ...], int, Any, Any]] = []
+    for d in range(n_div):
+        aff = ls.get_div(d)
+        denom = int(aff.get_denominator_val().to_python())
+        scaled = aff.scale_val(isl.Val.int_from_si(ctx, denom))
+        c0 = int(scaled.get_constant_val().to_python())
+        pcoeffs = tuple(
+            int(scaled.get_coefficient_val(isl.dim_type.param, i).to_python())
+            for i in range(n_param)
+        )
+        dcoeffs = tuple(
+            int(scaled.get_coefficient_val(isl.dim_type.div, j).to_python())
+            for j in range(d)
+        )
+        num_expr = _linear_terms_to_expr(
+            c0,
+            tuple(zip(param_names, pcoeffs, strict=True)),
+            tuple((divs[j][5], dcoeffs[j]) for j in range(d)),
+        )
+        floor_expr = prim.FloorDiv(num_expr, denom)
+        divs.append((c0, pcoeffs, dcoeffs, denom, num_expr, floor_expr))
+
+    parts: list[Any] = []
+    for con in bset.get_constraints():
+        c0 = int(con.get_constant_val().to_python())
+        pcoeffs = tuple(
+            int(con.get_coefficient_val(isl.dim_type.param, i).to_python())
+            for i in range(n_param)
+        )
+        dcoeffs = tuple(
+            int(con.get_coefficient_val(isl.dim_type.div, d).to_python())
+            for d in range(n_div)
+        )
+        nonzero_divs = [d for d, k in enumerate(dcoeffs) if k != 0]
+        if con.is_equality() and len(nonzero_divs) == 1:
+            d = nonzero_divs[0]
+            dc0, dpcoeffs, ddcoeffs, denom, _num_expr, _ = divs[d]
+            if not any(ddcoeffs) and abs(dcoeffs[d]) == denom:
+                if (
+                    dcoeffs[d] == denom
+                    and c0 == -dc0
+                    and all(p == -dp for p, dp in zip(pcoeffs, dpcoeffs, strict=True))
+                ) or (
+                    dcoeffs[d] == -denom
+                    and c0 == dc0
+                    and all(p == dp for p, dp in zip(pcoeffs, dpcoeffs, strict=True))
+                ):
+                    norm_c0, norm_pcoeffs = dc0, dpcoeffs
+                    first_nz = next((v for v in norm_pcoeffs if v != 0), 0)
+                    if first_nz < 0:
+                        norm_c0 = -norm_c0
+                        norm_pcoeffs = tuple(-v for v in norm_pcoeffs)
+                    clean_num = _linear_terms_to_expr(
+                        norm_c0, tuple(zip(param_names, norm_pcoeffs, strict=True))
+                    )
+                    parts.append(
+                        prim.Comparison(prim.Remainder(clean_num, denom), "==", 0)
+                    )
+                    continue
+        if not nonzero_divs:
+            lhs_p = [(n, k) for n, k in zip(param_names, pcoeffs, strict=True) if k > 0]
+            rhs_p = [
+                (n, -k) for n, k in zip(param_names, pcoeffs, strict=True) if k < 0
+            ]
+            lhs_c = c0 if c0 > 0 else 0
+            rhs_c = -c0 if c0 < 0 else 0
+            lhs = _linear_terms_to_expr(lhs_c, lhs_p)
+            rhs = _linear_terms_to_expr(rhs_c, rhs_p)
+            op = "==" if con.is_equality() else ">="
+            parts.append(prim.Comparison(lhs, op, rhs))
+            continue
+        lhs = _linear_terms_to_expr(
+            c0,
+            tuple(zip(param_names, pcoeffs, strict=True)),
+            tuple((divs[d][5], dcoeffs[d]) for d in range(n_div)),
+        )
+        op = "==" if con.is_equality() else ">="
+        parts.append(prim.Comparison(lhs, op, 0))
+    if not parts:
+        return prim.Comparison(0, "==", 0)
+    return parts[0] if len(parts) == 1 else prim.LogicalAnd(tuple(parts))
+
+
+def _parse_existential_assumption(
+    condition: str, sizes: set[str]
+) -> tuple[str, list[str], Any, Any]:
+    """Parse an existential ISL size assumption (``exists zz: end = 4*zz + start``).
+
+    Returns ``(isl_text, param_names, quantifier_free_expr, isl_set)`` after
+    verifying via ISL that the quantifier-free runtime/Lean expression is
+    strictly equivalent to the existential set.
+    """
+    from loopty.ir.flow import _ISL_WORDS, is_isl_keyword
+
+    shown = condition.strip()
+    match = _EXISTS_HEADER_RE.match(shown)
+    if match is None:
+        raise ValueError(
+            f"assume({condition!r}): malformed existential assumption; "
+            "expected 'exists <var>: <linear constraints>'"
+        )
+    raw_vars = [v.strip() for v in match.group(1).split(",")]
+    if not raw_vars or any(not v for v in raw_vars):
+        raise ValueError(
+            f"assume({condition!r}): existential quantifier must name at least one "
+            "variable before ':'"
+        )
+    bound_vars: set[str] = set()
+    for var_name in raw_vars:
+        if not _IDENT_RE.fullmatch(var_name) or is_isl_keyword(var_name):
+            raise ValueError(
+                f"assume({condition!r}): {var_name!r} is not a valid existential "
+                "variable name"
+            )
+        if var_name in sizes:
+            raise ValueError(
+                f"assume({condition!r}): existential variable {var_name!r} shadows "
+                "a kernel size"
+            )
+        bound_vars.add(var_name)
+    body = match.group(2)
+    free_names = set(_IDENT_RE.findall(body)) - _ISL_WORDS - bound_vars
+    unknown = sorted(free_names - sizes)
+    if unknown:
+        raise ValueError(
+            f"assume({condition!r}): {', '.join(unknown)} is not a size of the "
+            "kernel, and an assumption is about its sizes"
+        )
+    param_names = sorted(free_names)
+    try:
+        assumed = isl.Set(
+            f"[{', '.join(param_names)}] -> {{ : {shown} }}"
+        ).coalesce()
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(
+            f"assume({condition!r}): isl could not parse existential assumption: {exc}"
+        ) from exc
+    bsets = assumed.get_basic_sets()
+    if len(bsets) != 1:
+        raise ValueError(
+            f"assume({condition!r}): existential assumption must simplify to a "
+            f"single convex/divisibility basic set, got {len(bsets)}"
+        )
+    expr = _isl_basic_set_to_expr(bsets[0], param_names)
+    qf_text = _assumption_text(expr, sizes, shown)
+    roundtrip = isl.Set(f"[{', '.join(param_names)}] -> {{ : {qf_text} }}")
+    if not roundtrip.is_equal(assumed):
+        raise ValueError(
+            f"assume({condition!r}): could not lower existential assumption to an "
+            "equivalent quantifier-free size check"
+        )
+    return qf_text, param_names, expr, assumed
 
 
 def _variables(expr: Any) -> list[Any]:

@@ -686,19 +686,29 @@ class _ScheduleCommitMixin:
                 continue
             width = None
             for step, args, _ in reversed(parent._steps):
-                if step != "split":
-                    continue
-                try:
-                    inner = self._loop(args[0].inner, text)
-                except ValueError:
-                    continue
-                if inner == iname:
-                    width = args[1]
-                    break
+                if step == "split":
+                    try:
+                        inner = self._loop(args[0].inner, text)
+                    except ValueError:
+                        continue
+                    if inner == iname:
+                        width = args[1]
+                        break
+                elif step == "tile":
+                    for loop_arg, fac in ((args[0], args[2]), (args[1], args[3])):
+                        try:
+                            inner = self._loop(loop_arg.inner, text)
+                        except ValueError:
+                            continue
+                        if inner == iname:
+                            width = fac
+                            break
+                    if width is not None:
+                        break
             if draft.target not in _C_TARGETS or width is None:
                 reason = f"{tag} needs the inner half of a fixed-width split on C"
-            elif tag == "omp_simd" and width == 1:
-                reason = "omp_simd needs at least two lanes"
+            elif tag in _C_SIMD_TAGS and width == 1:
+                reason = f"{tag} needs at least two lanes"
             elif not _full_simd_lanes(
                 draft.kernel.default_entrypoint, iname, width
             ):
