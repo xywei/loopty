@@ -964,3 +964,33 @@ fn(out=out, a=(1 << 40), b=(1 << 40))
         check=False,
     )
     assert proc.returncode == -signal.SIGABRT or proc.returncode != 0
+
+
+def test_aot_build_library_two_dynamic_alloc_kernels_no_redefinition(
+    tmp_path: Path,
+) -> None:
+    """Bundling >= 2 dynamic-alloc kernels via build_library has no redefinitions."""
+    from loopty.backends.aot import AOTLibrary, build_library
+
+    k1 = _make_two_stage_separable_3d_kernel(name="sep3d_one", parallel=False)
+    k2 = _make_two_stage_separable_3d_kernel(name="sep3d_two", parallel=False)
+    c1 = emit_c(k1, openmp=False)
+    assert "#ifndef LOOPTY_HEAP_ALLOC_HELPERS_DEFINED" in c1
+    assert "#define LOOPTY_HEAP_ALLOC_HELPERS_DEFINED" in c1
+
+    artifact = build_library(
+        [LIRSchedule(k1), LIRSchedule(k2)],
+        name="two_dyn_allocs",
+        output_dir=tmp_path / "aot_two_dyn",
+        openmp=False,
+    )
+    assert artifact.shared_lib_path is not None
+    lib = AOTLibrary.load(artifact.shared_lib_path, verify_sha256=True)
+    rng = np.random.default_rng(19)
+    X = rng.standard_normal((2, 3, 2, 2))
+    A = rng.standard_normal((4, 3))
+    expected = 0.5 * np.einsum("ip,bpjk->bijk", A, X) + 1.0
+    for kname in ("sep3d_one", "sep3d_two"):
+        out = np.zeros((2, 4, 2, 2), dtype=np.float64)
+        lib[kname](X=X, A=A, out=out, B=2, M0=4, P0=3, N1=2, N2=2)
+        np.testing.assert_allclose(out, expected, atol=1e-12, rtol=1e-12)
