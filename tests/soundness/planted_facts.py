@@ -655,7 +655,7 @@ UNREAD: dict[str, tuple[str, ...]] = {
     ),
     "ir/kernel/facts.py:_decided": (),
     "ir/kernel/facts.py:_composition_postcondition": (),
-    "ir/layout.py:_make_facts": (
+    "ir/layout/core.py:_make_facts": (
         "layout-in-bounds", "layout-one-for-one", "layout-onto"),
     "verify/reals.py:cited_over_the_reals": (),
     "verify/reals.py:proved_over_the_reals": (),

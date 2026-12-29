@@ -49,7 +49,7 @@ LEGACY_UPWARD_EDGES: dict[tuple[str, str], frozenset[str]] = {
     ("backends", "pipeline"): frozenset({"backends/compiled/core.py"}),
     ("derive", "backends"): frozenset(
         {
-            "derive/egraph_opt.py",
+            "derive/egraph_opt/cost.py",
             "derive/pde_recurrence/taylor.py",
             "derive/predicates/core.py",
             "derive/series/core.py",
@@ -62,7 +62,7 @@ LEGACY_UPWARD_EDGES: dict[tuple[str, str], frozenset[str]] = {
             "ir/handles.py",
             "ir/interpret.py",
             "ir/kernel/compilation.py",
-            "ir/layout.py",
+            "ir/layout/poly.py",
             "ir/library.py",
             "ir/specialize.py",
             "ir/trace/proxies.py",
@@ -70,16 +70,16 @@ LEGACY_UPWARD_EDGES: dict[tuple[str, str], frozenset[str]] = {
     ),
     ("ir", "perf"): frozenset({"ir/trace/unrolling.py"}),
     ("ir", "schedule"): frozenset(
-        {"ir/handles.py", "ir/kernel/compilation.py", "ir/layout.py"}
+        {"ir/handles.py", "ir/kernel/compilation.py", "ir/layout/blocks.py"}
     ),
     ("ir", "verify"): frozenset(
         {
             "ir/calls.py",
             "ir/compose.py",
             "ir/kernel/facts.py",
-            "ir/layout.py",
+            "ir/layout/poly.py",
             "ir/specialize.py",
-            "ir/term.py",
+            "ir/term/term.py",
             "ir/trace/__init__.py",
         }
     ),
@@ -179,7 +179,7 @@ LEGACY_UPWARD_EDGES: dict[tuple[str, str], frozenset[str]] = {
 
 #: Snapshot of legacy eager (module-level) upward imports under TARGET_LAYERS.
 LEGACY_EAGER_UPWARD_EDGES: dict[tuple[str, str], frozenset[str]] = {
-    ("derive", "backends"): frozenset({"derive/egraph_opt.py"}),
+    ("derive", "backends"): frozenset({"derive/egraph_opt/cost.py"}),
     ("schedule", "backends"): frozenset(
         {
             "schedule/buildable.py",
