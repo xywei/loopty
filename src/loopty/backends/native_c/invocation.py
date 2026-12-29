@@ -222,7 +222,12 @@ class _NativeCInvocationMixin:
         *,
         for_bind: bool = False,
         skip_layout_cache: bool = False,
-    ) -> tuple[list[Any], list[Any], list[tuple[Any, ...]]]:
+    ) -> tuple[
+        list[Any],
+        list[Any],
+        list[tuple[Any, ...]],
+        tuple[Any, ...] | None,
+    ]:
         import numpy as np
 
         from loopty.backends.call_plan import (
@@ -703,8 +708,8 @@ class _NativeCInvocationMixin:
                     dummy_ptrs_ordered,
                 )
 
-        if for_bind:
-            self._last_bind_meta = (
+        bind_meta: tuple[Any, ...] | None = (
+            (
                 direct_buffers_ok,
                 tuple(buf_arrays_ordered),
                 tuple(dummy_ptrs_ordered),
@@ -712,5 +717,8 @@ class _NativeCInvocationMixin:
                 tuple(f64_vals),
                 dict(sizes_map),
             )
+            if for_bind
+            else None
+        )
 
-        return c_args, keepalive, bound_buffers
+        return c_args, keepalive, bound_buffers, bind_meta

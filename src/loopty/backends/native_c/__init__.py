@@ -27,6 +27,7 @@ import atexit as atexit
 import contextlib as contextlib
 import ctypes as ctypes
 import hashlib as hashlib
+import importlib as importlib
 import inspect as inspect
 import json as json
 import math as math
@@ -246,10 +247,24 @@ from .compiler import (
 )
 from .kernel import NativeCKernel
 
+if TYPE_CHECKING:
+    from loopty.backends.c_isa_simd import (
+        HostCIsa as HostCIsa,
+    )
+    from loopty.backends.c_isa_simd import (
+        detect_host_c_isa as detect_host_c_isa,
+    )
+
+_LAZY_EXPORTS: dict[str, str] = {
+    "HostCIsa": "loopty.backends.c_isa_simd",
+    "detect_host_c_isa": "loopty.backends.c_isa_simd",
+}
+
 __all__ = [
     "BoundNativeCKernel",
     "CParamSpec",
     "CompilerCapabilities",
+    "HostCIsa",
     "HostScratchPool",
     "NativeCKernel",
     "NativeCUnavailableError",
@@ -258,9 +273,24 @@ __all__ = [
     "clear_native_c_cache",
     "compile_kernel",
     "compile_native_c",
+    "detect_host_c_isa",
     "find_c_compiler",
     "host_cpu_fingerprint",
     "native_c_available",
     "parse_c_entrypoint",
     "probe_c_compiler",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    modname = _LAZY_EXPORTS.get(name)
+    if modname is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    mod = importlib.import_module(modname)
+    val = getattr(mod, name)
+    globals()[name] = val
+    return val
+
+
+def __dir__() -> list[str]:
+    return sorted({*globals(), *_LAZY_EXPORTS})

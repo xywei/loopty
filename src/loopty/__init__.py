@@ -161,6 +161,7 @@ _COMPAT_EXPORTS: dict[str, str] = {
     "local": "loopty.ir.arr",
     "region": "loopty.ir.anchors",
     "require": "loopty.ir.size_conditions",
+    "resolve_sizes": "loopty.ir.contract",
     "subgroup_ballot": "loopty.ir.subgroup",
     "subgroup_lane_id": "loopty.ir.subgroup",
     "subgroup_size": "loopty.ir.subgroup",
@@ -177,6 +178,7 @@ _COMPAT_EXPORTS: dict[str, str] = {
     "AOTKernelEvidence": "loopty.backends.aot",
     "AOTKernelSpec": "loopty.backends.aot",
     "AOTLibrary": "loopty.backends.aot",
+    "HostCIsa": "loopty.backends.c_isa_simd",
     "NotKept": "loopty.backends.native_c",
     "build_binary": "loopty.backends.aot",
     "build_library": "loopty.backends.aot",
@@ -184,6 +186,7 @@ _COMPAT_EXPORTS: dict[str, str] = {
     "clear_c_cache": "loopty.backends.c_cache",
     "clear_disk_cache": "loopty.backends.disk_cache",
     "compile_c_bundle": "loopty.backends.c_bundle",
+    "detect_host_c_isa": "loopty.backends.c_isa_simd",
     "disk_cache_stats": "loopty.backends.disk_cache",
     # Checked transform presets (canonical home: loopty.schedule.presets)
     "PresetReport": "loopty.schedule.presets",
@@ -456,6 +459,12 @@ if TYPE_CHECKING:
     from loopty.backends.c_cache import (
         clear_c_cache as clear_c_cache,
     )
+    from loopty.backends.c_isa_simd import (
+        HostCIsa as HostCIsa,
+    )
+    from loopty.backends.c_isa_simd import (
+        detect_host_c_isa as detect_host_c_isa,
+    )
     from loopty.backends.compiled import Rows
     from loopty.backends.device_contract import invalidate_checked
     from loopty.backends.disk_cache import (
@@ -530,6 +539,7 @@ if TYPE_CHECKING:
         scratch,
     )
     from loopty.ir.arr import local as local
+    from loopty.ir.contract import resolve_sizes as resolve_sizes
     from loopty.ir.domain import Sigma, Where, declare_domain, domain_product
     from loopty.ir.handles import scope
     from loopty.ir.idx import Distinct, Fin

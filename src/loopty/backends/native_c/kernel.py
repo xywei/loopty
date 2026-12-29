@@ -703,11 +703,10 @@ class NativeCKernel(_NativeCInvocationMixin):
         off_ov, idx_ov = self._detect_dtype_overrides(merged)
         if off_ov or idx_ov:
             return self._variant_for(off_ov, idx_ov).bind(**merged)
-        c_args, keepalive, bound_buffers = self._prepare_invocation(
+        c_args, keepalive, bound_buffers, meta = self._prepare_invocation(
             merged, for_bind=True
         )
         plan_bound: Any = None
-        meta = getattr(self, "_last_bind_meta", None)
         if meta is not None and not self._heap_temps and not self._offset_to_ragged:
             direct_ok, buf_arrs, dummy_ptrs, i64_vals, f64_vals, sizes_map = meta
             if direct_ok and len(buf_arrs) == len(self._array_param_order):
@@ -831,7 +830,7 @@ class NativeCKernel(_NativeCInvocationMixin):
             variant(**merged)
             self.call_count += 1
             return
-        c_args, _keepalive, _buffers = self._prepare_invocation(
+        c_args, _keepalive, _buffers, _meta = self._prepare_invocation(
             merged, for_bind=False, skip_layout_cache=skip_cache
         )
         self._c_fn(*c_args)
