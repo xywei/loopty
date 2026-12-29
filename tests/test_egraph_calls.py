@@ -95,7 +95,7 @@ def different(
 def wrong_bound(
     a: Arr[Fin[n], Real],  # noqa: F821
     b: Arr[Fin[n], Real],  # noqa: F821
-    idx: Arr[Fin[n], Fin[m]],  # noqa: F821
+    idx: Arr[Fin[n], Fin[n + 1]],  # noqa: F821
     x: Arr[Fin[n], Real],  # noqa: F821
     y: Arr[Fin[n], Real],  # noqa: F821
 ):
