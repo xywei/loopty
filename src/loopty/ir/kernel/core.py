@@ -1029,14 +1029,41 @@ def kernel(
     uses: Any = (),
     non_polyhedral: bool = False,
 ) -> Any:
-    """Decorate ``fn`` as a loopty kernel and register it with lanky.
+    """Decorate ``fn`` as a typed Loopty kernel running natively on NumPy.
 
-    Plain ``@kernel`` (``non_polyhedral=False``, the default) enforces the
-    strictly polyhedral (quasi-affine / Presburger) fragment lowered by
-    ``loopy``. Pass ``@kernel(non_polyhedral=True)`` to opt in explicitly to
-    non-polyhedral LIR constructs (``while`` loops, data-dependent CSR/ragged
-    bounds, indirect data-dependent indexing, scalar-carry recurrences, or
-    calling ``@kernel(non_polyhedral=True)`` callees).
+    When to use / Gotchas:
+        - Default ``@kernel`` (``non_polyhedral=False``) enforces the strictly
+          polyhedral (quasi-affine / Presburger) fragment; ``while``,
+          ``break``/``continue``, indirect data-dependent indexing, or calling
+          a non-polyhedral callee raises :class:`~loopty.NonPolyhedralError`.
+        - Pass ``@kernel(non_polyhedral=True)`` to opt in explicitly to LIR
+          control flow (``while``, ``break``/``continue``, short-circuit ``if``,
+          :func:`~loopty.local_scratch`, :func:`~loopty.csr_find`,
+          :func:`~loopty.csr_segment_for`, ``@loopty.foreign`` calls). Keep
+          inner affine loops in plain ``@kernel`` helpers so ISL still proves
+          and outlines them cleanly.
+        - Author one untiled, precision-polymorphic ``@kernel`` at its
+          mathematically natural boundary (I/O-only params; declare temporaries
+          as body locals ``tmp: Arr[...]``). Move tiling, tail peeling,
+          batching, epilogues, and targets into :class:`~loopty.Schedule`.
+
+    Example::
+
+        from loopty import Arr, Fin, Real, Schedule, dims, kernel
+
+        (n,) = dims("n")
+
+        @kernel
+        def axpy(a: Real, x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+            for i in y.dom:
+                y[i] = a * x[i] + y[i]
+
+        fast = Schedule(axpy, target="c").compile_c()
+
+    Evidence:
+        ``ISL-decided`` for plain ``@kernel`` (bounds & domains checked by
+        :class:`~loopty.IslOracle`; ``readback-checked`` on compiled C99);
+        ``verify_lir`` structural checking for ``@kernel(non_polyhedral=True)``.
     """
     ensure_registered()
     if not isinstance(non_polyhedral, bool):

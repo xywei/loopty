@@ -103,10 +103,10 @@ def report(name: str, loops: Sequence[Unrolled], total: int) -> None:
     count = worst.count
     warnings.warn_explicit(
         f"{name}: unrolled {listed}. The kernel now has {total} statements to "
-        f"check, and every copy adds to the checking time. Write "
-        f"Fin.loop({count}) to keep one loop, or Fin.unrolled({count}) if you "
-        "want the copies (for example, when the body uses the loop variable as "
-        "a Python integer)",
+        f"check, and every copy adds to ISL checking time/quota. Write "
+        f"Fin.loop({count}) to keep a single IR loop, or Fin.unrolled({count}) "
+        "to opt into trace-time unrolling explicitly (e.g. when the body uses "
+        "the loop variable as a Python int)",
         PerformanceWarning,
         worst.filename,
         worst.line,

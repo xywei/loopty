@@ -66,11 +66,25 @@ def _is_sequence_like(obj: Any) -> bool:
 
 
 def csr_find(a0: Any, a1: Any, a2: Any, a3: Any) -> int:
-    """Binary search a sorted CSR row for ``col``; return flat index or ``-1``.
+    """Binary-search a sorted CSR row for ``col``; return flat index or ``-1``.
 
-    Accepts either:
-    - ``csr_find(indptr, indices, row, col)``
-    - ``csr_find(indices, row_start, row_end, col)``
+    When to use / Gotchas:
+        - Use inside ``@kernel(non_polyhedral=True)`` for ``O(log deg)`` lookup
+          in sorted CSR column arrays; lowers to typed ``LIRWhile`` + ``LIRBreak``.
+        - **Precondition:** column indices within each row must be strictly
+          sorted in ascending order (unsorted rows return wrong positions).
+        - Accepts ``csr_find(indptr, indices, row, col)`` or
+          ``csr_find(indices, row_start, row_end, col)``.
+
+    Example::
+
+        pos = csr_find(indptr, indices, row, col)
+        if pos >= 0:
+            acc = acc + values[pos]
+
+    Evidence:
+        ``verify_lir``-checked LIR AST (``readback-checked`` on C99); sortedness
+        of ``indices`` is a caller data precondition.
     """
     if _is_sequence_like(a0) and _is_sequence_like(a1):
         indptr, indices, row, col = a0, a1, int(a2), int(a3)
@@ -92,12 +106,25 @@ def csr_find(a0: Any, a1: Any, a2: Any, a3: Any) -> int:
 
 
 def csr_segment_for(*args: Any) -> Iterator[Any]:
-    """Iterate over a 1D CSR segment or a 2D Cartesian product of CSR segments.
+    """Iterate a 1D CSR row segment or 2D Cartesian product of CSR segments.
 
-    Supported signatures:
-    - ``csr_segment_for(indptr, row)`` -> yields flat indices ``p``.
-    - ``csr_segment_for(indptr, row_i, row_j)`` -> yields 2D pairs ``(p, q)``.
-    - ``csr_segment_for(row_indptr, row_i, col_indptr, row_j)`` -> yields ``(p, q)``.
+    When to use / Gotchas:
+        - Use inside ``@kernel(non_polyhedral=True)`` when looping over
+          data-dependent ``[indptr[r], indptr[r + 1])`` ranges (or 2D ragged
+          blocks) that cannot be expressed as affine ``Ragged("fam")`` loops.
+        - Supported forms: ``csr_segment_for(indptr, row)`` -> ``p``;
+          ``csr_segment_for(indptr, row_i, row_j)`` -> ``(p, q)``;
+          ``csr_segment_for(row_indptr, row_i, col_indptr, row_j)`` -> ``(p, q)``.
+        - For plain polyhedral row sweeps (like SpMV), prefer ``Ragged("csr")``
+          + ``val.dom[r]`` so ISL proves every access in-bounds.
+
+    Example::
+
+        for p in csr_segment_for(indptr, row):
+            total = total + vals[p] * x[cols[p]]
+
+    Evidence:
+        ``verify_lir``-checked ``LIRFor`` lowering (``readback-checked`` in C99).
     """
     if len(args) == 2:
         indptr, row = args

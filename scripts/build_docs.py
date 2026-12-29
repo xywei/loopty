@@ -37,6 +37,7 @@ GROUPS = {
         "loopy": "Loopty ❤️ Loopy",
         "migrate": "Verified migration",
         "idioms": "Canonical recipes",
+        "cheatsheet": "Cheat sheet",
         "zen": "The Zen of Loopty",
         "glossary": "Illustrated glossary",
     },

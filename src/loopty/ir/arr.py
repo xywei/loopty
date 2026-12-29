@@ -1350,13 +1350,27 @@ def local_scratch(
     *,
     init: Any = 0.0,
 ) -> Arr:
-    """Declare a thread-private stack/private scratch array in ``@kernel``.
+    """Declare a thread-private stack/private scratch buffer inside a ``@kernel``.
 
-    Inside ``@kernel(non_polyhedral=True)``, lowers directly to
-    ``LIRAlloc(address_space=AddressSpace.PRIVATE)`` at the declaration site
-    (stack array inside ``#pragma omp parallel for``, OpenCL ``__private``,
-    WASM stack, zero ``malloc``). Outside tracing/LIR, returns a zero- or
-    ``init``-filled :class:`Arr`.
+    When to use / Gotchas:
+        - Use inside ``@kernel(non_polyhedral=True)`` (or loop-scoped bodies)
+          for small per-thread workspaces (e.g. small pivots, local stencils):
+          lowers to ``LIRAlloc(address_space=AddressSpace.PRIVATE)`` (stack
+          array inside ``#pragma omp parallel for``, zero ``malloc``).
+        - For large or dynamically sized buffers, ``emit_c`` automatically
+          falls back to heap allocation to prevent stack overflow — prefer a
+          compile-time constant shape for zero-``malloc`` stack residency.
+        - Outside tracing, returns an ``init``-filled :class:`Arr` on NumPy.
+
+    Example::
+
+        buf = local_scratch((8,), Real, init=0.0)
+        for k in Fin.loop(8):
+            buf[k] = x[i, k]
+
+    Evidence:
+        ``ISL-decided`` in polyhedral kernels; ``verify_lir`` scope- and
+        bounds-checked (``readback-checked`` in C99) in non-polyhedral LIR.
     """
     resolved = _resolve_local_dtype(dtype)
     if resolved is None:

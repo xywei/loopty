@@ -201,13 +201,34 @@ class CompiledStageBundle:
 
 
 class StageBundle:
-    """Multi-kernel compilation unit compiling all stages in **1 ``cc`` call**.
+    """Compile multiple stages into one cached ``.so`` in a single ``cc`` call.
 
-    Accepts a mapping or sequence of ``Schedule``, ``LIRSchedule``,
-    ``LIRKernel``, ``@kernel``, ``@stage``, ``ForeignFunc`` (``@foreign``),
-    and ``AOTExternalCModule`` entries, lowers them into **one** C99
-    translation unit with a shared ``loopty_arena_t`` workspace and unified
-    ``CallPlan`` compiled entry checks, and compiles to **one** cached ``.so``.
+    When to use / Gotchas:
+        - Use whenever a solver has multiple ``Schedule``, ``LIRSchedule``,
+          ``LIRKernel``, ``@kernel``, ``@stage``, ``@foreign``, or
+          ``AOTExternalCModule`` entries to avoid paying one ``cc`` compile and
+          one shared-object load per kernel.
+        - Shares one ``loopty_arena_t`` workspace and unified ``CallPlan``
+          compiled entry checks across all stages; call ``bundle.compile()``
+          and invoke ``compiled["stage_name"](...)`` or ``.bind(...)``.
+        - ``name`` must be a valid C identifier.
+
+    Example::
+
+        from loopty import Schedule, StageBundle
+
+        bundle = StageBundle(
+            {"prep": Schedule(prep_knl), "solve": Schedule(solve_knl)},
+            name="my_solver",
+        )
+        compiled = bundle.compile()
+        compiled["prep"](x, tmp)
+        compiled["solve"](tmp, out)
+
+    Evidence:
+        ``ISL-decided`` + ``readback-checked`` for verified polyhedral stages;
+        ``external-ffi-unverified`` / ``external-c-unverified`` propagated
+        honestly whenever foreign or external C entries are bundled.
     """
 
     def __init__(
@@ -777,10 +798,28 @@ def stage(
 ) -> Any:
     """Decorate a multi-region stage function for single-``.so`` compilation.
 
-    Sequential pack -> polyhedral ``@kernel`` -> ``@loopty.foreign`` -> unpack
-    steps authored in one Python function lower into one LIR DAG, verify Step-5
-    inner contracts, and compile in **1 ``cc`` call** into **1 ``.so``** callable
-    in **1 Python call** via ``my_stage.compile()``.
+    When to use / Gotchas:
+        - Use for sequential multi-step workflows (e.g. pack -> polyhedral
+          ``@kernel`` -> ``@loopty.foreign`` -> unpack) so the whole stage
+          compiles in **1 ``cc`` call** into **1 ``.so``** and runs in **1
+          Python call** via ``my_stage.compile()``.
+        - Automatically sets ``non_polyhedral=True`` on the outer stage while
+          proving inner polyhedral sub-kernel contracts. Still callable
+          directly on NumPy as a reference oracle.
+
+    Example::
+
+        @loopty.stage
+        def pipeline_step(x: Arr[Fin[n], Real], out: Arr[Fin[n], Real]):
+            tmp: Arr[Fin[n], Real]
+            prep_knl(x, tmp)
+            finish_knl(tmp, out)
+
+        fast = pipeline_step.compile()
+
+    Evidence:
+        ``ISL-decided`` + ``readback-checked`` on inner polyhedral stages;
+        ``external-ffi-unverified`` if the stage invokes ``@loopty.foreign``.
     """
     bundle_opts: dict[str, Any] = {
         "openmp": openmp,

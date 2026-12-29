@@ -959,7 +959,27 @@ class _ScheduleParallelMixin:
         )
 
     def parallelize(self, loop: Any) -> Schedule:
-        """Ergonomic alias of :meth:`parallel`."""
+        """Tag ``loop`` for checked multi-threaded execution (OpenMP on C).
+
+        When to use / Gotchas:
+            - Ergonomic alias of :meth:`parallel`. Use on outer independent
+              loops after :meth:`tile` / :meth:`batch` so threads share large
+              contiguous chunks instead of false-sharing fine iterations.
+            - Refuses with :class:`IllegalCast` if ISL finds a loop-carried
+              read/write dependence across iterations; for reductions use
+              :meth:`parallel_reduce`, and for non-polyhedral LIR loops use
+              ``LIRSchedule.parallelize_disjoint``.
+            - Control thread count at runtime via
+              :func:`loopty.runtime.set_num_threads`.
+
+        Example::
+
+            fast = Schedule(axpy, target="c").parallelize(axpy.i).compile_c()
+
+        Evidence:
+            ``ISL-decided`` (disjoint writes / zero loop-carried dependences);
+            ``readback-checked`` on emitted C99.
+        """
         return self.parallel(loop)
 
     def simd(self, loop: Any) -> Schedule:

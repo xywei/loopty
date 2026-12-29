@@ -610,7 +610,19 @@ def foreign(
     evidence: str = FOREIGN_EVIDENCE_LABEL,
     layout: ForeignLayout | Mapping[str, str] | None = None,
 ) -> Callable[[Callable[..., Any]], ForeignFunc]:
-    """Declare a typed external C or Fortran library routine as a Loopty contract.
+    """Declare a typed external C or Fortran library contract (``LIRForeignCall``).
+
+    When to use / Gotchas:
+        - Use instead of ad-hoc ``ctypes.CDLL`` / ``ThreadPoolExecutor`` glue
+          for BLAS/LAPACK (``dgemm_``), FFTW, external ``.so`` routines, or
+          :class:`~loopty.backends.aot.AOTExternalCModule` helpers.
+        - Always declare exact ``reads``, ``writes``, and ``in_out`` parameter
+          names and ``abi="c" | "fortran"`` (defaults layout to ``"C"`` or
+          ``"F"``); compiled C99 entry checks validate shapes, contiguity, and
+          aliasing before calling the symbol.
+        - Set ``thread_safe=True`` to unlock OpenMP ``parallelize_disjoint``
+          around calls, and ``pure=True`` to allow ``hoist_invariant``; both
+          default to ``False`` (conservative).
 
     Example::
 
@@ -623,20 +635,15 @@ def foreign(
             thread_safe=True,
         )
         def dgemm(
-            transa: str,
-            transb: str,
-            m: "i32",
-            n: "i32",
-            k: "i32",
-            alpha: Real,
-            a: Arr[Fin[m], Fin[k], Real, "F"],
-            lda: "i32",
-            b: Arr[Fin[k], Fin[n], Real, "F"],
-            ldb: "i32",
-            beta: Real,
-            c: Arr[Fin[m], Fin[n], Real, "F"],
-            ldc: "i32",
+            transa: str, transb: str, m: "i32", n: "i32", k: "i32",
+            alpha: Real, a: Arr[Fin[m], Fin[k], Real, "F"], lda: "i32",
+            b: Arr[Fin[k], Fin[n], Real, "F"], ldb: "i32", beta: Real,
+            c: Arr[Fin[m], Fin[n], Real, "F"], ldc: "i32",
         ) -> None: ...
+
+    Evidence:
+        ``external-ffi-unverified`` (Loopty verifies the call-site contract,
+        layout/aliasing checks, and effect annotations, not the foreign body).
     """
     if abi not in _VALID_ABIS:
         raise ValueError(f"Invalid @foreign abi {abi!r}; expected 'c' or 'fortran'")

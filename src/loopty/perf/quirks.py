@@ -1,10 +1,31 @@
 # SPDX-License-Identifier: MIT
-"""Evidence-gated compiler quirks registry, source transforms, and A/B benchmarks.
+"""Evidence-gated compiler quirks registry, source transforms, and ABBA benchmarks.
 
-Turns empirical compiler quirks (CUDA ``ptxas`` ``cutlass_`` symbol heuristics,
-``__launch_bounds__``, ``-maxrregcount``, and CPU C99 vectorization / alignment /
-MXCSR subnormal-flushing hints) into opt-in, measurable, parity-checked backend
-transforms. Zero heavy top-level imports (stdlib only at module load time).
+When to use / Gotchas:
+    - Use after algorithmic and ``Schedule`` tiling/vectorization wins are
+      exhausted to test opt-in backend compiler heuristics (e.g.
+      ``c_ftz_daz``, ``c_funroll_loops``, ``c_ivdep_pragma``,
+      ``c_restrict_aligned``, ``ptxas_cutlass_symbol``, ``cuda_launch_bounds``).
+    - Every trial in :func:`benchmark_quirks` enforces numerical output parity
+      and interleaved ABBA timing; quirks with ``semantics="fp_relaxed"`` are
+      skipped unless ``allow_fp_relaxed=True`` is passed explicitly.
+    - Zero heavy top-level imports (stdlib only at module load time).
+
+Example::
+
+    from loopty.perf.quirks import benchmark_quirks, c_ftz_daz, c_funroll_loops
+
+    report = benchmark_quirks(
+        sched,
+        {"x": x, "y": y},
+        quirks=(c_funroll_loops, c_ftz_daz),
+        allow_fp_relaxed=True,
+    )
+    print(report.summary())
+
+Evidence:
+    Exact quirks (``semantics="exact"``) are parity-checked; relaxed quirks
+    (e.g. ``c_ftz_daz``) carry explicit ``fp_relaxed`` provenance.
 """
 
 from __future__ import annotations
@@ -934,7 +955,27 @@ def benchmark_quirks(
     reference_outputs: Mapping[str, Any] | None = None,
     check_outputs: Sequence[str] | None = None,
 ) -> QuirkReport:
-    """Compile baseline + quirk variants, enforce parity, and run ABBA timing."""
+    """Compile baseline + quirk variants, enforce parity, and run ABBA timing.
+
+    When to use / Gotchas:
+        - Evaluates candidate :class:`CompilerQuirk` transforms on ``target="c"``
+          against the un-quirked baseline using interleaved ABBA timing and
+          strict ``rtol``/``atol`` + NaN/Inf parity checks.
+        - ``fp_relaxed`` quirks (such as ``c_ftz_daz``) are skipped unless
+          ``allow_fp_relaxed=True`` is passed explicitly.
+        - Only quirks passing parity *and* achieving ``speedup >= min_speedup``
+          are marked ``recommended=True`` in the returned :class:`QuirkReport`.
+
+    Example::
+
+        report = benchmark_quirks(sched, inputs, min_speedup=1.05)
+        if report.best is not None:
+            print(report.best.quirk.name, report.best.speedup)
+
+    Evidence:
+        Parity-checked empirical benchmark; ``fp_relaxed`` quirks are tagged
+        explicitly on ``QuirkTrialResult.quirk.semantics``.
+    """
     if reps < 1 or inner_iters < 1 or warmup < 0:
         raise ValueError(
             f"invalid counts: warmup={warmup}, reps={reps}, inner_iters={inner_iters}"

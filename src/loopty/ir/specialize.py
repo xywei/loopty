@@ -178,7 +178,39 @@ class ConstSpec:
 
 
 class Const:
-    """Compile-time constant annotation: ``Const[bool | int | str]``."""
+    """Compile-time constant parameter annotation: ``Const[bool | int | str]``.
+
+    When to use / Gotchas:
+        - Use ``Const[bool]``, ``Const[int]``, or ``Const[str]`` to parameterize
+          one mathematical ``@kernel`` across modes (e.g. ``add_bias``,
+          ``order``, ``kernel_kind``) instead of cloning separate kernels.
+        - Dead branches guarded by a ``Const`` parameter are eliminated at
+          trace/lowering time in both polyhedral ``@kernel`` and
+          ``@kernel(non_polyhedral=True)`` LIR (zero runtime branch overhead).
+        - Do not pass a symbolic ``Dim`` to ``Const[int]``; ``Const`` expects a
+          concrete Python value bound via default or ``Schedule.specialize(...)``.
+
+    Example::
+
+        from loopty import Arr, Const, Fin, Real, Schedule, dims, kernel
+
+        (n,) = dims("n")
+
+        @kernel
+        def scale(
+            x: Arr[Fin[n], Real],
+            y: Arr[Fin[n], Real],
+            negate: Const[bool] = False,
+        ):
+            for i in y.dom:
+                y[i] = -x[i] if negate else x[i]
+
+        neg_fn = Schedule(scale, target="c").specialize(negate=True).compile_c()
+
+    Evidence:
+        ``ISL-decided`` (each specialized branch is checked after constant
+        folding and dead-branch elimination; ``readback-checked`` on C99).
+    """
 
     def __class_getitem__(cls, item: Any) -> ConstSpec:
         if item is bool or item is int or item is str:

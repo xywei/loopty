@@ -156,11 +156,22 @@ class _ParallelAndMultilayerMixin:
     ) -> Self:
         """Hoist pure loop-invariant ``LIRLet`` bindings out of ``LIRFor``/``LIRWhile``.
 
-        Checks that hoisted expressions do not depend on the loop induction
-        variable, non-hoisted loop-local definitions, or any buffer/scalar
-        mutated anywhere inside the loop body. When a hoisted binding performs a
-        memory load or division, automatically wraps the hoisted preface + loop
-        in a zero-trip execution guard so 0-iteration loops never speculate.
+        When to use / Gotchas:
+            - Use to lift repeated address calculations, scalar constants, or
+              ``pure=True`` ``@loopty.foreign`` calls out of inner non-affine
+              loops.
+            - Rejects bindings that depend on the induction variable or any
+              buffer/scalar mutated in the loop. When a hoisted expression loads
+              memory or divides, automatically inserts a zero-trip guard so
+              empty loops never fault.
+
+        Example::
+
+            sched = LIRSchedule(knl.to_lir()).hoist_invariant("k")
+
+        Evidence:
+            ``structural-checked`` (effect/dependency check + ``verify_lir``;
+            ``readback-checked`` on C99).
         """
         path, idx, loop_node = _resolve_single_loop(
             self._kernel, loop, allow_while=True, transform_name="hoist_invariant"
@@ -419,18 +430,22 @@ class _ParallelAndMultilayerMixin:
     ) -> Self:
         """Mark an outer non-affine ``LIRFor`` ``parallel=True`` if write-disjoint.
 
-        Accepts three explicit justification paths:
-        1. **Automatic structural disjointness proof** (``"structural-checked"``):
-           every write targets an enclosing buffer along an axis indexed by an
-           injective affine function ``a * loop_var + c`` (``a != 0``, ``c``
-           loop-invariant) with no cross-iteration read-write conflict and no
-           shared enclosing scalar writes.
-        2. **Explicit :class:`DisjointWriteContract`** (``"Lanky-contract"`` /
-           ``"ISL-decided"`` / ``"Lean-proved"``).
-        3. **Explicit ``waive_reason``** (``"waived"``).
+        When to use / Gotchas:
+            - Use on outer batch/row loops in ``@kernel(non_polyhedral=True)``
+              to emit ``#pragma omp parallel for``. Refuses loudly
+              (:class:`LIRTransformError`) on indirect scatters, shared scalar
+              races, or non-``thread_safe`` ``@loopty.foreign`` calls.
+            - Three justification paths: (1) automatic injective-write proof
+              (``a * iv + c``), (2) explicit :class:`DisjointWriteContract`,
+              or (3) explicit ``waive_reason="..."`` (never pass both).
 
-        Refuses loudly (:class:`LIRTransformError`) on indirect scatters, shared
-        scalar races, or cross-iteration dependences when uncontracted/unwaived.
+        Example::
+
+            sched = LIRSchedule(knl.to_lir()).parallelize_disjoint("row")
+
+        Evidence:
+            ``structural-checked`` (automatic), ``ISL-decided`` / ``Lean-proved``
+            (via ``contract``), or ``waived``; ``readback-checked`` on C99.
         """
         path, idx, loop_node = _resolve_single_loop(
             self._kernel, loop, allow_while=False, transform_name="parallelize_disjoint"
@@ -696,7 +711,26 @@ class _ParallelAndMultilayerMixin:
         contract: DisjointWriteContract | None = None,
         waive_reason: str | None = None,
     ) -> Self:
-        """Mark an imbalanced/non-polyhedral loop with dynamic OpenMP scheduling."""
+        """Configure dynamic/guided OpenMP scheduling on an imbalanced LIR loop.
+
+        When to use / Gotchas:
+            - Use on variable-work loops (CSR rows with skewed degree, adaptive
+              tree/quadrature boxes, ``while``-heavy iterations) where static
+              OpenMP partitioning causes tail-thread stragglers.
+            - ``policy`` is ``"guided"`` (default, low overhead) or ``"dynamic"``
+              with optional ``chunk`` size. Requires write disjointness (auto-
+              proved or via ``contract`` / ``waive_reason``).
+
+        Example::
+
+            sched = LIRSchedule(knl.to_lir()).schedule_dynamic(
+                "row", policy="guided", chunk=16
+            )
+
+        Evidence:
+            ``structural-checked`` (or ``ISL-decided`` via ``contract``;
+            ``readback-checked`` on emitted C99).
+        """
         from loopty.ir.lir_multilayer import apply_schedule_dynamic
 
         return apply_schedule_dynamic(

@@ -79,7 +79,33 @@ class Schedule(
     _ScheduleRegionMixin,
     _ScheduleMultistageMixin,
 ):
-    """A kernel plus the transformations applied to it, each one checked."""
+    """Checked, immutable tiling, memory, and target planner for a ``@kernel``.
+
+    When to use / Gotchas:
+        - Keep one untiled mathematical ``@kernel`` and express every machine
+          decision (tiling, tail peeling, vectorization, batching, epilogues,
+          precision, FTZ, OpenMP, CPU/GPU/Wasm targeting) on ``Schedule``.
+        - Every transform returns a **new** ``Schedule`` and checks legality
+          with ISL (refusing invalid reorderings with :class:`IllegalCast`,
+          :class:`FusionError`, :class:`IllegalStreaming`, or
+          :class:`PrecisionBudgetError`).
+        - Start from checked presets (``preset="cpu_fast" | "cpu_ragged_csr" |
+          "cpu_tensor_sweep" | "cpu_recurrence" | "gpu_opencl" | "gpu_cuda" |
+          "aot_native" | "aot_wasm"``) or compose explicit transforms.
+
+    Example::
+
+        sched = (
+            Schedule(matmul, target="c")
+            .tile(matmul.i, matmul.j, 16, 16, tail="peel")
+            .parallelize(matmul.i.outer)
+        )
+        fast = sched.compile_c()
+
+    Evidence:
+        ``ISL-decided`` legality on every transform; ``readback-checked`` on
+        compiled C99 (``fp_relaxed`` added if :meth:`with_ftz` is enabled).
+    """
 
     @classmethod
     def _from_internal_pipeline(
@@ -694,20 +720,26 @@ class Schedule(
         *,
         float_cert: Any = None,
     ) -> Schedule:
-        """Enable or disable opt-in scoped x86 MXCSR FTZ+DAZ subnormal flushing.
+        """Enable or disable scoped x86 MXCSR FTZ+DAZ subnormal flushing.
 
-        Parameters
-        ----------
-        mode:
-            ``'on'`` (force scoped MXCSR FTZ+DAZ with guaranteed restore),
-            ``'off'`` (strict IEEE subnormals, default), or ``'auto'``
-            (enables automatically on narrow floats such as ``float32`` /
-            ``complex64`` or when ``float_cert`` reports subnormal risk).
-        float_cert:
-            Optional ``lanky`` ``FloatFormatCert`` guiding ``mode='auto'``.
+        When to use / Gotchas:
+            - Use ``mode="on"`` or ``mode="auto"`` on x86 workloads where tiny
+              decaying tails (e.g. stencils, exponentials, FP32 recurrences)
+              trigger 10-100x microcode subnormal stalls.
+            - Default ``mode="off"`` preserves strict IEEE-754 subnormals.
+              ``mode="auto"`` activates on narrow floats (``float32`` /
+              ``complex64``) or when a ``lanky`` ``FloatFormatCert`` flags
+              subnormal risk.
+            - Scoped: generated C99 saves MXCSR on entry and always restores it
+              on exit so caller FP state is never leaked.
 
-        When active, compiled C99 artifacts save and restore MXCSR around the
-        kernel body and tag their evidence provenance with ``'fp_relaxed'``.
+        Example::
+
+            fast = Schedule(decay_step, target="c").with_ftz("on").compile_c()
+
+        Evidence:
+            ``fp_relaxed`` (subnormal inputs/outputs flush to zero inside the
+            kernel body; ``readback-checked`` on emitted C99).
         """
         from loopty.ir.lir._ftz_c import normalize_ftz_mode, resolve_ftz_enabled
 

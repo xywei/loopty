@@ -717,6 +717,7 @@ defect rather than normalizing the workaround downstream.
 - **Mathematical derivations (verbs, pipeable rules, Clifford):** [Mathematical derivations (`loopty.derive`)](derive.md)
 - **9-package architecture & boundaries:** [Where a change belongs](layers.md)
 - **Coding agent & developer playbook:** [skills/idiomatic-loopty/SKILL.md](../skills/idiomatic-loopty/SKILL.md)
+- **30-second mental model & gotchas table:** [Loopty Cheat Sheet](cheatsheet.md)
 - **One-page syntax cheat sheet:** [Canonical recipes](idioms.md)
 - **GPU mapping & offline cost model:** [Coming from CUDA, OpenCL, or Loopy](for-gpu-experts.md)
 - **Whole-pipeline lowering & quantization:** [Pipelines & quantization](pipelines-and-quantization.md)
