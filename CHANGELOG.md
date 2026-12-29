@@ -6,6 +6,48 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-29
+
+### Added
+
+- **First-class typed C/Fortran FFI (`@loopty.foreign`, `ForeignFunc`, `LIRForeignCall`)** (#1035):
+  - Added declarative FFI contracts in `loopty.ir.foreign` (`ForeignABI = "c" | "fortran"`, `ForeignLayout = "C" | "F" | "any"`, `reads`/`writes`/`in_out`, `thread_safe`, `pure`, `pure_out_buffer`, link-time `-l<lib>`, runtime `dlopen`/`dlsym`, and SHA-256-verified embedded `AOTExternalCModule` sources), invocable from `@kernel(non_polyhedral=True)` (while plain `@kernel` raises `NonPolyhedralError`).
+  - Added `LIRForeignCall` lowering, `verify_lir` buffer/dtype/layout/read-only enforcement, C99 `extern` / Fortran pass-by-pointer + hidden `size_t` `CHARACTER` length codegen, `LIRSchedule` `parallelize_disjoint` (requiring `thread_safe=True` and disjoint written slices) and `hoist_invariant` (requiring `pure=True` with zero-trip guard), and unified `CallPlan` / `BoundForeignCall` compiled entry checks in `loopty.backends.foreign_ffi` (**structural-checked**, **numerically tested**, tagged **external-ffi-unverified**).
+- **Natural kernel-boundary primitives (Pilot 1)** (#1039):
+  - Hardened required `Const[bool | int | str]` specialization across `Schedule.compile` and added compile-time `Const` evaluation with static dead-branch elimination for `if`/`elif`/`else` and ternary `IfExp` in `@kernel(non_polyhedral=True)` LIR lowering (**structural-checked**, **readback-checked**, **numerically tested**).
+  - Added `tail: Literal["guard", "peel"] = "guard"` to `Schedule.tile(...)` (including 1D `tile(loop, factor, tail=...)`) and `Schedule.split(...)` with unguarded full-tile bulk loops, deferred-`loopy` replay preservation, peeled-tile `omp_simd` support, and exact ISL slab-domain L3 readback verification (**ISL-decided**, **readback-checked**, **numerically tested**).
+  - Extended `Schedule.batch(n_rhs, batched_args=..., axis=-1 | 0)` alongside backwards-compatible `batch("rhs", K, ...)` and added `Schedule.parallelize(loop)` (**ISL-decided**, **readback-checked**, **numerically tested**).
+  - Added composable `Schedule.with_epilogue(...)`, `Schedule.with_prologue(...)`, and `Schedule.scale_output(...)` in `loopty.schedule.epilogue`, fusing directly into the scheduled `Term` with automatic `stmt.lets` CSE, ISL obligation discharge (`0 refuted`), and strict C99 readback (**ISL-decided**, **readback-checked**, **numerically tested**).
+- **Multi-kernel `StageBundle` / `@loopty.stage`, smooth non-polyhedral LIR essentials, and unbound `Fin[d]` validation (Pilot 2)** (#1040):
+  - Added `StageBundle` and `@loopty.stage` (`loopty.backends.stage_bundle`), compiling mixed `Schedule`, `LIRSchedule`, `ForeignFunc`, and `AOTExternalCModule` entries into a single C99 translation unit and `.so` in **1 `cc` invocation** (measured **4.2×–4.9×** cold-compile speedup on a 10-kernel multi-stage bundle), with SHA-256 disk caching, unified `CallPlan` entry checks, optional `arena_plan()` / `loopty_arena_t` shared workspace, whole-stage inner contracts, and weakref-safe `.bind(...)` handles (**structural-checked**, **numerically tested**).
+  - Added `local_scratch(shape, dtype)` lowering to thread-private stack `LIRAlloc(AddressSpace.PRIVATE)` (safe inside `#pragma omp parallel for`), `LIRBreak` / `LIRContinue` / short-circuit `LIRIf` with loop-context and parallel-break verification across C/OpenCL/CUDA/WASM emitters, and generic `Real | Complex` (`DType(..., kind="real_or_complex")`, `complex64`/`complex128`) split `(re, im)` LIR codegen (**structural-checked**, **numerically tested**).
+  - Added immediate trace-time and LIR-frontend rejection (`TraceError`) of array element or scalar `Fin[d]` bounds referencing unbound/undeclared size parameters (**structural-checked**, **numerically tested**).
+- **Checked `loopty.linalg`, `loopty.special`, CSR lookup helpers, OpenMP thread control, and `Schedule.with_ftz()` (Wave W3)** (#1041):
+  - Added lazy `loopty.linalg` emitting verified `LIR` ASTs (zero raw C strings, thread-private scratchpads): `small_lu_solve`, `small_inv`, `small_cholesky_solve` (with early `LIRBreak` on non-SPD pivots), and `small_rrqr_id` (column-pivoted Householder QR + Gu–Eisenstat Strong-RRQR), real & complex (**structural-checked**, **numerically tested** to `<= 1e-14` relative error).
+  - Added lazy `loopty.special` emitting verified `LIR` ASTs: `barycentric_lagrange_val_deriv` (+ `barycentric_weights_and_diff_matrix`), `piecewise_chebyshev_eval`, `solid_harmonics` (`solid_harmonics_regular`, `solid_harmonics_singular`, `solid_harmonic_count`, `solid_harmonic_index`), `miller_sph_bessel`, and portable `hankel_01` (**structural-checked**, **numerically tested** to `<= 1e-13` relative error).
+  - Added `csr_find` and `csr_segment_for` (`loopty.ir.csr`, lowered in `LIRFrontend` for 1D/2D ragged block loops), `loopty.runtime.set_num_threads` / `get_num_threads` / `openmp_runtime_info`, and `Schedule.with_ftz(mode="on" | "off" | "auto", *, float_cert=None)` with scoped x86 MXCSR FTZ+DAZ save/restore and explicit **fp_relaxed** provenance (**structural-checked**, **numerically tested**, **fp_relaxed** when enabled).
+- **Opt-in parity-gated compiler quirks registry & ABBA benchmark harness (`loopty.perf.quirks`)** (#1038):
+  - Added declarative `CompilerQuirk` registry (`ptxas_cutlass_symbol`, `cuda_launch_bounds`, `ptxas_maxrregcount`, `c_ivdep_pragma`, `c_restrict_aligned`, `c_funroll_loops`, `c_no_trapping_math`, and `fp_relaxed`-gated `c_ftz_daz`), `benchmark_quirks` strict-parity interleaved ABBA timing harness, `summarize_objdump_asm`, and `disassemble_cuobjdump_sass` / `diff_cuobjdump_sass` (**structural-checked**, **numerically tested**; `c_ftz_daz` marked **fp_relaxed**).
+- **Verified FlashAttention-2 polyhedral + LIR warp-role pipeline & benchmark harness** (#1034, #501):
+  - Added `loopty.methods.flash_attention` with minimal dense & causal `@kernel` specs (`0 refuted`, `0 undecided` ISL obligations), static `IllegalCast` refusal on invalid 1-slot state contraction, checked multi-target CPU/OpenCL/CUDA/WASM/Hopper-WMMA (`mma_tile`) schedules, and LIR warp-role pipeline (`split_roles` + `double_buffer`) (**ISL-decided**, **structural-checked**, **numerically tested**).
+- **Wheel-bundled `loopty-contributor` agent skill & natural-kernel-boundary guidance** (#1028, #1036):
+  - Added bundled `loopty-contributor` skill (`SKILL.md` + `checklist.md`) with `loopty.skill_path("loopty-contributor")`, `loopty skill --contributor` / `--checklist`, and `loopty install-skill` support, and updated `idiomatic-loopty` and `docs/zen.md` with natural-kernel-boundary and `v0.20.0` guidance (**structural-checked**, **numerically tested**).
+
+### Changed
+
+- **Minimum `lanky` dependency bumped to `lanky>=0.16.0`** (resolved from PyPI).
+- **Completed modularity decomposition across all remaining monoliths (`MAX_REMAINING_LARGE_FILES = 0`)** (#1027, #1029, #1030, #1031, #1032, #1033 — Waves M9–M14, closes #964):
+  - Decomposed the remaining 36 `>= 1,500 LOC` monoliths across `schedule/`, `backends/`, `ir/`, `pipeline/`, `verify/`, `derive/`, `perf/`, `methods/`, and `migrate/` into strictly acyclic `< 1,500 LOC/file` subpackages while preserving 100% public/internal export parity, lazy startup, zero-`loopy` IR isolation, and import-layering invariants (lowering the `>= 1,500 LOC` ratchet from `73` originally and `36` in `v0.19.1` down to **`0`**; **structural-checked**).
+- **Housekeeping, dead-code removal, and hot-path compilation/dispatch caching** (#1037):
+  - Extracted shared `_CachedCKernelMixin` and `_build_term_contract` into `loopty.backends._lir_call_plan` (`-405` net LOC in `src/loopty/`), added bounded LRU caches for `Schedule.compile("c")` (**13.5×** warm cache hit speedup) and `lower_loopy_to_lir` (**3.94×** speedup), optimized `BoundCallPlan.__call__` (**2.46×** faster `CachedLIRCKernel.bind()`), and reused module-scoped test fixtures (**structural-checked**, **numerically tested**).
+
+### Fixed
+
+- **Heap-allocate dynamic and large `LIRAlloc` buffers in `emit_c` instead of unbounded C99 stack VLAs** (#1042):
+  - Kept small compile-time-constant `LIRAlloc` buffers (`<= 32 KiB` via `STACK_ALLOC_THRESHOLD_BYTES` within a `256 KiB` cumulative per-function budget) on the stack for zero-overhead `local_scratch`, `loopty.linalg`, `loopty.special`, and Proof L3 C99 readback.
+  - Lowered all dynamic-extent and large/excess static `LIRAlloc` buffers to overflow-checked `size_t` heap allocations (`loopty_dim_to_size`, `loopty_checked_mul_size`, `loopty_heap_alloc` with `NULL` `abort()` guard and zero-size safety) with lexical `_ScopeFrame` LIFO `free()` emission across normal exits, `LIRBreak`, `LIRContinue`, early `LIRReturn`, OpenMP parallel loops, and `StageBundle` single-TU builds, eliminating deterministic stack-overflow `SIGSEGV`s on large intermediate buffers (**structural-checked**, **readback-checked**, **numerically tested** under `RLIMIT_STACK = 8 MiB`).
+- **NumPy scalar type lowering in `lir_frontend`** (#1037): guarded `getattr(sort, "base", None)` in `_sort_to_lir_type` so concrete NumPy scalar classes (`np.float32`, `np.float64`, `np.int32`, `np.int64`) lower cleanly via `LIRType.from_dtype` instead of hitting `numpy.generic.base` descriptors (**numerically tested**).
+
 ## [0.19.1] - 2026-12-29
 
 ### Added

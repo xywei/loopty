@@ -238,6 +238,7 @@ PLANTED: dict[str, Pair] = {
         "B", "W", PRODUCT, "s.pack(k.W, tile=(4, 4), micro_tile=(2, 2))", "written",
     ),
     "parallel": Pair(*_ORDER, "s.parallel(k.i)", "illegal"),
+    "parallelize": Pair(*_ORDER, "s.parallelize(k.i)", "illegal"),
     "parallel_for": Pair(
         *_ORDER, "s.parallel_for(k.i, local_size=2)", "illegal", "opencl",
     ),
@@ -323,6 +324,9 @@ PLANTED: dict[str, Pair] = {
         "Real", "Real.exact", SUM,
         "s.split(k.y.j, 2).running(k.y.j.outer, keep='R')", "exact",
     ),
+    "scale_output": Pair(
+        "i", "i + 1", BOUND, "s.scale_output(2.0, output='y')", "x[i + 1]",
+    ),
     "set_memory": Pair(
         "private", "local", _kernel(
             "for i in Fin[n]:", "    w = scratch((1,), dtype=np.float64)",
@@ -405,8 +409,18 @@ def f(W: Arr[Fin[n], Fin[4], Real], Y: Arr[Fin[n], Fin[4], Real],
         "np.int32", "np.int16", BYTES, "s.use_tensor_core(k.c)", "adds in int32",
     ),
     "vectorize": Pair(*_ORDER, "s.vectorize(k.i, 4)", "illegal"),
+    "with_epilogue": Pair(
+        "i", "i + 1", BOUND, "s.with_epilogue(lambda v: v + 1.0, output='y')",
+        "x[i + 1]",
+    ),
+    "with_ftz": Pair(
+        "i", "i + 1", BOUND, "s.with_ftz('on').compiled()", "out-of-bounds",
+    ),
     "with_host_isa": Pair(
         "i", "i + 1", BOUND, "s.with_host_isa().compiled()", "out-of-bounds",
+    ),
+    "with_prologue": Pair(
+        "i", "i + 1", BOUND, "s.with_prologue('x', lambda v: 2.0 * v)", "x[i + 1]",
     ),
     "warp_specialize": Pair(
         "2", "1", MATMUL.replace("@@", "np.float16"),
