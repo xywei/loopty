@@ -637,6 +637,7 @@ class _PreparedStageEntry:
     contract: Any = None
     static_inputs: frozenset[str] = frozenset()
     evidence: tuple[str, ...] = ()
+    ftz_enabled: bool = False
     inner_contract_report: Any = None
     entry_check_artifact: Any = None
     # For "foreign":
@@ -673,6 +674,7 @@ def _prepare_lir_entry(
     static_inputs: frozenset[str] = frozenset()
     written_names: frozenset[str] = frozenset()
     evidence: tuple[str, ...] = ()
+    ftz_enabled: bool = bool(getattr(raw, "ftz_enabled", False))
 
     cls_name = type(raw).__name__
 
@@ -810,6 +812,9 @@ def _prepare_lir_entry(
         wasm_compat=False,
     )
 
+    if ftz_enabled and "fp_relaxed" not in evidence:
+        evidence = (*evidence, "fp_relaxed")
+
     return _PreparedStageEntry(
         kind="lir",
         export_name=export_name,
@@ -823,6 +828,7 @@ def _prepare_lir_entry(
         contract=contract,
         static_inputs=static_inputs,
         evidence=evidence,
+        ftz_enabled=ftz_enabled,
         inner_contract_report=inner_report,
         entry_check_artifact=ec_art,
     )

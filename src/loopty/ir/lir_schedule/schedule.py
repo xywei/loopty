@@ -60,6 +60,8 @@ class LIRSchedule(
         _callees: tuple[LIRKernel, ...] = (),
         _preset_report: Any = None,
         _lineage: RegionLineage | None = None,
+        _ftz_mode: str = "off",
+        _ftz_enabled: bool = False,
     ) -> None:
         if not isinstance(kernel, LIRKernel):
             raise TypeError(
@@ -74,6 +76,8 @@ class LIRSchedule(
         self._history = tuple(_history)
         self._callees = tuple(_callees)
         self._preset_report = _preset_report
+        self._ftz_mode = _ftz_mode
+        self._ftz_enabled = bool(_ftz_enabled)
         if _lineage is None:
             all_regs = _discover_regions(
                 kernel, require_loop=False, include_non_affine=True
@@ -97,6 +101,62 @@ class LIRSchedule(
             _callees=self._callees,
             _preset_report=report,
             _lineage=self._lineage,
+            _ftz_mode=self._ftz_mode,
+            _ftz_enabled=self._ftz_enabled,
+        )
+
+    @property
+    def ftz_mode(self) -> str:
+        """Configured MXCSR FTZ+DAZ mode (``'on'``, ``'off'``, or ``'auto'``)."""
+        return self._ftz_mode
+
+    @property
+    def ftz_enabled(self) -> bool:
+        """Whether scoped MXCSR FTZ+DAZ lowering is active on this schedule."""
+        return self._ftz_enabled
+
+    def with_ftz(
+        self,
+        mode: str = "on",
+        *,
+        float_cert: Any = None,
+    ) -> LIRSchedule:
+        """Configure opt-in scoped x86 MXCSR FTZ+DAZ subnormal flushing.
+
+        When active (``mode='on'``, or ``mode='auto'`` on narrow floats /
+        subnormal-risk ``float_cert``), generated C99 saves MXCSR on entry,
+        enables FTZ+DAZ, restores MXCSR before exit, and tags evidence
+        provenance with ``'fp_relaxed'``.
+        """
+        from loopty.ir.lir._ftz_c import (
+            FTZ_EVIDENCE_LABEL,
+            normalize_ftz_mode,
+            resolve_ftz_enabled,
+        )
+
+        norm = normalize_ftz_mode(mode)
+        dtypes = [p.dtype for p in self._kernel.params]
+        enabled = resolve_ftz_enabled(norm, dtypes, float_cert=float_cert)
+        if enabled:
+            rec = LIRTransformRecord(
+                transform="with_ftz",
+                target=self._kernel.name,
+                evidence=FTZ_EVIDENCE_LABEL,
+                details=f"scoped MXCSR FTZ+DAZ enabled (mode={norm!r})",
+            )
+            new_hist = (*self._history, rec)
+        else:
+            new_hist = tuple(
+                r for r in self._history if r.transform != "with_ftz"
+            )
+        return LIRSchedule(
+            self._kernel,
+            _history=new_hist,
+            _callees=self._callees,
+            _preset_report=self._preset_report,
+            _lineage=self._lineage,
+            _ftz_mode=norm,
+            _ftz_enabled=enabled,
         )
 
     def apply_preset(self, preset: Any, **overrides: Any) -> LIRSchedule:
@@ -130,6 +190,8 @@ class LIRSchedule(
                 labels.append(FOREIGN_EVIDENCE_LABEL)
         elif not labels:
             labels.append("structural-checked")
+        if self._ftz_enabled and "fp_relaxed" not in labels:
+            labels.append("fp_relaxed")
         return tuple(labels)
 
     def explain(self) -> str:
@@ -199,6 +261,8 @@ class LIRSchedule(
             _history=(*self._history, record),
             _callees=self._callees if callees is None else callees,
             _lineage=new_lineage,
+            _ftz_mode=self._ftz_mode,
+            _ftz_enabled=self._ftz_enabled,
         )
 
     # -----------------------------------------------------------------------

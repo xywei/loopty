@@ -607,6 +607,7 @@ def _loopy_artifact_cache_key(
             static_set,
             written,
             _freeze_for_key(const_values),
+            bool(getattr(schedule, "ftz_enabled", False)),
         )
         hash(key)
         return key
@@ -833,6 +834,13 @@ def compile_loopy_c_cached(
             schedule, c_source, verify_readback=verify_readback
         )
         evidence.extend(rb_ev)
+
+    if getattr(schedule, "ftz_enabled", False):
+        from loopty.ir.lir._ftz_c import FTZ_EVIDENCE_LABEL, wrap_c_ftz_daz
+
+        c_source = wrap_c_ftz_daz(c_source, entry_name=entry_name)
+        if FTZ_EVIDENCE_LABEL not in evidence:
+            evidence.append(FTZ_EVIDENCE_LABEL)
 
     symbol, shim, argtypes = _called(entry_name, c_params)
 

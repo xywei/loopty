@@ -177,6 +177,10 @@ class _CallLoweringMixin:
         from .detect import LIRLoweredKernel
         from .lowerer import lower_kernel_ast_to_lir
 
+        if isinstance(callee, LIRKernel):
+            self.callees[callee.name] = callee
+            return LIRLoweredKernel(kernel=callee)
+
         # Polyhedral @kernel callees (using reduce_sum, Where, etc.) lower
         # cleanly through Term -> lower_term_to_lir!
         if (
@@ -209,9 +213,12 @@ class _CallLoweringMixin:
         pre: list[LIRStmt],
         *,
         extra_out_buf: str | None = None,
-    ) -> tuple[LIRExpr | str, ...]:
-        sig = inspect.signature(callee.fn)
-        py_param_names = list(sig.parameters.keys())
+    ) -> tuple[LIRExpr | str | LIRBufferSlice, ...]:
+        if isinstance(callee, LIRKernel):
+            py_param_names = [p.name for p in callee.params]
+        else:
+            sig = inspect.signature(callee.fn)
+            py_param_names = list(sig.parameters.keys())
         bound_ast: dict[str, ast.AST] = {}
         for pos, arg in enumerate(call_node.args):
             if pos < len(py_param_names):
@@ -239,19 +246,21 @@ class _CallLoweringMixin:
                                 dim_expr.name, self.bufs_scope[bname].shape[ax]
                             )
 
-        args_out: list[LIRExpr | str] = []
+        args_out: list[LIRExpr | str | LIRBufferSlice] = []
         for p in callee_lir.params:
             if extra_out_buf is not None and p.name == "__out":
                 args_out.append(extra_out_buf)
                 continue
             if p.is_buffer:
                 node = bound_ast.get(p.name)
-                if not isinstance(node, ast.Name) or node.id not in self.bufs_scope:
+                if node is None:
                     raise ValueError(
-                        f"Sub-kernel {callee_lir.name!r} buffer parameter {p.name!r} "
-                        f"must be passed a buffer name, got {node!r}"
+                        f"Sub-kernel {callee_lir.name!r} missing buffer "
+                        f"argument {p.name!r}"
                     )
-                args_out.append(node.id)
+                args_out.append(
+                    self._lower_foreign_buffer_arg(node, pre, callee_lir.name, p.name)
+                )
             else:
                 if p.name in bound_ast:
                     expr = self._coerce_to(

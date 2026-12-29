@@ -367,6 +367,30 @@ def check_non_polyhedral_constructs(kernel_obj: Any) -> None:
                         lineno=ln,
                         snippet=ast.unparse(node),
                     )
+                csr_name = (
+                    node.func.id
+                    if isinstance(node.func, ast.Name)
+                    else (
+                        node.func.attr if isinstance(node.func, ast.Attribute) else None
+                    )
+                )
+                if csr_name in ("csr_find", "csr_segment_for"):
+                    ln = _file_line(node)
+                    raise _format_non_polyhedral_error(
+                        construct=csr_name,
+                        headline=(
+                            f"`{csr_name}` ragged/CSR helper is outside the "
+                            "quasi-affine (Presburger) fragment"
+                        ),
+                        detail=(
+                            f"`{csr_name}` at {filename.rsplit('/', 1)[-1]}:{ln} "
+                            "requires LIR lowering"
+                        ),
+                        kernel_name=kname,
+                        filename=filename,
+                        lineno=ln,
+                        snippet=ast.unparse(node),
+                    )
 
     # 2. Check for `while` loops, `break`, `continue`, and `local_scratch`.
     for stmt in func_node.body:
@@ -642,7 +666,7 @@ def kernel_requires_lir_frontend(kernel_obj: Any) -> bool:
                 if isinstance(node.func, ast.Name)
                 else (node.func.attr if isinstance(node.func, ast.Attribute) else None)
             )
-            if cname == "local_scratch":
+            if cname in ("local_scratch", "csr_find", "csr_segment_for"):
                 return True
 
     # 2. Any `for ... in range(...)` whose bounds index into an array (ragged CSR),

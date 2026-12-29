@@ -46,13 +46,23 @@ _SUBMODULES: frozenset[str] = frozenset(
         "progress",
         "resources",
         "synchronization",
+        "threads",
         "timing",
         "topology",
         "workers",
     }
 )
 
-__all__ = sorted(_SUBMODULES)
+_EXPORTS: dict[str, str] = {
+    "NumThreadsGuard": "loopty.runtime.threads",
+    "OpenMPRuntimeInfo": "loopty.runtime.threads",
+    "get_num_threads": "loopty.runtime.threads",
+    "num_threads": "loopty.runtime.threads",
+    "openmp_runtime_info": "loopty.runtime.threads",
+    "set_num_threads": "loopty.runtime.threads",
+}
+
+__all__ = sorted({*_SUBMODULES, *_EXPORTS})
 
 
 def __getattr__(name: str) -> Any:
@@ -60,8 +70,14 @@ def __getattr__(name: str) -> Any:
         mod = importlib.import_module(f"loopty.runtime.{name}")
         globals()[name] = mod
         return mod
+    mod_name = _EXPORTS.get(name)
+    if mod_name is not None:
+        mod = importlib.import_module(mod_name)
+        val = getattr(mod, name)
+        globals()[name] = val
+        return val
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def __dir__() -> list[str]:
-    return sorted({*globals(), *_SUBMODULES})
+    return sorted({*globals(), *_SUBMODULES, *_EXPORTS})
