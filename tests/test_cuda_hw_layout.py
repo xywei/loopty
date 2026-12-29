@@ -36,25 +36,28 @@ from loopty.backends.cuda.hw_layout import (
 
 
 def test_hw_layout_pure_stdlib_and_ledger_only() -> None:
-    """``src/loopty/backends/cuda/hw_layout.py`` has zero forbidden heavy imports."""
-    hw_path = (
+    """``src/loopty/backends/cuda/hw_layout/`` has zero forbidden heavy imports."""
+    hw_dir = (
         Path(__file__).resolve().parents[1]
         / "src"
         / "loopty"
         / "backends"
         / "cuda"
-        / "hw_layout.py"
+        / "hw_layout"
     )
-    tree = ast.parse(hw_path.read_text(encoding="utf-8"), filename=str(hw_path))
+    py_files = sorted(hw_dir.rglob("*.py"))
+    assert len(py_files) >= 2
     forbidden_roots = {"numpy", "islpy", "loopy", "pyopencl", "sympy", "pymbolic"}
     imported: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                imported.add(alias.name)
-        elif isinstance(node, ast.ImportFrom):
-            if node.module:
-                imported.add(node.module)
+    for hw_path in py_files:
+        tree = ast.parse(hw_path.read_text(encoding="utf-8"), filename=str(hw_path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    imported.add(alias.name)
+            elif isinstance(node, ast.ImportFrom):
+                if node.module:
+                    imported.add(node.module)
     for mod in imported:
         root = mod.split(".")[0]
         assert root not in forbidden_roots, f"forbidden import {mod!r}"
