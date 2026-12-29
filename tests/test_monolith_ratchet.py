@@ -55,6 +55,13 @@ DECOMPOSED_SUBPACKAGES: tuple[str, ...] = (
     "derive/series",
     "verify/refusal",
     "derive/structured",
+    # Wave M9 (schedule core monoliths)
+    "schedule/guards",
+    "schedule/term_ops",
+    "schedule/schedule",
+    "schedule/fusion",
+    "schedule/rewrites",
+    "schedule/certificate",
     # Wave M10 (IR, backends, perf, methods & derive monoliths)
     "backends/loopy_outline",
     "perf/cost_model",
@@ -85,8 +92,8 @@ DECOMPOSED_SUBPACKAGES: tuple[str, ...] = (
 )
 
 #: Upper bound on >= 1,500 LOC files in ``src/loopty/``
-#: (73 -> 64 -> 52 -> 48 -> 42 -> 36 -> 31 -> 24 -> 18 -> <= 13).
-MAX_REMAINING_LARGE_FILES = 13
+#: (73 -> 64 -> 52 -> 48 -> 42 -> 36 -> 31 -> 24 -> 18 -> 13 -> <= 7).
+MAX_REMAINING_LARGE_FILES = 7
 
 
 def _line_count(path: Path) -> int:
@@ -127,7 +134,7 @@ def test_decomposed_subpackages_strictly_below_loc_cap() -> None:
 
 
 def test_total_large_files_ratchet() -> None:
-    """Total >= 1,500 LOC files in ``src/loopty/`` stays <= 13 (down from 73)."""
+    """Total >= 1,500 LOC files in ``src/loopty/`` stays <= 7 (down from 73)."""
     root = Path(loopty.__file__).parent
     large = sorted(
         (

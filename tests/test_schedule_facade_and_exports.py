@@ -1,9 +1,9 @@
 """Structural, startup-hygiene, and export-surface invariants (#962, #964, #965).
 
 Verifies:
-1. ``src/loopty/schedule/schedule.py`` is a clean fluent facade (< 2,500 LOC)
-   backed by bounded composable pass modules (< 1,500 LOC each) with zero eager
-   ``loopy`` / ``islpy`` / ``loopty.backends.lower`` imports.
+1. ``src/loopty/schedule/schedule/`` is a decomposed fluent facade (< 1,500 LOC
+   per module) backed by bounded composable pass modules (< 1,500 LOC each) with
+   zero eager ``loopy`` / ``islpy`` / ``loopty.backends.lower`` imports.
 2. Fluent ``Schedule`` API parity and ``from loopty import Schedule`` lazy
    startup hygiene are preserved.
 3. ``src/loopty/__init__.py`` cleanly reconciles ``__all__`` and ``_EXPORTS``
@@ -37,7 +37,7 @@ PASS_MODULES: tuple[str, ...] = (
     "_multistage_passes.py",
 )
 
-MAX_FACADE_LOC = 2500
+MAX_FACADE_LOC = 1500
 MAX_PASS_MODULE_LOC = 1500
 
 
@@ -69,12 +69,19 @@ def _eager_imports(path: Path) -> set[str]:
 
 
 def test_schedule_facade_and_pass_modules_are_bounded() -> None:
-    """``schedule.py`` stays < 2,500 LOC and every extracted pass module < 1,500 LOC."""
-    facade_path = SCHEDULE_DIR / "schedule.py"
-    facade_loc = len(facade_path.read_text(encoding="utf-8").splitlines())
-    assert facade_loc < MAX_FACADE_LOC, (
-        f"schedule.py has {facade_loc} LOC (>= {MAX_FACADE_LOC})"
+    """Every ``schedule/schedule/*.py`` and pass module stays < 1,500 LOC."""
+    facade_dir = SCHEDULE_DIR / "schedule"
+    assert (facade_dir / "__init__.py").is_file(), (
+        f"missing decomposed schedule subpackage at {facade_dir}"
     )
+    facade_files = sorted(facade_dir.rglob("*.py"))
+    assert len(facade_files) >= 2
+    for facade_path in facade_files:
+        facade_loc = len(facade_path.read_text(encoding="utf-8").splitlines())
+        assert facade_loc < MAX_FACADE_LOC, (
+            f"{facade_path.relative_to(SCHEDULE_DIR)} has {facade_loc} LOC "
+            f"(>= {MAX_FACADE_LOC})"
+        )
 
     for filename in PASS_MODULES:
         mod_path = SCHEDULE_DIR / filename
@@ -86,13 +93,16 @@ def test_schedule_facade_and_pass_modules_are_bounded() -> None:
 
 
 def test_schedule_pass_modules_have_no_eager_heavy_imports() -> None:
-    """Neither ``schedule.py`` nor any pass module eagerly imports loopy/islpy/lower."""
+    """Neither ``schedule/`` submodules nor pass modules eagerly import heavy deps."""
     forbidden = {"loopy", "islpy", "loopty.backends.lower", "pyopencl"}
-    for filename in ("schedule.py", *PASS_MODULES):
-        mod_path = SCHEDULE_DIR / filename
+    facade_paths = sorted((SCHEDULE_DIR / "schedule").rglob("*.py"))
+    pass_paths = [SCHEDULE_DIR / filename for filename in PASS_MODULES]
+    for mod_path in (*facade_paths, *pass_paths):
         eager = _eager_imports(mod_path)
         leaked = forbidden & eager
-        assert not leaked, f"{filename} eagerly imports {sorted(leaked)}"
+        assert not leaked, (
+            f"{mod_path.relative_to(SCHEDULE_DIR)} eagerly imports {sorted(leaked)}"
+        )
 
 
 def test_pass_modules_and_schedule_import_cleanly_without_heavy_modules() -> None:
