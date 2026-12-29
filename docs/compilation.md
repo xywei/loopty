@@ -74,9 +74,13 @@ isl decides most of what a kernel owes: every access in bounds, every read of it
 own arrays after a write. A fact isl cannot decide is *undecided*, and it keeps the
 reason: not affine, a time limit, an exception and its message, or no solver.
 
-A build that rests on an undecided fact says so once, as a warning with the source
-line. loopty 0.17 refuses the build instead. Turn that on now with
-`LOOPTY_STRICT=1`, or for a block of code:
+Plain `@kernel` definitions stay strictly inside the **ISL-decided** polyhedral
+fragment (raising `NonPolyhedralError` on non-polyhedral constructs unless
+`@kernel(non_polyhedral=True)` is explicitly declared). A build that rests on an
+undecided fact warns once with its source line (`UndecidedFact`) by default. Enable
+strict refusal with `LOOPTY_STRICT=1` / `LOOPTY_STRICT_SOUNDNESS=1`, a `with strict():`
+block, `Schedule(..., strict_soundness=True)`, `Schedule.strict_soundness()`, or
+`strict_soundness=True` on compile calls:
 
 ```python
 from loopty import strict, waive
@@ -87,7 +91,7 @@ with strict():
 print(call.basis)  # the facts nobody proved, and why each was accepted
 ```
 
-`waive` accepts one fact, by the name the warning gives. A fact that is only
+`waive` (or the fluent `Schedule.waive(name, reason=...)` method) accepts one fact, by the name the warning gives. A fact that is only
 information is never warned of. An access that a compiled call checks on its
 arguments is one of these. Code handed out as text makes no such check, so there the
 build rests on it.

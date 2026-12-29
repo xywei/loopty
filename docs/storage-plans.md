@@ -281,13 +281,22 @@ obligations.
 | Lower a workgroup-local hexahedron intermediate | Specialized two-pass OpenCL pilot | Acceptance depends on the actual producer, consumer, owner, barrier participation and local fence. Numerical agreement and timing apply to the measured device and case. |
 | Use a general local tile feeding a private fragment | Experimental stage descriptions | Consumer routing, per-stage ownership, lifetimes, final synchronization and rechecking after schedule changes are requirements for lowering. |
 
-A default change requires a public Loopy release that supplies the replacement,
-a supported dependency range, and passing current-release and replacement
-checks for the same capability. A failed correctness check blocks that path.
-An unsupported capability may use the existing implementation when its own
-checks succeed. The existing rewriter can be retired for a subset once the
-minimum supported release provides its checked replacement. The namedisl
-port has its own release gate.
+In `v0.19.0`, Loopty retired its own internal duplicate affine rewriter
+(`_TransformedTermLowerer`) in favor of `loopy -> LIRTarget(lp.CTarget)`
+(`loopty.backends.lir_target`), so all affine schedules and outlined
+`LIRAffineRegion` blocks lower through `loopy`'s ISL AST builder with
+Term/Schedule-level L3 C99 readback (`read_back`) and shared `CallPlan` runtime
+contract checks.
+
+For upstream Loopy storage/materialization and `namedisl` replacements, a default
+change requires a public PyPI Loopy release beyond `2025.2` that supplies the
+replacement, a supported dependency range, and passing current-release and
+replacement checks for the same capability. A failed correctness check blocks that
+path. An unsupported capability may use the existing implementation when its own
+checks succeed. The existing `loopy 2025.2` window rewriter (`lower_window`) and
+`loopty.verify.named` compatibility layer remain required until the minimum
+supported public Loopy release provides their checked replacements. The `namedisl`
+port retains its own release gate.
 
 ### A local plane feeding a private fragment
 
