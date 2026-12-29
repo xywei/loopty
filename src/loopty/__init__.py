@@ -436,9 +436,10 @@ class _AotAliasFinder:
             real_spec = importlib.util.find_spec(real_name)
             if real_spec is None:
                 return None
+            loader: _TypingAny = _AotAliasLoader(real_name)
             return importlib.util.spec_from_loader(
                 fullname,
-                _AotAliasLoader(real_name),
+                loader,
                 is_package=real_spec.submodule_search_locations is not None,
             )
         return None

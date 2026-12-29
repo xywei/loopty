@@ -32,7 +32,7 @@ import inspect
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any
+from typing import Any, Literal
 
 from loopty.runtime._dispatch_helpers import (
     SUPPORTED_DISPATCH_TARGETS,
@@ -72,7 +72,7 @@ class DispatchBundle:
         max_cache_entries: int = 64,
         compile_options: Mapping[str, Any] | None = None,
         preset: Any = None,
-        verify_readback: bool | str = False,
+        verify_readback: bool | Literal["strict"] = False,
         static_inputs: Any = (),
         checking_once: Any = (),
         auto_check_once: bool = False,

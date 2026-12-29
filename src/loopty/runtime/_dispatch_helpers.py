@@ -238,7 +238,7 @@ class BoundDispatchCall:
         *,
         native_bound: Any = None,
         bound_args: tuple[Any, ...] = (),
-        bound_kwargs: Mapping[str, Any] = (),
+        bound_kwargs: Mapping[str, Any] | None = None,
         param_names: tuple[str, ...] = (),
     ) -> None:
         self._entry = entry

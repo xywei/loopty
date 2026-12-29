@@ -35,7 +35,22 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from loopty.backends.aot._wheel_build import (
+        build_wheel_aot_artifacts as build_wheel_aot_artifacts,
+    )
+    from loopty.backends.aot._wheel_build import hatch_hook as hatch_hook
+    from loopty.backends.aot._wheel_build import (
+        make_hatch_build_hook as make_hatch_build_hook,
+    )
+    from loopty.backends.aot._wheel_build import (
+        make_setuptools_build_ext as make_setuptools_build_ext,
+    )
+    from loopty.backends.aot._wheel_build import (
+        run_build_ext_aot as run_build_ext_aot,
+    )
 
 from loopty.backends.aot.models import (
     _EXTERNAL_EVIDENCE_LABEL,
@@ -904,17 +919,25 @@ def load_wheel_aot_bundle(
     )
 
 
-# Re-export build, hook, and CLI helpers from ``_wheel_build`` cleanly.
-from loopty.backends.aot._wheel_build import (  # noqa: E402
-    _cli_aot_wheel_build as _cli_aot_wheel_build,
+_LAZY_BUILD_EXPORTS: frozenset[str] = frozenset(
+    {
+        "_cli_aot_wheel_build",
+        "_register_cli_subparser",
+        "build_wheel_aot_artifacts",
+        "hatch_hook",
+        "make_hatch_build_hook",
+        "make_setuptools_build_ext",
+        "run_build_ext_aot",
+    }
 )
-from loopty.backends.aot._wheel_build import (  # noqa: E402
-    _register_cli_subparser as _register_cli_subparser,
-)
-from loopty.backends.aot._wheel_build import (  # noqa: E402
-    build_wheel_aot_artifacts,
-    hatch_hook,
-    make_hatch_build_hook,
-    make_setuptools_build_ext,
-    run_build_ext_aot,
-)
+
+
+def __getattr__(name: str) -> Any:
+    if name in _LAZY_BUILD_EXPORTS:
+        import importlib
+
+        mod = importlib.import_module("loopty.backends.aot._wheel_build")
+        val = getattr(mod, name)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
