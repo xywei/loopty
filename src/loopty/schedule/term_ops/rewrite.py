@@ -214,6 +214,69 @@ class _ScheduleRewriteMixin:
 
         return implement(self, where, using, inputs)
 
+    def scale_output(
+        self,
+        scale: Any = None,
+        *,
+        output: Any = None,
+        axis: Any = None,
+        accumulate: bool = False,
+        beta: Any = None,
+        cast: Any = None,
+    ) -> Schedule:
+        """Fuse a pointwise post-scale, accumulate, or cast onto an output array."""
+        from loopty.schedule.epilogue import scale_output_schedule
+
+        return scale_output_schedule(
+            self,
+            scale,
+            output=output,
+            axis=axis,
+            accumulate=accumulate,
+            beta=beta,
+            cast=cast,
+        )
+
+    def with_epilogue(
+        self,
+        epilogue: Any,
+        *,
+        output: Any = None,
+        extra_params: Any = None,
+        accumulate: bool = False,
+        cast: Any = None,
+    ) -> Schedule:
+        """Fuse a pointwise callable or ``@kernel`` epilogue into this schedule."""
+        from loopty.schedule.epilogue import with_epilogue_schedule
+
+        return with_epilogue_schedule(
+            self,
+            epilogue,
+            output=output,
+            extra_params=extra_params,
+            accumulate=accumulate,
+            cast=cast,
+        )
+
+    def with_prologue(
+        self,
+        input_name: Any,
+        prologue: Any = None,
+        *,
+        extra_params: Any = None,
+        cast: Any = None,
+    ) -> Schedule:
+        """Fuse a pointwise pre-scale / transform / storage-cast view onto an input."""
+        from loopty.schedule.epilogue import with_prologue_schedule
+
+        return with_prologue_schedule(
+            self,
+            input_name,
+            prologue,
+            extra_params=extra_params,
+            cast=cast,
+        )
+
     def _checked_step(
         self,
         after: Term,

@@ -153,6 +153,13 @@ class _ExprLoweringMixin:
             return self._lower_compare(node, pre)
 
         if isinstance(node, ast.IfExp):
+            eval_const = getattr(self, "_eval_static_const", None)
+            if callable(eval_const):
+                ok, val = eval_const(node.test)
+                if ok:
+                    return self._lower_expr(
+                        node.body if bool(val) else node.orelse, pre
+                    )
             cond = self._coerce_bool(self._lower_expr(node.test, pre))
             tval = self._lower_expr(node.body, pre)
             eval_ = self._lower_expr(node.orelse, pre)

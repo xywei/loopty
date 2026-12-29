@@ -159,27 +159,27 @@ class _KernelCompileMixin:
 
     def batch(
         self,
-        axis_name: str,
-        size_sym: Any,
+        axis_name_or_size: Any,
+        size_sym: Any = None,
         *,
-        layout: str = "trailing",
+        axis_name: str | None = None,
+        layout: str | None = None,
+        axis: int | None = None,
         shared_arrays: Iterable[Any] | None = None,
+        batched_args: Iterable[Any] | None = None,
     ) -> Any:
-        """This kernel for ``size_sym`` right-hand sides at once.
-
-        The arrays in ``shared_arrays`` keep their shape, and every other one gets
-        the axis ``axis_name``, last or, with ``layout="leading"``, first. Without
-        ``shared_arrays`` the index arrays, the row lengths and the operators are
-        shared, and ``shared_arrays`` of the result says which those are.
-        """
+        """Lift this kernel by a batch axis (``batch(n_rhs)`` or ``batch('r', K)``)."""
         from loopty.schedule.batch_lift import batch_kernel
 
         return batch_kernel(
             self,
-            axis_name,
+            axis_name_or_size,
             size_sym,
+            axis_name=axis_name,
             layout=layout,
+            axis=axis,
             shared_arrays=shared_arrays,
+            batched_args=batched_args,
         )
 
 

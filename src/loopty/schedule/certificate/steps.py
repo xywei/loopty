@@ -42,7 +42,8 @@ NO_RULE = {
     **dict.fromkeys((
         "fold_symmetric", "implement", "offset", "precompute",
         "quantize", "quantize_storage",
-        "realize", "rewrite", "running", "substitute", "tabulate",
+        "realize", "rewrite", "running", "scale_output", "substitute",
+        "tabulate", "with_epilogue", "with_prologue",
     ), _OTHER),
     **dict.fromkeys(("parallel_reduce", "split_reduce"), _PARTS),
     **dict.fromkeys(("fast_path", "specialize_when"), _CHOICE),

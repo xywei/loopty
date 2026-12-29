@@ -147,19 +147,25 @@ class TermKernel:
 
     def batch(
         self,
-        axis_name: str,
-        size_sym: Any,
+        axis_name_or_size: Any,
+        size_sym: Any = None,
         *,
-        layout: str = "trailing",
+        axis_name: str | None = None,
+        layout: str | None = None,
+        axis: int | None = None,
         shared_arrays: Iterable[Any] | None = None,
+        batched_args: Iterable[Any] | None = None,
     ) -> BatchedKernel:
         """Lift this kernel by an additional batch axis ``axis_name: Fin[size_sym]``."""
         return batch_kernel(
             self,
-            axis_name,
+            axis_name_or_size,
             size_sym,
+            axis_name=axis_name,
             layout=layout,
+            axis=axis,
             shared_arrays=shared_arrays,
+            batched_args=batched_args,
         )
 
     def refine_precision(
@@ -1078,24 +1084,127 @@ def _lift_term(
     return batched_term, meta
 
 
-def batch_kernel(
-    kernel: Any,
-    axis_name: str,
+def _resolve_batch_args(
+    term: Term,
+    axis_name_or_size: Any,
     size_sym: Any,
     *,
-    layout: str = "trailing",
+    axis_name: str | None,
+    layout: str | None,
+    axis: int | None,
+    shared_arrays: Iterable[Any] | None,
+    batched_args: Iterable[Any] | None,
+) -> tuple[str, Any, str, Iterable[Any] | None]:
+    """Normalize both ``batch('rhs', K, ...)`` and ``batch(n_rhs, ...)`` forms."""
+    from loopty.ir.expr import VAR_TYPES
+    from loopty.ir.term import ArrType
+
+    if size_sym is None:
+        resolved_size = axis_name_or_size
+        if axis_name is not None:
+            resolved_axis_name = axis_name
+        else:
+            existing = (
+                {iname for stmt in term.stmts for iname in stmt.inames}
+                | {b.name for b in term.binders}
+                | {name for name, _ in term.params}
+                | {name for name, _ in term.temporaries}
+                | set(term.sizes)
+            )
+            if isinstance(resolved_size, VAR_TYPES):
+                existing.add(resolved_size.name)
+            elif isinstance(resolved_size, str):
+                existing.add(resolved_size.strip())
+            resolved_axis_name = next(
+                cand
+                for cand in (
+                    "r",
+                    "rhs",
+                    "batch",
+                    *(f"r{k}" for k in range(1000)),
+                )
+                if cand not in existing
+            )
+    else:
+        if axis_name is not None:
+            raise TypeError(
+                "batch(): got both positional axis_name and keyword axis_name="
+            )
+        resolved_axis_name = axis_name_or_size
+        resolved_size = size_sym
+
+    if axis is not None:
+        if isinstance(axis, bool) or axis not in (-1, 0):
+            raise ValueError(
+                f"batch(): axis must be -1 (trailing) or 0 (leading), got {axis!r}"
+            )
+        axis_layout = "trailing" if axis == -1 else "leading"
+        if layout is not None and layout != axis_layout:
+            raise ValueError(
+                f"batch(): conflicting layout={layout!r} and axis={axis!r}"
+            )
+        resolved_layout = axis_layout
+    else:
+        resolved_layout = "trailing" if layout is None else layout
+
+    if shared_arrays is not None and batched_args is not None:
+        raise ValueError(
+            "batch(): specify either shared_arrays or batched_args, not both"
+        )
+    if batched_args is not None:
+        arr_params = [name for name, typ in term.params if isinstance(typ, ArrType)]
+        raw_batched = (
+            [batched_args] if isinstance(batched_args, str) else list(batched_args)
+        )
+        batched_set: set[str] = set()
+        for item in raw_batched:
+            name = item if isinstance(item, str) else getattr(item, "name", None)
+            if not isinstance(name, str) or name not in arr_params:
+                raise ValueError(
+                    f"batched_args entry {item!r} is not an array parameter of "
+                    f"{term.name!r}; array parameters are {sorted(arr_params)}"
+                )
+            batched_set.add(name)
+        resolved_shared: Iterable[Any] | None = tuple(
+            name for name in arr_params if name not in batched_set
+        )
+    else:
+        resolved_shared = shared_arrays
+
+    return resolved_axis_name, resolved_size, resolved_layout, resolved_shared
+
+
+def batch_kernel(
+    kernel: Any,
+    axis_name_or_size: Any,
+    size_sym: Any = None,
+    *,
+    axis_name: str | None = None,
+    layout: str | None = None,
+    axis: int | None = None,
     shared_arrays: Iterable[Any] | None = None,
+    batched_args: Iterable[Any] | None = None,
 ) -> BatchedKernel:
     """Lift a single-RHS ``@kernel`` into a batched :class:`BatchedKernel`."""
     from loopty.schedule import rewrites
 
     term = kernel.term if hasattr(kernel, "term") else kernel
+    r_axis_name, r_size, r_layout, r_shared = _resolve_batch_args(
+        term,
+        axis_name_or_size,
+        size_sym,
+        axis_name=axis_name,
+        layout=layout,
+        axis=axis,
+        shared_arrays=shared_arrays,
+        batched_args=batched_args,
+    )
     batched_term, meta = _lift_term(
         term,
-        axis_name,
-        size_sym,
-        layout=layout,
-        shared_arrays=shared_arrays,
+        r_axis_name,
+        r_size,
+        layout=r_layout,
+        shared_arrays=r_shared,
     )
     return rewrites.kernel_of(
         BatchedKernel, batched_term, origin=kernel, meta=meta
@@ -1104,30 +1213,44 @@ def batch_kernel(
 
 def batch_schedule(
     schedule: Schedule,
-    axis_name: str,
-    size_sym: Any,
+    axis_name_or_size: Any,
+    size_sym: Any = None,
     *,
-    layout: str = "trailing",
+    axis_name: str | None = None,
+    layout: str | None = None,
+    axis: int | None = None,
     shared_arrays: Iterable[Any] | None = None,
+    batched_args: Iterable[Any] | None = None,
 ) -> Schedule:
     """Lift a :class:`~loopty.schedule.Schedule` by a new batch axis."""
     from loopty.schedule import rewrites
     from loopty.schedule.helpers import IllegalCast, _called_at
 
+    r_axis_name, r_size, r_layout, r_shared = _resolve_batch_args(
+        schedule._term,
+        axis_name_or_size,
+        size_sym,
+        axis_name=axis_name,
+        layout=layout,
+        axis=axis,
+        shared_arrays=shared_arrays,
+        batched_args=batched_args,
+    )
+
     taken = schedule._history[schedule.__dict__.get("_term_steps", 0) :]
     if taken:
         raise IllegalCast(
-            f"batch({axis_name!r}, {size_sym!r}) comes after {taken[0]}: "
+            f"batch({r_axis_name!r}, {r_size!r}) comes after {taken[0]}: "
             "batch lifting changes array shapes and loop domains, so it must be "
             f"applied before loop transforms; put .batch(...) before {taken[0]}"
         )
 
     batched_term, meta = _lift_term(
         schedule._term,
-        axis_name,
-        size_sym,
-        layout=layout,
-        shared_arrays=shared_arrays,
+        r_axis_name,
+        r_size,
+        layout=r_layout,
+        shared_arrays=r_shared,
         schedule=schedule,
     )
     out = rewrites.scheduled(
@@ -1138,7 +1261,7 @@ def batch_schedule(
     )
     # Expose the new batch axis through `out.loops.<axis_name>` as well as
     # `batched_kernel.<axis_name>` and preserve existing binder handles.
-    out._loops[(None, axis_name, ())] = tuple(
+    out._loops[(None, r_axis_name, ())] = tuple(
         binder.name for binder in batched_term.binders if binder.lanes
     )
     for binder in schedule._term.binders:
@@ -1147,10 +1270,10 @@ def batch_schedule(
 
     recipe = (
         "batch",
-        (axis_name, meta.size_sym),
-        {"layout": layout, "shared_arrays": tuple(sorted(meta.shared_arrays))},
+        (r_axis_name, meta.size_sym),
+        {"layout": r_layout, "shared_arrays": tuple(sorted(meta.shared_arrays))},
     )
-    text = f"batch({axis_name!r}, {meta.size_sym!r}, layout={layout!r})"
+    text = f"batch({r_axis_name!r}, {meta.size_sym!r}, layout={r_layout!r})"
     out._first_source = schedule._first_source
     out._made_at = schedule._made_at
     out._history = (*schedule._history, text)
