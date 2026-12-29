@@ -12,10 +12,12 @@ from loopty.ir.lir.nodes import (
     LIRAtomic,
     LIRBarrier,
     LIRBinary,
+    LIRBreak,
     LIRBufferSlice,
     LIRCall,
     LIRCast,
     LIRConst,
+    LIRContinue,
     LIRExpr,
     LIRFor,
     LIRForeignCall,
@@ -1172,6 +1174,12 @@ class _CEmitter:
                     ret_c = self._emit_expr(stmt.value, ret_pre, pad)
                     out.extend(ret_pre)
                     out.append(f"{pad}return {ret_c};")
+
+            elif isinstance(stmt, LIRBreak):
+                out.append(f"{pad}break;")
+
+            elif isinstance(stmt, LIRContinue):
+                out.append(f"{pad}continue;")
 
             else:
                 raise TypeError(f"Unsupported LIRStmt in emit_c: {type(stmt).__name__}")

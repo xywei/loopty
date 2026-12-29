@@ -273,6 +273,7 @@ from loopty.ir.trace.specs import (  # noqa: F401
     _table_name,
     _variable_names,
     array_type,
+    check_unbound_fin_bounds,
     explicit_ragged_offsets,
     result_name,
     returned_sort,
@@ -424,6 +425,12 @@ def trace(
             tracer.array_types[local_name] = arrtype
             tracer.reflections.reserve(needed_sizes)
             body_sym[local_name] = SymArr(local_name, arrtype, tracer)
+    check_unbound_fin_bounds(
+        name,
+        params,
+        const_names=tuple(consts.keys()),
+        extra_arrays=body_local_types,
+    )
     if consts or any(
         p.kind is inspect.Parameter.KEYWORD_ONLY for p in sig.parameters.values()
     ):

@@ -1,0 +1,812 @@
+# SPDX-License-Identifier: MIT
+"""Multi-kernel :class:`StageBundle` and ``@loopty.stage`` single-``.so`` compiler.
+
+Compiles checked :class:`~loopty.schedule.Schedule`,
+:class:`~loopty.ir.lir_schedule.LIRSchedule`, :class:`~loopty.ir.lir.LIRKernel`,
+:class:`~loopty.ir.foreign.ForeignFunc` (``@loopty.foreign``), and
+:class:`~loopty.backends.aot.AOTExternalCModule` entries into **one single C99
+translation unit -> one ``.so``** with **one ``cc`` invocation** (SHA-256
+content-addressed disk cache), unified :class:`~loopty.backends.call_plan.CallPlan`
+entry checks on every callable entry point (including ``AOTExternalCFunc``s),
+optional shared ``loopty_arena_t`` workspace (:meth:`StageBundle.arena_plan`),
+Step-5 inner contract verification, and zero-retention ``.bind(...)``.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from loopty.backends._stage_bundle_helpers import (
+    BoundStageExternalCall,
+    StageExternalFuncHandle,
+    _compute_bundle_arena_plan,
+    _emit_external_entry_check_c,
+    _emit_helper_defs,
+    _emit_lir_entry_with_shared_ffi,
+    _prepare_lir_entry,
+    _PreparedStageEntry,
+    _sanitize_ident,
+    _strip_foreign_wrapper_preamble,
+)
+from loopty.backends.aot.codegen import (
+    _emit_arena_header,
+    _emit_arena_impl,
+)
+from loopty.backends.aot.models import (
+    _EXTERNAL_EVIDENCE_LABEL,
+    AOTExternalCModule,
+)
+from loopty.backends.aot.prepare import (
+    _format_c_include,
+    _normalize_link_lib,
+)
+from loopty.backends.aot.runtime import AOTArena
+from loopty.backends.c_cache import (
+    CachedCSharedLib,
+    CachedLIRCKernel,
+    compile_c_source_cached,
+)
+from loopty.backends.foreign_ffi import (
+    CompiledForeignFunc,
+    _emit_foreign_wrapper_c,
+)
+from loopty.ir.foreign import FOREIGN_EVIDENCE_LABEL, ForeignFunc
+from loopty.ir.lir._foreign_c import (
+    collect_foreign_calls,
+    collect_foreign_cflags,
+    collect_foreign_link_flags,
+    emit_foreign_preamble,
+)
+
+__all__ = [
+    "BoundStageExternalCall",
+    "CompiledStageBundle",
+    "StageBundle",
+    "StageExternalFuncHandle",
+    "StageKernel",
+    "stage",
+]
+
+_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+# ---------------------------------------------------------------------------
+# CompiledStageBundle & StageBundle
+# ---------------------------------------------------------------------------
+
+
+class CompiledStageBundle:
+    """Loaded single-``.so`` multi-kernel stage bundle with ``CallPlan`` handles."""
+
+    def __init__(
+        self,
+        *,
+        name: str,
+        shared: CachedCSharedLib,
+        c_source: str,
+        handles: Mapping[str, Any],
+        primary_name: str | None,
+        arena_bytes: int | None,
+        compile_time_ms: float,
+        cc_invocations: int,
+        inner_contract_reports: Mapping[str, Any],
+        evidence: Mapping[str, tuple[str, ...]],
+        prepared_entries: tuple[_PreparedStageEntry, ...],
+    ) -> None:
+        self.name = name
+        self._shared = shared
+        self.so_path: Path = shared.so_path
+        self.cache_key: str = shared.cache_key
+        self.cache_hit: bool = shared.cache_hit
+        self.cache_tier: str = shared.cache_tier
+        self.compile_flags: tuple[str, ...] = shared.compile_flags
+        self.c_source: str = c_source
+        self._handles: dict[str, Any] = dict(handles)
+        self._primary_name = primary_name
+        self.arena_bytes = arena_bytes
+        self.compile_time_ms = compile_time_ms
+        self.cc_invocations = cc_invocations
+        self.inner_contract_reports: dict[str, Any] = dict(inner_contract_reports)
+        self.evidence: dict[str, tuple[str, ...]] = dict(evidence)
+        self._prepared_entries = prepared_entries
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return tuple(self._handles)
+
+    @property
+    def primary(self) -> Any:
+        if self._primary_name is None:
+            raise AttributeError(
+                f"CompiledStageBundle {self.name!r} has multiple stages "
+                f"{list(self._handles)!r}; index by name (bundle['name'])"
+            )
+        return self._handles[self._primary_name]
+
+    def __len__(self) -> int:
+        return len(self._handles)
+
+    def __contains__(self, item: object) -> bool:
+        return item in self._handles
+
+    def __getitem__(self, key: str) -> Any:
+        return self._handles[key]
+
+    def __getattr__(self, key: str) -> Any:
+        handles = object.__getattribute__(self, "_handles")
+        if key in handles:
+            return handles[key]
+        raise AttributeError(
+            f"CompiledStageBundle {self.name!r} has no stage {key!r}"
+        )
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self.primary(*args, **kwargs)
+
+    def bind(self, *args: Any, **kwargs: Any) -> Any:
+        """Bind buffers with zero array retention on the bundle or layout cache.
+
+        For a single-stage / ``@stage`` bundle, forwards directly to the primary
+        stage handle. For a multi-stage bundle, pass the stage name as the first
+        positional argument (``compiled.bind('matvec', ...)``) or call
+        ``compiled['matvec'].bind(...)``.
+        """
+        if self._primary_name is not None and not (
+            args and isinstance(args[0], str) and args[0] in self._handles
+        ):
+            return self._handles[self._primary_name].bind(*args, **kwargs)
+        if args and isinstance(args[0], str) and args[0] in self._handles:
+            return self._handles[args[0]].bind(*args[1:], **kwargs)
+        raise TypeError(
+            f"CompiledStageBundle {self.name!r} has multiple stages "
+            f"{list(self._handles)!r}; call compiled['name'].bind(...) or "
+            "compiled.bind('name', ...)"
+        )
+
+    def arena_plan(
+        self,
+        *,
+        sizes: Mapping[str, int] | None = None,
+        alignment: int = 64,
+    ) -> Any:
+        return _compute_bundle_arena_plan(
+            self._prepared_entries, sizes=sizes, alignment=alignment
+        )
+
+    def create_arena(
+        self,
+        capacity_bytes: int | None = None,
+        *,
+        use_static: bool = False,
+    ) -> AOTArena:
+        """Create a zero-``malloc`` :class:`AOTArena` backed by this ``.so``."""
+        if use_static:
+            cap = self.arena_bytes or 0
+            return AOTArena(self._shared.lib, cap, use_static=True)
+        eff_cap = (
+            capacity_bytes
+            if capacity_bytes is not None
+            else (self.arena_bytes or 0)
+        )
+        return AOTArena(self._shared.lib, eff_cap, use_static=False)
+
+    def __repr__(self) -> str:
+        return (
+            f"CompiledStageBundle(name={self.name!r}, stages={list(self._handles)!r}, "
+            f"cc_invocations={self.cc_invocations}, cache_tier={self.cache_tier!r})"
+        )
+
+
+class StageBundle:
+    """Multi-kernel compilation unit compiling all stages in **1 ``cc`` call**.
+
+    Accepts a mapping or sequence of ``Schedule``, ``LIRSchedule``,
+    ``LIRKernel``, ``@kernel``, ``@stage``, ``ForeignFunc`` (``@foreign``),
+    and ``AOTExternalCModule`` entries, lowers them into **one** C99
+    translation unit with a shared ``loopty_arena_t`` workspace and unified
+    ``CallPlan`` compiled entry checks, and compiles to **one** cached ``.so``.
+    """
+
+    def __init__(
+        self,
+        stages: Mapping[str, Any] | Sequence[Any],
+        *,
+        name: str = "stage_bundle",
+        external_modules: Sequence[AOTExternalCModule] | AOTExternalCModule = (),
+        openmp: bool = True,
+        opt_level: int = 3,
+        native: bool = True,
+        simd: bool = True,
+        unroll_pragmas: bool = True,
+        restrict: bool = True,
+        arena_bytes: int | None = None,
+        check_soundness: bool = True,
+        compose_inner_contracts: bool = True,
+        extra_flags: Sequence[str] = (),
+        explicit_cc: str | None = None,
+        cache: bool = True,
+        primary: str | None = None,
+    ) -> None:
+        if not _IDENT_RE.match(name):
+            raise ValueError(
+                f"StageBundle name must be a valid C identifier, got {name!r}"
+            )
+        if arena_bytes is not None and arena_bytes < 0:
+            raise ValueError(f"arena_bytes must be >= 0, got {arena_bytes!r}")
+
+        self.name = name
+        self._openmp = openmp
+        self._opt_level = opt_level
+        self._native = native
+        self._simd = simd
+        self._unroll_pragmas = unroll_pragmas
+        self._restrict = restrict
+        self._arena_bytes = arena_bytes
+        self._check_soundness = check_soundness
+        self._compose_inner_contracts = compose_inner_contracts
+        self._extra_flags = tuple(str(f) for f in extra_flags)
+        self._explicit_cc = explicit_cc
+        self._cache = cache
+
+        ext_list: list[AOTExternalCModule] = []
+        if isinstance(external_modules, AOTExternalCModule):
+            ext_list.append(external_modules)
+        else:
+            ext_list.extend(external_modules)
+
+        raw_items: list[tuple[str | None, Any]] = []
+        if isinstance(stages, Mapping):
+            for k, v in stages.items():
+                if isinstance(v, AOTExternalCModule):
+                    ext_list.append(v)
+                else:
+                    raw_items.append((str(k), v))
+        elif isinstance(stages, Sequence) and not isinstance(stages, (str, bytes)):
+            for item in stages:
+                if isinstance(item, AOTExternalCModule):
+                    ext_list.append(item)
+                else:
+                    raw_items.append((None, item))
+        else:
+            if isinstance(stages, AOTExternalCModule):
+                ext_list.append(stages)
+            else:
+                raw_items.append((None, stages))
+
+        if not raw_items and not ext_list:
+            raise ValueError("StageBundle requires at least one stage or module")
+
+        self._raw_items = tuple(raw_items)
+        self._external_modules = tuple(ext_list)
+        self._primary_override = primary
+        self._prepared_cache: tuple[_PreparedStageEntry, ...] | None = None
+        self._compiled_cache: CompiledStageBundle | None = None
+
+    @classmethod
+    def from_stages(
+        cls,
+        stages: Mapping[str, Any] | Sequence[Any],
+        *,
+        name: str = "stage_bundle",
+        **kwargs: Any,
+    ) -> StageBundle:
+        """Authoring helper building a :class:`StageBundle` from stages."""
+        return cls(stages, name=name, **kwargs)
+
+    def _prepare(self) -> tuple[_PreparedStageEntry, ...]:
+        if self._prepared_cache is not None:
+            return self._prepared_cache
+
+        entries: list[_PreparedStageEntry] = []
+        seen_names: set[str] = set()
+
+        def _register_name(raw_name: str) -> str:
+            ident = _sanitize_ident(raw_name)
+            if ident in seen_names:
+                raise ValueError(
+                    f"Duplicate stage export name {ident!r} in StageBundle "
+                    f"{self.name!r}; pass explicit unique names via a dict"
+                )
+            seen_names.add(ident)
+            return ident
+
+        for explicit_name, item in self._raw_items:
+            if isinstance(item, ForeignFunc):
+                ename = _register_name(explicit_name or item.name)
+                entries.append(
+                    _PreparedStageEntry(
+                        kind="foreign",
+                        export_name=ename,
+                        foreign_spec=item,
+                        evidence=(FOREIGN_EVIDENCE_LABEL,),
+                    )
+                )
+                continue
+
+            if explicit_name is not None:
+                ename = _register_name(explicit_name)
+            else:
+                inferred = (
+                    getattr(item, "__name__", None)
+                    or getattr(getattr(item, "kernel", None), "name", None)
+                    or getattr(getattr(item, "_term", None), "name", None)
+                    or getattr(getattr(item, "term", None), "name", None)
+                    or getattr(item, "name", None)
+                    or f"stage_{len(entries)}"
+                )
+                ename = _register_name(str(inferred))
+
+            entries.append(
+                _prepare_lir_entry(
+                    ename,
+                    item,
+                    check_soundness=self._check_soundness,
+                    compose_inner_contracts=self._compose_inner_contracts,
+                )
+            )
+
+        seen_mods: set[tuple[str, str]] = set()
+        for mod in self._external_modules:
+            if not isinstance(mod, AOTExternalCModule):
+                raise TypeError(
+                    f"Expected AOTExternalCModule, got {type(mod).__name__}"
+                )
+            mkey = (mod.name, mod.source_sha256)
+            if mkey in seen_mods:
+                continue
+            seen_mods.add(mkey)
+            for fn in mod.functions:
+                ename = _register_name(fn.name)
+                entries.append(
+                    _PreparedStageEntry(
+                        kind="external_c",
+                        export_name=ename,
+                        ext_module=mod,
+                        ext_func=fn,
+                        ext_check_fn_name=f"{ename}__loopty_ext_entry_check",
+                        evidence=(_EXTERNAL_EVIDENCE_LABEL,),
+                    )
+                )
+
+        self._prepared_cache = tuple(entries)
+        return self._prepared_cache
+
+    def arena_plan(
+        self,
+        *,
+        sizes: Mapping[str, int] | None = None,
+        alignment: int = 64,
+    ) -> Any:
+        """Compute a unified shared-workspace :class:`ArenaPlan` across stages."""
+        return _compute_bundle_arena_plan(
+            self._prepare(), sizes=sizes, alignment=alignment
+        )
+
+    def compile(
+        self,
+        *,
+        openmp: bool | None = None,
+        opt_level: int | None = None,
+        native: bool | None = None,
+        arena_bytes: int | None = None,
+        cache: bool | None = None,
+        extra_flags: Sequence[str] = (),
+        explicit_cc: str | None = None,
+    ) -> CompiledStageBundle:
+        """Compile all stages into **1 C99 TU -> 1 ``.so``** with **1 ``cc`` call**."""
+        t0 = time.perf_counter()
+        entries = self._prepare()
+
+        eff_omp = self._openmp if openmp is None else openmp
+        eff_opt = self._opt_level if opt_level is None else opt_level
+        eff_native = self._native if native is None else native
+        eff_arena = self._arena_bytes if arena_bytes is None else arena_bytes
+        eff_cache = self._cache if cache is None else cache
+        eff_cc = self._explicit_cc if explicit_cc is None else explicit_cc
+
+        # 1. Gather all ForeignFunc specs across LIRForeignCalls and standalone entries.
+        all_foreign_specs: list[ForeignFunc] = []
+        for entry in entries:
+            if entry.kind == "lir" and entry.lir_kernel is not None:
+                for fc in collect_foreign_calls(entry.lir_kernel, entry.callees):
+                    all_foreign_specs.append(fc.spec)
+            elif entry.kind == "foreign" and entry.foreign_spec is not None:
+                all_foreign_specs.append(entry.foreign_spec)
+
+        ffi_includes, ffi_decls, dlopen_vars, ffi_resolver = emit_foreign_preamble(
+            all_foreign_specs
+        )
+        emitted_ext_keys: set[tuple[str, str]] = {
+            (s.external_module.name, s.external_module.source_sha256)
+            for s in all_foreign_specs
+            if s.library_kind == "external_module" and s.external_module is not None
+        }
+
+        # Collect deduplicated includes, cflags, and link flags.
+        extra_includes: list[str] = []
+        seen_inc: set[str] = {
+            "#include <limits.h>",
+            "#include <math.h>",
+            "#include <stdbool.h>",
+            "#include <stddef.h>",
+            "#include <stdint.h>",
+            "#include <stdlib.h>",
+        }
+        for inc in ffi_includes:
+            if inc not in seen_inc:
+                seen_inc.add(inc)
+                extra_includes.append(inc)
+
+        merged_cflags: list[str] = [
+            *self._extra_flags,
+            *(str(f) for f in extra_flags),
+            *collect_foreign_cflags(all_foreign_specs),
+        ]
+        merged_links: list[str] = list(collect_foreign_link_flags(all_foreign_specs))
+
+        unique_ext_mods: list[AOTExternalCModule] = []
+        seen_mod_keys: set[tuple[str, str]] = set()
+        for entry in entries:
+            if entry.kind == "external_c" and entry.ext_module is not None:
+                mkey = (entry.ext_module.name, entry.ext_module.source_sha256)
+                if mkey not in seen_mod_keys:
+                    seen_mod_keys.add(mkey)
+                    unique_ext_mods.append(entry.ext_module)
+                    for inc in entry.ext_module.includes:
+                        fmt = _format_c_include(inc)
+                        if fmt not in seen_inc:
+                            seen_inc.add(fmt)
+                            extra_includes.append(fmt)
+                    merged_cflags.extend(entry.ext_module.extra_cflags)
+                    for lib in entry.ext_module.link_libs:
+                        nlib = _normalize_link_lib(lib)
+                        if nlib != "-lm" and nlib not in merged_links:
+                            merged_links.append(nlib)
+
+        # 2. Emit every stage body into shared lists.
+        shared_helpers: set[str] = set()
+        body_sections: list[str] = []
+        foreign_meta_by_name: dict[str, tuple[Any, ...]] = {}
+
+        # 2a. Embedded external C modules + compiled entry-checks for each function.
+        for mod in unique_ext_mods:
+            mkey = (mod.name, mod.source_sha256)
+            if mkey not in emitted_ext_keys:
+                emitted_ext_keys.add(mkey)
+                sha16 = mod.source_sha256[:16]
+                sec: list[str] = [
+                    f"/* === External C99 Module: {mod.name} "
+                    f"[{_EXTERNAL_EVIDENCE_LABEL}] sha256={sha16} === */"
+                ]
+                if mod.header_decls.strip():
+                    sec.append(mod.header_decls.strip())
+                sec.append(mod.c_source.strip())
+                sec.append("")
+                body_sections.append("\n".join(sec))
+
+        for entry in entries:
+            if entry.kind == "external_c" and entry.ext_func is not None:
+                body_sections.append(
+                    _emit_external_entry_check_c(
+                        entry.ext_func, entry.ext_check_fn_name
+                    )
+                )
+            elif entry.kind == "lir" and entry.lir_kernel is not None:
+                knl_c = _emit_lir_entry_with_shared_ffi(
+                    entry.lir_kernel,
+                    callees=entry.callees,
+                    dlopen_vars=dlopen_vars,
+                    ffi_resolver_name=ffi_resolver,
+                    openmp=eff_omp,
+                    simd=self._simd,
+                    unroll_pragmas=self._unroll_pragmas,
+                    restrict=self._restrict,
+                    shared_helpers=shared_helpers,
+                )
+                body_sections.append(
+                    f"/* --- Stage: {entry.export_name} --- */\n{knl_c}"
+                )
+                if entry.entry_check_artifact is not None:
+                    body_sections.append(entry.entry_check_artifact.c_source)
+            elif entry.kind == "foreign" and entry.foreign_spec is not None:
+                stem = f"__sb_ffi_{entry.export_name}"
+                full_fc, ec_fc, bnames, snames, i64n, f64n = _emit_foreign_wrapper_c(
+                    entry.foreign_spec,
+                    entry_stem=stem,
+                )
+                check_fn_name = f"{stem}__loopty_entry_check"
+                call_fn_name = f"{stem}__loopty_call"
+                # Rebind resolver / dlopen calls to the shared TU preamble if needed.
+                trimmed = _strip_foreign_wrapper_preamble(full_fc)
+                if ffi_resolver is not None:
+                    trimmed = re.sub(
+                        r"__loopty_ffi_resolve_[0-9a-f]+\(\);",
+                        f"{ffi_resolver}();",
+                        trimmed,
+                    )
+                body_sections.append(
+                    f"/* --- Foreign Stage: {entry.export_name} --- */\n{trimmed}\n"
+                )
+                foreign_meta_by_name[entry.export_name] = (
+                    check_fn_name,
+                    call_fn_name,
+                    bnames,
+                    snames,
+                    i64n,
+                    f64n,
+                )
+
+        # 3. Assemble ONE single C99 translation unit.
+        tu_lines: list[str] = [
+            f"/* StageBundle C99 translation unit: {self.name} (1 cc call) */",
+            "#include <limits.h>",
+            "#include <math.h>",
+            "#include <stdbool.h>",
+            "#include <stddef.h>",
+            "#include <stdint.h>",
+            "#include <stdlib.h>",
+            *extra_includes,
+            "",
+            _emit_arena_header(eff_arena),
+            "",
+            _emit_arena_impl(eff_arena),
+            "",
+            *_emit_helper_defs(shared_helpers),
+        ]
+        if any(e.kind == "foreign" for e in entries):
+            tu_lines.extend(
+                [
+                    "#ifndef LOOPTY_ENTRY_CHECK_HELPERS_DEFINED",
+                    "#define LOOPTY_ENTRY_CHECK_HELPERS_DEFINED",
+                    "static inline int64_t loopty_ec_floordiv(int64_t a, int64_t b) {",
+                    "    int64_t q = a / b;",
+                    "    int64_t r = a % b;",
+                    "    if ((r != 0) && ((r < 0) != (b < 0))) q -= 1;",
+                    "    return q;",
+                    "}",
+                    "static inline int64_t loopty_ec_floormod(int64_t a, int64_t b) {",
+                    "    int64_t r = a % b;",
+                    "    if ((r != 0) && ((r < 0) != (b < 0))) r += b;",
+                    "    return r;",
+                    "}",
+                    "#endif",
+                    "",
+                ]
+            )
+        if ffi_decls:
+            tu_lines.extend(ffi_decls)
+            tu_lines.append("")
+        tu_lines.extend(body_sections)
+        full_c_source = "\n".join(tu_lines)
+
+        # 4. Compile ONCE into ONE cached .so (1 cc invocation on cold miss, 0 on hit).
+        shared = compile_c_source_cached(
+            full_c_source,
+            entry_name="loopty_arena_reset",
+            openmp=eff_omp,
+            opt_level=eff_opt,
+            native=eff_native,
+            extra_flags=tuple(merged_cflags),
+            link_flags=tuple(merged_links),
+            explicit_cc=eff_cc,
+            cache=eff_cache,
+        )
+        cc_invocations = 0 if shared.cache_hit else 1
+
+        # 5. Bind unified CallPlan-checked handles onto the ONE shared CDLL.
+        handles: dict[str, Any] = {}
+        inner_reports: dict[str, Any] = {}
+        evidence_map: dict[str, tuple[str, ...]] = {}
+
+        for entry in entries:
+            evidence_map[entry.export_name] = entry.evidence
+            if entry.inner_contract_report is not None:
+                inner_reports[entry.export_name] = entry.inner_contract_report
+
+            if entry.kind == "lir" and entry.lir_kernel is not None:
+                entry_fn = getattr(shared.lib, entry.lir_kernel.name)
+                entry_shared = CachedCSharedLib(
+                    entry_name=entry.lir_kernel.name,
+                    lib=shared.lib,
+                    fn=entry_fn,
+                    so_path=shared.so_path,
+                    cache_key=shared.cache_key,
+                    cache_hit=shared.cache_hit,
+                    cache_tier=shared.cache_tier,
+                    compile_flags=shared.compile_flags,
+                    compiler_id=shared.compiler_id,
+                    isa_tag=shared.isa_tag,
+                    load_time_ms=shared.load_time_ms,
+                )
+                handles[entry.export_name] = CachedLIRCKernel(
+                    name=entry.export_name,
+                    lir_kernel=entry.lir_kernel,
+                    c_source=full_c_source,
+                    shared=entry_shared,
+                    user_param_names=entry.user_param_names,
+                    term_params=entry.term_params,
+                    written_names=entry.written_names,
+                    contract=entry.contract,
+                    static_inputs=entry.static_inputs,
+                    size_conditions=entry.size_conditions,
+                    const_values=entry.const_values,
+                    entry_check_artifact=entry.entry_check_artifact,
+                    evidence=entry.evidence,
+                    callees=entry.callees,
+                )
+            elif entry.kind == "foreign" and entry.foreign_spec is not None:
+                ck_name, call_name, bnames, snames, i64n, f64n = foreign_meta_by_name[
+                    entry.export_name
+                ]
+                handles[entry.export_name] = CompiledForeignFunc(
+                    spec=entry.foreign_spec,
+                    shared=shared,
+                    c_source=full_c_source,
+                    entry_check_c_source=full_c_source,
+                    check_fn_name=ck_name,
+                    call_fn_name=call_name,
+                    buffer_names=bnames,
+                    size_names=snames,
+                    i64_names=i64n,
+                    f64_names=f64n,
+                )
+            elif (
+                entry.kind == "external_c"
+                and entry.ext_func is not None
+                and entry.ext_module is not None
+            ):
+                handles[entry.export_name] = StageExternalFuncHandle(
+                    fn_spec=entry.ext_func,
+                    module_name=entry.ext_module.name,
+                    shared=shared,
+                    c_fn=getattr(shared.lib, entry.ext_func.name),
+                    check_fn=getattr(shared.lib, entry.ext_check_fn_name),
+                )
+
+        primary_name = self._primary_override
+        if primary_name is None and len(handles) == 1:
+            primary_name = next(iter(handles))
+
+        compile_ms = (time.perf_counter() - t0) * 1000.0
+        compiled = CompiledStageBundle(
+            name=self.name,
+            shared=shared,
+            c_source=full_c_source,
+            handles=handles,
+            primary_name=primary_name,
+            arena_bytes=eff_arena,
+            compile_time_ms=compile_ms,
+            cc_invocations=cc_invocations,
+            inner_contract_reports=inner_reports,
+            evidence=evidence_map,
+            prepared_entries=entries,
+        )
+        self._compiled_cache = compiled
+        return compiled
+
+    def _ensure_compiled(self) -> CompiledStageBundle:
+        if self._compiled_cache is None:
+            return self.compile()
+        return self._compiled_cache
+
+    def __getitem__(self, key: str) -> Any:
+        return self._ensure_compiled()[key]
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._ensure_compiled()(*args, **kwargs)
+
+    def bind(self, *args: Any, **kwargs: Any) -> Any:
+        return self._ensure_compiled().bind(*args, **kwargs)
+
+
+# ---------------------------------------------------------------------------
+# @loopty.stage Multi-Region Authoring Decorator
+# ---------------------------------------------------------------------------
+
+
+class StageKernel:
+    """Multi-region ``@stage`` wrapper compiling into a single-``.so`` bundle."""
+
+    def __init__(
+        self,
+        kernel_obj: Any,
+        *,
+        name: str | None = None,
+        bundle_kwargs: Mapping[str, Any] | None = None,
+    ) -> None:
+        self.kernel = kernel_obj
+        self.__name__ = name or getattr(kernel_obj, "__name__", "stage")
+        self._bundle_kwargs = dict(bundle_kwargs or {})
+
+    def specialize(self, *args: Any, **kwargs: Any) -> StageKernel:
+        """Specialize generic ``DType`` / ``Const`` parameters on this stage."""
+        spec_knl = self.kernel.specialize(*args, **kwargs)
+        return StageKernel(
+            spec_knl,
+            name=getattr(spec_knl, "__name__", self.__name__),
+            bundle_kwargs=self._bundle_kwargs,
+        )
+
+    def bundle(self, **overrides: Any) -> StageBundle:
+        """Wrap this stage into a :class:`StageBundle`."""
+        opts = {**self._bundle_kwargs, **overrides}
+        bname = opts.pop("name", _sanitize_ident(self.__name__))
+        return StageBundle(
+            {self.__name__: self.kernel},
+            name=bname,
+            primary=self.__name__,
+            **opts,
+        )
+
+    def arena_plan(
+        self,
+        *,
+        sizes: Mapping[str, int] | None = None,
+        alignment: int = 64,
+    ) -> Any:
+        return self.bundle().arena_plan(sizes=sizes, alignment=alignment)
+
+    def compile(self, **overrides: Any) -> CompiledStageBundle:
+        """Compile this multi-region stage in 1 ``cc`` call into 1 ``.so``."""
+        return self.bundle().compile(**overrides)
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self.kernel(*args, **kwargs)
+
+    def __repr__(self) -> str:
+        return f"StageKernel(name={self.__name__!r})"
+
+
+def stage(
+    fn: Callable[..., Any] | None = None,
+    *,
+    name: str | None = None,
+    openmp: bool = True,
+    opt_level: int = 3,
+    native: bool = True,
+    arena_bytes: int | None = None,
+    compose_inner_contracts: bool = True,
+    extra_flags: Sequence[str] = (),
+) -> Any:
+    """Decorate a multi-region stage function for single-``.so`` compilation.
+
+    Sequential pack -> polyhedral ``@kernel`` -> ``@loopty.foreign`` -> unpack
+    steps authored in one Python function lower into one LIR DAG, verify Step-5
+    inner contracts, and compile in **1 ``cc`` call** into **1 ``.so``** callable
+    in **1 Python call** via ``my_stage.compile()``.
+    """
+    bundle_opts: dict[str, Any] = {
+        "openmp": openmp,
+        "opt_level": opt_level,
+        "native": native,
+        "arena_bytes": arena_bytes,
+        "compose_inner_contracts": compose_inner_contracts,
+        "extra_flags": tuple(extra_flags),
+    }
+
+    def _wrap(target_fn: Callable[..., Any], *, frame_depth: int = 1) -> StageKernel:
+        from loopty.ir.kernel import Kernel
+
+        if isinstance(target_fn, Kernel):
+            knl = target_fn
+        else:
+            import sys
+
+            from loopty.ir.kernel.annotations import _capture_annotation_locals
+
+            captured = _capture_annotation_locals(
+                target_fn, sys._getframe(frame_depth)
+            )
+            knl = Kernel(
+                target_fn,
+                non_polyhedral=True,
+                _annotation_locals=captured,
+            )
+        return StageKernel(knl, name=name, bundle_kwargs=bundle_opts)
+
+    if fn is not None:
+        return _wrap(fn, frame_depth=2)
+    return _wrap

@@ -174,7 +174,24 @@ class _CallLoweringMixin:
         *,
         out_param: tuple[str, LIRType, tuple[LIRExpr, ...]] | None = None,
     ) -> LIRLoweredKernel:
+        from .detect import LIRLoweredKernel
         from .lowerer import lower_kernel_ast_to_lir
+
+        # Polyhedral @kernel callees (using reduce_sum, Where, etc.) lower
+        # cleanly through Term -> lower_term_to_lir!
+        if (
+            out_param is None
+            and not getattr(callee, "non_polyhedral", False)
+            and hasattr(callee, "term")
+        ):
+            try:
+                from loopty.ir.lir import lower_term_to_lir
+
+                lir_knl = lower_term_to_lir(callee.term)
+                self.callees[lir_knl.name] = lir_knl
+                return LIRLoweredKernel(kernel=lir_knl)
+            except Exception:  # noqa: BLE001
+                pass
 
         lowered = lower_kernel_ast_to_lir(
             callee, out_param_for_array_return=out_param
@@ -379,10 +396,86 @@ class _CallLoweringMixin:
             idx += 1
         return f"{base}_{idx}"
 
+    def _lower_scratch_dim(self, dim_node: ast.AST, pre: list[LIRStmt]) -> LIRExpr:
+        """Lower one dimension entry in ``local_scratch`` (``n`` or ``Fin[n]``)."""
+        if (
+            isinstance(dim_node, ast.Subscript)
+            and isinstance(dim_node.value, ast.Name)
+            and dim_node.value.id == "Fin"
+        ):
+            return self._coerce_int(self._lower_expr(dim_node.slice, pre))
+        return self._coerce_int(self._lower_expr(dim_node, pre))
+
     def _try_lower_array_alloc(
         self, name: str, value: ast.AST, pre: list[LIRStmt]
     ) -> LIRAlloc | None:
-        if not isinstance(value, ast.Call) or not isinstance(value.func, ast.Attribute):
+        if not isinstance(value, ast.Call):
+            return None
+        # Support thread-private `local_scratch(shape, dtype=..., init=...)`
+        # (and `loopty.local_scratch(...)` / `scratch(...)`).
+        callee_name: str | None = None
+        if isinstance(value.func, ast.Name):
+            callee_name = value.func.id
+        elif isinstance(value.func, ast.Attribute):
+            callee_name = value.func.attr
+
+        if callee_name in ("local_scratch", "scratch"):
+            if not value.args:
+                return None
+            shape_node = value.args[0]
+            if isinstance(shape_node, (ast.Tuple, ast.List)):
+                shape = tuple(
+                    self._lower_scratch_dim(e, pre) for e in shape_node.elts
+                )
+            else:
+                shape = (self._lower_scratch_dim(shape_node, pre),)
+            dtype = F64
+            if len(value.args) >= 2:
+                dtype = self._resolve_dtype_ast(value.args[1])
+            init_kw_present = False
+            init_kw_node: ast.AST | None = None
+            for kw in value.keywords:
+                if kw.arg == "dtype":
+                    dtype = self._resolve_dtype_ast(kw.value)
+                elif kw.arg == "init":
+                    init_kw_present = True
+                    init_kw_node = kw.value
+            init_val: LIRExpr | None = None
+            if init_kw_present:
+                if not (
+                    isinstance(init_kw_node, ast.Constant)
+                    and init_kw_node.value is None
+                ):
+                    assert init_kw_node is not None
+                    init_val = self._coerce_to(
+                        self._lower_expr(init_kw_node, pre), dtype
+                    )
+            else:
+                if dtype.is_complex:
+                    init_val = LIRConst(0j, dtype)
+                elif dtype.is_int:
+                    init_val = LIRConst(0, dtype)
+                elif dtype.is_bool:
+                    init_val = LIRConst(False, dtype)
+                else:
+                    init_val = LIRConst(0.0, dtype)
+            self.bufs_scope[name] = _BufMeta(
+                name=name,
+                dtype=dtype,
+                shape=shape,
+                address_space=AddressSpace.PRIVATE,
+                readonly=False,
+            )
+            self.body_local_names.append(name)
+            return LIRAlloc(
+                name=name,
+                dtype=dtype,
+                shape=shape,
+                address_space=AddressSpace.PRIVATE,
+                init=init_val,
+            )
+
+        if not isinstance(value.func, ast.Attribute):
             return None
         attr = value.func.attr
         if attr not in ("zeros", "empty", "zeros_like"):
@@ -411,7 +504,7 @@ class _CallLoweringMixin:
         else:
             return None
 
-        init_val: LIRExpr | None = None
+        init_val = None
         if attr in ("zeros", "zeros_like"):
             if dtype.is_complex:
                 init_val = LIRConst(0j, dtype)
@@ -439,8 +532,29 @@ class _CallLoweringMixin:
         )
 
     def _resolve_dtype_ast(self, node: ast.AST) -> LIRType:
-        if isinstance(node, ast.Name) and node.id in self.ns:
-            return _sort_to_lir_type(self.ns[node.id])
+        if isinstance(node, ast.Name):
+            if node.id in self.ns:
+                val = self.ns[node.id]
+                if (
+                    getattr(val, "default", None) is not None
+                    and type(val).__name__ == "DType"
+                ):
+                    tb = getattr(self, "type_bindings", {})
+                    val = tb.get(val.name, val.default)
+                return _sort_to_lir_type(val)
+            builtins_map = {
+                "float": float,
+                "complex": complex,
+                "int": int,
+                "bool": bool,
+                "Real": float,
+                "Complex": complex,
+                "Int": int,
+                "Nat": int,
+                "Bool": bool,
+            }
+            if node.id in builtins_map:
+                return _sort_to_lir_type(builtins_map[node.id])
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
             base = self.ns.get(node.value.id)
             if base is not None and hasattr(base, node.attr):

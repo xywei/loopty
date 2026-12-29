@@ -28,7 +28,9 @@ __all__ = [
     "substitute_annotations",
 ]
 
-_DTYPE_KINDS = frozenset({"floating", "complex", "inexact", "integer", "signed"})
+_DTYPE_KINDS = frozenset(
+    {"floating", "complex", "inexact", "real_or_complex", "integer", "signed"}
+)
 
 _CONST_NAME_TO_TYPE: dict[str, type] = {
     "bool": bool,
@@ -91,7 +93,7 @@ def _check_dtype_kind(dt: np.dtype, kind: str | None, owner: str, value: Any) ->
     ok = (
         (kind == "floating" and dt.kind == "f")
         or (kind == "complex" and dt.kind == "c")
-        or (kind == "inexact" and dt.kind in ("f", "c"))
+        or (kind in ("inexact", "real_or_complex") and dt.kind in ("f", "c"))
         or (kind == "integer" and dt.kind in ("i", "u"))
         or (kind == "signed" and dt.kind in ("i", "f", "c"))
     )

@@ -135,6 +135,9 @@ from loopty.ir.lir.nodes import (
     LIRBinary as LIRBinary,
 )
 from loopty.ir.lir.nodes import (
+    LIRBreak as LIRBreak,
+)
+from loopty.ir.lir.nodes import (
     LIRBufferSlice as LIRBufferSlice,
 )
 from loopty.ir.lir.nodes import (
@@ -148,6 +151,9 @@ from loopty.ir.lir.nodes import (
 )
 from loopty.ir.lir.nodes import (
     LIRConst as LIRConst,
+)
+from loopty.ir.lir.nodes import (
+    LIRContinue as LIRContinue,
 )
 from loopty.ir.lir.nodes import (
     LIRExpr as LIRExpr,
@@ -370,11 +376,13 @@ __all__ = [
     "LIRAtomic",
     "LIRBarrier",
     "LIRBinary",
+    "LIRBreak",
     "LIRBufferSlice",
     "LIRCall",
     "LIRCallStmt",
     "LIRCast",
     "LIRConst",
+    "LIRContinue",
     "LIRExpr",
     "LIRFor",
     "LIRForeignCall",

@@ -159,7 +159,7 @@ def _is_refinable_sort(sort: Any) -> bool:
     if _specialize.is_complex_sort(sort):
         return True
     if isinstance(sort, _specialize.DType):
-        return sort.kind in (None, "floating", "inexact", "signed")
+        return sort.kind in (None, "floating", "inexact", "real_or_complex", "signed")
     name = getattr(sort, "name", None)
     if name in ("Real", "Real.exact"):
         return True

@@ -194,6 +194,16 @@ __all__ = [
     "AOTLibrary",
     "AOTParamSpec",
     "AOTVerificationError",
+    "StageBundle",
     "build_binary",
     "build_library",
 ]
+
+
+def __getattr__(name: str) -> object:
+    if name == "StageBundle":
+        from loopty.backends.stage_bundle import StageBundle
+
+        globals()[name] = StageBundle
+        return StageBundle
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

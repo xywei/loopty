@@ -15,8 +15,10 @@ from loopty.ir.lir import (
     LIRAtomic,
     LIRBarrier,
     LIRBinary,
+    LIRBreak,
     LIRCall,
     LIRCast,
+    LIRContinue,
     LIRExpr,
     LIRFor,
     LIRForeignCall,
@@ -538,7 +540,16 @@ def _can_lift_region_stmts(stmts: Sequence[LIRStmt]) -> bool:
     def _check(block: Sequence[LIRStmt]) -> bool:
         for s in block:
             if isinstance(
-                s, (LIRWhile, LIRKernelCall, LIRForeignCall, LIRAtomic, LIRBarrier)
+                s,
+                (
+                    LIRWhile,
+                    LIRKernelCall,
+                    LIRForeignCall,
+                    LIRAtomic,
+                    LIRBarrier,
+                    LIRBreak,
+                    LIRContinue,
+                ),
             ):
                 return False
             if isinstance(s, LIRFor):
