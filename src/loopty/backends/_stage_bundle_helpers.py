@@ -66,7 +66,7 @@ from loopty.ir.lir import (
 from loopty.ir.lir._foreign_c import (
     collect_foreign_calls,
 )
-from loopty.ir.lir.emit_c import _CEmitter
+from loopty.ir.lir.emit_c import _CEmitter, emit_c_helper_defs
 
 __all__ = [
     "BoundStageExternalCall",
@@ -164,50 +164,8 @@ def _prefix_callees(
 
 
 def _emit_helper_defs(helpers: set[str]) -> list[str]:
-    """Emit deduplicated ``static inline`` arithmetic helpers once per TU."""
-    lines: list[str] = []
-    if "floordiv_i64" in helpers:
-        lines.extend(
-            [
-                "static inline int64_t loopty_floordiv_i64(int64_t a, int64_t b) {",
-                "    int64_t q = a / b;",
-                "    int64_t r = a % b;",
-                "    if (r != 0 && ((r < 0) != (b < 0))) q -= 1;",
-                "    return q;",
-                "}",
-                "",
-            ]
-        )
-    if "mod_i64" in helpers:
-        lines.extend(
-            [
-                "static inline int64_t loopty_mod_i64(int64_t a, int64_t b) {",
-                "    int64_t r = a % b;",
-                "    if (r != 0 && ((r < 0) != (b < 0))) r += b;",
-                "    return r;",
-                "}",
-                "",
-            ]
-        )
-    if "min_i64" in helpers:
-        lines.extend(
-            [
-                "static inline int64_t loopty_min_i64(int64_t a, int64_t b) {",
-                "    return a < b ? a : b;",
-                "}",
-                "",
-            ]
-        )
-    if "max_i64" in helpers:
-        lines.extend(
-            [
-                "static inline int64_t loopty_max_i64(int64_t a, int64_t b) {",
-                "    return a > b ? a : b;",
-                "}",
-                "",
-            ]
-        )
-    return lines
+    """Emit deduplicated ``static inline`` runtime helpers once per TU."""
+    return emit_c_helper_defs(helpers)
 
 
 def _emit_lir_entry_with_shared_ffi(

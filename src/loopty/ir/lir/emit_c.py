@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 
 from loopty.ir.lir.nodes import (
     LIRAffineRegion,
@@ -94,6 +95,118 @@ _C_MATH_F64: dict[str, str] = {
 }
 
 
+#: Maximum byte size of a single compile-time-constant ``LIRAlloc`` buffer
+#: kept on the C stack. Larger static buffers and all dynamic-extent buffers
+#: are heap-allocated to prevent C99 stack-VLA overflow (SIGSEGV).
+STACK_ALLOC_THRESHOLD_BYTES: int = 32 * 1024  # 32 KiB
+
+#: Cumulative byte budget for stack-allocated ``LIRAlloc`` buffers within a
+#: single emitted C function. Additional static buffers spill to the heap so
+#: many medium buffers cannot exhaust the thread stack.
+STACK_ALLOC_CUMULATIVE_LIMIT_BYTES: int = 256 * 1024  # 256 KiB
+
+
+@dataclass
+class _ScopeFrame:
+    """Tracks heap-allocated ``LIRAlloc`` buffers owned by a lexical C scope."""
+
+    kind: str  # "func", "loop", or "block"
+    heap_allocs: list[str] = field(default_factory=list)
+
+
+def _ends_with_unconditional_jump(stmts: Sequence[LIRStmt]) -> bool:
+    """Return True if ``stmts`` always transfers control out before falling through."""
+    if not stmts:
+        return False
+    last = stmts[-1]
+    if isinstance(last, (LIRReturn, LIRBreak, LIRContinue)):
+        return True
+    if isinstance(last, LIRAffineRegion) and last.anchor_kind == "label":
+        return _ends_with_unconditional_jump(last.body)
+    if (
+        isinstance(last, LIRIf)
+        and bool(last.else_body)
+        and _ends_with_unconditional_jump(last.then_body)
+        and _ends_with_unconditional_jump(last.else_body)
+    ):
+        return True
+    return False
+
+
+def emit_c_helper_defs(helpers: set[str]) -> list[str]:
+    """Emit deduplicated ``static inline`` C99 runtime helpers once per TU."""
+    lines: list[str] = []
+    if "floordiv_i64" in helpers:
+        lines.extend(
+            [
+                "static inline int64_t loopty_floordiv_i64(int64_t a, int64_t b) {",
+                "    int64_t q = a / b;",
+                "    int64_t r = a % b;",
+                "    if (r != 0 && ((r < 0) != (b < 0))) q -= 1;",
+                "    return q;",
+                "}",
+                "",
+            ]
+        )
+    if "mod_i64" in helpers:
+        lines.extend(
+            [
+                "static inline int64_t loopty_mod_i64(int64_t a, int64_t b) {",
+                "    int64_t r = a % b;",
+                "    if (r != 0 && ((r < 0) != (b < 0))) r += b;",
+                "    return r;",
+                "}",
+                "",
+            ]
+        )
+    if "min_i64" in helpers:
+        lines.extend(
+            [
+                "static inline int64_t loopty_min_i64(int64_t a, int64_t b) {",
+                "    return a < b ? a : b;",
+                "}",
+                "",
+            ]
+        )
+    if "max_i64" in helpers:
+        lines.extend(
+            [
+                "static inline int64_t loopty_max_i64(int64_t a, int64_t b) {",
+                "    return a > b ? a : b;",
+                "}",
+                "",
+            ]
+        )
+    if "heap_alloc" in helpers:
+        lines.extend(
+            [
+                "static inline size_t loopty_dim_to_size(int64_t dim) {",
+                "    return dim > 0 ? (size_t)dim : (size_t)0;",
+                "}",
+                "",
+                "static inline size_t loopty_checked_mul_size(size_t a, size_t b) {",
+                "    if (a != (size_t)0 && b > (~(size_t)0) / a) {",
+                "        abort();",
+                "    }",
+                "    return a * b;",
+                "}",
+                "",
+                "static inline void *loopty_heap_alloc(",
+                "    size_t count, size_t elem_size",
+                ") {",
+                "    size_t nbytes = loopty_checked_mul_size(count, elem_size);",
+                "    void *ptr = malloc(nbytes > (size_t)0 ? nbytes : (size_t)1);",
+                "    if (ptr == NULL) {",
+                "        abort();",
+                "    }",
+                "    return ptr;",
+                "}",
+                "",
+            ]
+        )
+    return lines
+
+
 class _CEmitter:
     """Clean C99 code generator consuming :class:`LIRKernel`."""
 
@@ -122,6 +235,8 @@ class _CEmitter:
         self.helpers: set[str] = set()
         self._while_counter = 0
         self._ctmp_counter = 0
+        self._stack_alloc_bytes = 0
+        self._scope_stack: list[_ScopeFrame] = []
         self._dlopen_vars: dict[tuple[str, str], str] = {}
         for p in kernel.params:
             if p.is_buffer:
@@ -213,53 +328,14 @@ class _CEmitter:
             "#include <limits.h>",
             "#include <math.h>",
             "#include <stdbool.h>",
+            "#include <stddef.h>",
             "#include <stdint.h>",
             "#include <stdlib.h>",
             *ffi_includes,
             "",
         ]
 
-        if "floordiv_i64" in self.helpers:
-            lines.extend(
-                [
-                    "static inline int64_t loopty_floordiv_i64(int64_t a, int64_t b) {",
-                    "    int64_t q = a / b;",
-                    "    int64_t r = a % b;",
-                    "    if (r != 0 && ((r < 0) != (b < 0))) q -= 1;",
-                    "    return q;",
-                    "}",
-                    "",
-                ]
-            )
-        if "mod_i64" in self.helpers:
-            lines.extend(
-                [
-                    "static inline int64_t loopty_mod_i64(int64_t a, int64_t b) {",
-                    "    int64_t r = a % b;",
-                    "    if (r != 0 && ((r < 0) != (b < 0))) r += b;",
-                    "    return r;",
-                    "}",
-                    "",
-                ]
-            )
-        if "min_i64" in self.helpers:
-            lines.extend(
-                [
-                    "static inline int64_t loopty_min_i64(int64_t a, int64_t b) {",
-                    "    return a < b ? a : b;",
-                    "}",
-                    "",
-                ]
-            )
-        if "max_i64" in self.helpers:
-            lines.extend(
-                [
-                    "static inline int64_t loopty_max_i64(int64_t a, int64_t b) {",
-                    "    return a > b ? a : b;",
-                    "}",
-                    "",
-                ]
-            )
+        lines.extend(emit_c_helper_defs(self.helpers))
 
         if ffi_decl_lines:
             lines.extend(ffi_decl_lines)
@@ -734,6 +810,64 @@ class _CEmitter:
             flat_off = f"(2LL * ({flat_off}))"
         return f"({sl.buffer} + ({flat_off}))"
 
+    def _static_positive_prod(self, shape: Sequence[LIRExpr]) -> int | None:
+        """Return positive compile-time element count for ``shape``, or ``None``."""
+        if not all(
+            isinstance(s, LIRConst)
+            and s.dtype.is_int
+            and not isinstance(s.value, bool)
+            and int(s.value) > 0  # type: ignore[arg-type]
+            for s in shape
+        ):
+            return None
+        static_prod = 1
+        for s in shape:
+            assert isinstance(s, LIRConst)
+            static_prod *= int(s.value)  # type: ignore[arg-type]
+        return static_prod
+
+    def _can_stack_alloc(self, stmt: LIRAlloc, static_prod: int | None) -> bool:
+        """Return True if a buffer ``LIRAlloc`` fits within stack byte limits."""
+        if static_prod is None:
+            return False
+        nbytes = static_prod * stmt.dtype.byte_width
+        return (
+            nbytes <= STACK_ALLOC_THRESHOLD_BYTES
+            and self._stack_alloc_bytes + nbytes <= STACK_ALLOC_CUMULATIVE_LIMIT_BYTES
+        )
+
+    def _body_has_heap_alloc(self, stmts: Sequence[LIRStmt]) -> bool:
+        """Return True if ``stmts`` contains any buffer ``LIRAlloc`` lowered to heap."""
+        for st in stmts:
+            if isinstance(st, LIRAlloc) and st.is_buffer:
+                if not self._can_stack_alloc(st, self._static_positive_prod(st.shape)):
+                    return True
+            elif isinstance(st, LIRIf):
+                if self._body_has_heap_alloc(
+                    st.then_body
+                ) or self._body_has_heap_alloc(st.else_body):
+                    return True
+            elif isinstance(st, LIRAffineRegion):
+                if self._body_has_heap_alloc(st.body):
+                    return True
+        return False
+
+    def _active_heap_allocs_for_loop_exit(self) -> list[str]:
+        """Collect active heap buffers to free before ``break`` / ``continue``."""
+        to_free: list[str] = []
+        for frame in reversed(self._scope_stack):
+            to_free.extend(reversed(frame.heap_allocs))
+            if frame.kind == "loop":
+                break
+        return to_free
+
+    def _active_heap_allocs_for_return(self) -> list[str]:
+        """Collect all active heap buffers to free before ``return``."""
+        to_free: list[str] = []
+        for frame in reversed(self._scope_stack):
+            to_free.extend(reversed(frame.heap_allocs))
+        return to_free
+
     def _emit_block(
         self,
         stmts: Sequence[LIRStmt],
@@ -741,68 +875,130 @@ class _CEmitter:
         indent: int,
         *,
         in_parallel: bool = False,
+        scope_kind: str | None = "func",
     ) -> None:
         pad = "    " * indent
+        pushed_frame: _ScopeFrame | None = None
+        if scope_kind is not None:
+            pushed_frame = _ScopeFrame(kind=scope_kind)
+            self._scope_stack.append(pushed_frame)
+        try:
+            self._emit_stmts(stmts, out, indent, pad, in_parallel=in_parallel)
+            if (
+                pushed_frame is not None
+                and pushed_frame.heap_allocs
+                and not _ends_with_unconditional_jump(stmts)
+            ):
+                for buf_name in reversed(pushed_frame.heap_allocs):
+                    out.append(f"{pad}free({buf_name});")
+        finally:
+            if pushed_frame is not None:
+                self._scope_stack.pop()
+
+    def _emit_buffer_init(
+        self,
+        stmt: LIRAlloc,
+        bound_expr: str,
+        out: list[str],
+        pad: str,
+        *,
+        use_size_t: bool,
+    ) -> None:
+        assert stmt.init is not None
+        idx_var = f"__init_{stmt.name}"
+        idx_ty = "size_t" if use_size_t else "int64_t"
+        zero_lit = "(size_t)0" if use_size_t else "0"
+        two_lit = "(size_t)2" if use_size_t else "2LL"
+        one_lit = "(size_t)1" if use_size_t else "1LL"
+        bound_c = bound_expr if use_size_t else f"({bound_expr})"
+        if stmt.dtype.is_complex:
+            init_pre: list[str] = []
+            ire, iim = self._emit_complex_expr(stmt.init, init_pre, pad)
+            out.extend(init_pre)
+            out.append(
+                f"{pad}for ({idx_ty} {idx_var} = {zero_lit}; "
+                f"{idx_var} < {bound_c}; ++{idx_var}) {{"
+            )
+            out.append(f"{pad}    {stmt.name}[{two_lit} * {idx_var}] = {ire};")
+            out.append(
+                f"{pad}    {stmt.name}[{two_lit} * {idx_var} + {one_lit}] = {iim};"
+            )
+            out.append(f"{pad}}}")
+        else:
+            init_pre = []
+            init_c = self._emit_expr(stmt.init, init_pre, pad)
+            out.extend(init_pre)
+            out.append(
+                f"{pad}for ({idx_ty} {idx_var} = {zero_lit}; "
+                f"{idx_var} < {bound_c}; ++{idx_var}) {{"
+            )
+            out.append(f"{pad}    {stmt.name}[{idx_var}] = {init_c};")
+            out.append(f"{pad}}}")
+
+    def _emit_stmts(
+        self,
+        stmts: Sequence[LIRStmt],
+        out: list[str],
+        indent: int,
+        pad: str,
+        *,
+        in_parallel: bool = False,
+    ) -> None:
         for stmt in stmts:
             if isinstance(stmt, LIRAlloc):
                 if stmt.is_buffer:
                     self.buffer_shapes[stmt.name] = stmt.shape
                     self.buffer_dtypes[stmt.name] = stmt.dtype
                     pre: list[str] = []
-                    if all(
-                        isinstance(s, LIRConst)
-                        and s.dtype.is_int
-                        and not isinstance(s.value, bool)
-                        and int(s.value) > 0  # type: ignore[arg-type]
-                        for s in stmt.shape
-                    ):
-                        static_prod = 1
-                        for s in stmt.shape:
-                            assert isinstance(s, LIRConst)
-                            static_prod *= int(s.value)  # type: ignore[arg-type]
-                        if stmt.dtype.is_complex:
-                            total_decl = str(2 * static_prod)
-                            total_bound = f"{static_prod}LL"
-                        else:
-                            total_decl = str(static_prod)
-                            total_bound = f"{static_prod}LL"
+                    static_prod = self._static_positive_prod(stmt.shape)
+                    if self._can_stack_alloc(stmt, static_prod):
+                        assert static_prod is not None
+                        self._stack_alloc_bytes += static_prod * stmt.dtype.byte_width
+                        total_decl = str(
+                            2 * static_prod if stmt.dtype.is_complex else static_prod
+                        )
+                        out.extend(pre)
+                        out.append(
+                            f"{pad}{stmt.dtype.c_type} {stmt.name}[{total_decl}];"
+                        )
+                        if stmt.init is not None:
+                            self._emit_buffer_init(
+                                stmt, f"{static_prod}LL", out, pad, use_size_t=False
+                            )
                     else:
-                        raw_prod = " * ".join(
-                            f"({self._emit_expr(s, pre, pad)})" for s in stmt.shape
+                        self.helpers.add("heap_alloc")
+                        r_qual = "__restrict__ " if self.restrict else ""
+                        elem_sz = (
+                            f"((size_t)2 * sizeof({stmt.dtype.c_type}))"
+                            if stmt.dtype.is_complex
+                            else f"sizeof({stmt.dtype.c_type})"
                         )
-                        total_decl = (
-                            f"2LL * ({raw_prod})" if stmt.dtype.is_complex else raw_prod
-                        )
-                        total_bound = raw_prod
-                    out.extend(pre)
-                    out.append(f"{pad}{stmt.dtype.c_type} {stmt.name}[{total_decl}];")
-                    if stmt.init is not None:
-                        idx_var = f"__init_{stmt.name}"
-                        if stmt.dtype.is_complex:
-                            init_pre: list[str] = []
-                            ire, iim = self._emit_complex_expr(stmt.init, init_pre, pad)
-                            out.extend(init_pre)
-                            out.append(
-                                f"{pad}for (int64_t {idx_var} = 0; "
-                                f"{idx_var} < ({total_bound}); ++{idx_var}) {{"
-                            )
-                            out.append(
-                                f"{pad}    {stmt.name}[2LL * {idx_var}] = {ire};"
-                            )
-                            out.append(
-                                f"{pad}    {stmt.name}[2LL * {idx_var} + 1LL] = {iim};"
-                            )
-                            out.append(f"{pad}}}")
+                        if static_prod is not None:
+                            count_expr = f"(size_t){static_prod}ULL"
                         else:
-                            init_pre = []
-                            init_c = self._emit_expr(stmt.init, init_pre, pad)
-                            out.extend(init_pre)
-                            out.append(
-                                f"{pad}for (int64_t {idx_var} = 0; "
-                                f"{idx_var} < ({total_bound}); ++{idx_var}) {{"
+                            dim_exprs = [
+                                "loopty_dim_to_size((int64_t)"
+                                f"({self._emit_expr(s, pre, pad)}))"
+                                for s in stmt.shape
+                            ]
+                            acc_dim = dim_exprs[0]
+                            for de in dim_exprs[1:]:
+                                acc_dim = f"loopty_checked_mul_size({acc_dim}, {de})"
+                            count_var = self._fresh_ctmp("__alloc_n")
+                            pre.append(f"{pad}const size_t {count_var} = {acc_dim};")
+                            count_expr = count_var
+                        out.extend(pre)
+                        out.append(
+                            f"{pad}{stmt.dtype.c_type} *{r_qual}{stmt.name} = "
+                            f"({stmt.dtype.c_type} *)loopty_heap_alloc("
+                            f"{count_expr}, {elem_sz});"
+                        )
+                        if self._scope_stack:
+                            self._scope_stack[-1].heap_allocs.append(stmt.name)
+                        if stmt.init is not None:
+                            self._emit_buffer_init(
+                                stmt, count_expr, out, pad, use_size_t=True
                             )
-                            out.append(f"{pad}    {stmt.name}[{idx_var}] = {init_c};")
-                            out.append(f"{pad}}}")
                 else:
                     self.scalar_allocs.add(stmt.name)
                     self.scalar_dtypes[stmt.name] = stmt.dtype
@@ -965,6 +1161,7 @@ class _CEmitter:
                     and stmt.vector_lanes > 1
                     and not emit_omp_par
                     and not _contains_loop_or_sync(stmt.body)
+                    and not self._body_has_heap_alloc(stmt.body)
                 )
                 emit_unroll = (
                     self.unroll_pragmas
@@ -1020,6 +1217,7 @@ class _CEmitter:
                     out,
                     indent + 1,
                     in_parallel=in_parallel or stmt.parallel,
+                    scope_kind="loop",
                 )
                 out.append(f"{pad}}}")
 
@@ -1029,12 +1227,20 @@ class _CEmitter:
                 out.extend(if_pre)
                 out.append(f"{pad}if ({cond_c}) {{")
                 self._emit_block(
-                    stmt.then_body, out, indent + 1, in_parallel=in_parallel
+                    stmt.then_body,
+                    out,
+                    indent + 1,
+                    in_parallel=in_parallel,
+                    scope_kind="block",
                 )
                 if stmt.else_body:
                     out.append(f"{pad}}} else {{")
                     self._emit_block(
-                        stmt.else_body, out, indent + 1, in_parallel=in_parallel
+                        stmt.else_body,
+                        out,
+                        indent + 1,
+                        in_parallel=in_parallel,
+                        scope_kind="block",
                     )
                 out.append(f"{pad}}}")
 
@@ -1071,7 +1277,11 @@ class _CEmitter:
                             f"++{iter_var}) {{"
                         )
                 self._emit_block(
-                    stmt.body, out, indent + 1, in_parallel=in_parallel
+                    stmt.body,
+                    out,
+                    indent + 1,
+                    in_parallel=in_parallel,
+                    scope_kind="loop",
                 )
                 out.append(f"{pad}}}")
 
@@ -1153,13 +1363,21 @@ class _CEmitter:
                 if stmt.anchor_kind == "label":
                     out.append(f"{pad}/* @label: {stmt.name} */")
                     self._emit_block(
-                        stmt.body, out, indent, in_parallel=in_parallel
+                        stmt.body,
+                        out,
+                        indent,
+                        in_parallel=in_parallel,
+                        scope_kind=None,
                     )
                 else:
                     out.append(f"{pad}/* lir.affine_region: {stmt.name} */")
                     out.append(f"{pad}{{")
                     self._emit_block(
-                        stmt.body, out, indent + 1, in_parallel=in_parallel
+                        stmt.body,
+                        out,
+                        indent + 1,
+                        in_parallel=in_parallel,
+                        scope_kind="block",
                     )
                     out.append(f"{pad}}}")
 
@@ -1167,18 +1385,33 @@ class _CEmitter:
                 out.append(f"{pad}/* lir.barrier({stmt.scope.value}) */")
 
             elif isinstance(stmt, LIRReturn):
+                to_free = self._active_heap_allocs_for_return()
                 if stmt.value is None:
+                    for buf_name in to_free:
+                        out.append(f"{pad}free({buf_name});")
                     out.append(f"{pad}return;")
                 else:
                     ret_pre: list[str] = []
                     ret_c = self._emit_expr(stmt.value, ret_pre, pad)
                     out.extend(ret_pre)
-                    out.append(f"{pad}return {ret_c};")
+                    if to_free:
+                        ret_var = self._fresh_ctmp("__ret")
+                        ret_ty = (self.kernel.return_type or stmt.value.dtype).c_type
+                        out.append(f"{pad}const {ret_ty} {ret_var} = {ret_c};")
+                        for buf_name in to_free:
+                            out.append(f"{pad}free({buf_name});")
+                        out.append(f"{pad}return {ret_var};")
+                    else:
+                        out.append(f"{pad}return {ret_c};")
 
             elif isinstance(stmt, LIRBreak):
+                for buf_name in self._active_heap_allocs_for_loop_exit():
+                    out.append(f"{pad}free({buf_name});")
                 out.append(f"{pad}break;")
 
             elif isinstance(stmt, LIRContinue):
+                for buf_name in self._active_heap_allocs_for_loop_exit():
+                    out.append(f"{pad}free({buf_name});")
                 out.append(f"{pad}continue;")
 
             else:
