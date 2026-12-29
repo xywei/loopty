@@ -712,8 +712,12 @@ class TestPersistentCCache:
 
 class TestZeroLoopyIsolation:
     def test_ast_zero_loopy_imports_in_presets_and_c_cache(self) -> None:
-        for rel in ("loopty/schedule/presets.py", "loopty/backends/c_cache.py"):
-            path = REPO_SRC / rel
+        paths = [
+            *sorted((REPO_SRC / "loopty/schedule/presets").rglob("*.py")),
+            REPO_SRC / "loopty/backends/c_cache.py",
+        ]
+        for path in paths:
+            rel = path.relative_to(REPO_SRC)
             tree = ast.parse(path.read_text(encoding="utf-8"))
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
