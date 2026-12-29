@@ -3,11 +3,13 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import os
 import subprocess
 import sys
 import textwrap
+import weakref
 from pathlib import Path
 
 import numpy as np
@@ -804,3 +806,143 @@ def test_cached_native_c_kernel_and_retargeting(isolated_cache: Path) -> None:
     assert k3.so_path.exists()
     clear_native_c_cache(remove_disk=True)
     assert not k3.so_path.exists()
+
+
+def test_bind_releases_bound_arrays_immediately_while_kernel_cached(
+    isolated_cache: Path,
+) -> None:
+    """``NativeCKernel.bind()`` must not retain strong references to caller arrays.
+
+    Regression test: ``_prepare_invocation(..., for_bind=True)`` previously
+    stashed bound arrays on ``self._last_bind_meta`` without clearing it,
+    keeping caller scratch arrays alive until kernel eviction.
+    """
+    knl = cached_native_c_kernel(
+        ("add2d_bind_lifetime", "f64"),
+        lambda: Schedule(_add2d_f64, target="c"),
+    )
+
+    a = np.ones((4, 5), dtype=np.float64)
+    b = np.full((4, 5), 2.0, dtype=np.float64)
+    out = np.zeros((4, 5), dtype=np.float64)
+    ref_a = weakref.ref(a)
+    ref_b = weakref.ref(b)
+    ref_out = weakref.ref(out)
+
+    bound = knl.bind(a=a, b=b, out=out)
+    bound()
+    np.testing.assert_array_equal(out, a + b)
+    assert not hasattr(knl, "_last_bind_meta")
+
+    del bound, a, b, out
+    gc.collect()
+
+    assert ref_a() is None
+    assert ref_b() is None
+    assert ref_out() is None
+    assert knl.call_count == 1
+
+
+def test_bind_replace_and_swap_release_old_arrays(isolated_cache: Path) -> None:
+    """``BoundNativeCKernel.replace()`` and override calls must not leak old buffers."""
+    knl = Schedule(_add2d_f64, target="c").compile_c()
+
+    a1 = np.ones((3, 4), dtype=np.float64)
+    b1 = np.full((3, 4), 2.0, dtype=np.float64)
+    out1 = np.zeros((3, 4), dtype=np.float64)
+    ref_a1 = weakref.ref(a1)
+    ref_b1 = weakref.ref(b1)
+    ref_out1 = weakref.ref(out1)
+
+    bound1 = knl.bind(a=a1, b=b1, out=out1)
+    bound1()
+    np.testing.assert_array_equal(out1, 3.0)
+
+    a2 = np.full((3, 4), 5.0, dtype=np.float64)
+    ref_a2 = weakref.ref(a2)
+    bound2 = bound1.replace(a=a2)
+    bound2()
+    np.testing.assert_array_equal(out1, 7.0)
+
+    # Dropping bound1 and a1 must immediately free a1 even while bound2 lives.
+    del bound1, a1
+    gc.collect()
+    assert ref_a1() is None
+
+    # Temporary override call must not retain the overridden array.
+    a3 = np.full((3, 4), 9.0, dtype=np.float64)
+    ref_a3 = weakref.ref(a3)
+    bound2(a=a3)
+    np.testing.assert_array_equal(out1, 11.0)
+    del a3
+    gc.collect()
+    assert ref_a3() is None
+
+    del bound2, a2, b1, out1
+    gc.collect()
+    assert ref_a2() is None
+    assert ref_b1() is None
+    assert ref_out1() is None
+
+
+def test_bind_variant_and_value_checked_replace_release_arrays(
+    isolated_cache: Path,
+) -> None:
+    """Polymorphic variant ``bind()`` and value-checked slow validation do not leak."""
+    knl = Schedule(_gather1d, target="c").compile_c(checking_once=False)
+
+    src = np.arange(10, dtype=np.float64) * 3.0
+    idx = np.array([2, 0, 7, 1], dtype=np.int64)
+    out = np.zeros(4, dtype=np.float64)
+    ref_src = weakref.ref(src)
+    ref_idx = weakref.ref(idx)
+    ref_out = weakref.ref(out)
+
+    bound = knl.bind(src=src, idx=idx, out=out)
+    bound()
+    np.testing.assert_array_equal(out, src[idx])
+    assert not hasattr(knl, "_last_bind_meta")
+    assert all(not hasattr(v, "_last_bind_meta") for v in knl._variants.values())
+
+    # Value-checked replace() triggers _slow_val -> _prepare_invocation(for_bind=True)
+    idx2 = np.array([9, 4, 3, 0], dtype=np.int64)
+    ref_idx2 = weakref.ref(idx2)
+    bound2 = bound.replace(idx=idx2)
+    bound2()
+    np.testing.assert_array_equal(out, src[idx2])
+    assert all(not hasattr(v, "_last_bind_meta") for v in knl._variants.values())
+
+    del bound, idx
+    gc.collect()
+    assert ref_idx() is None
+
+    del bound2, src, idx2, out
+    gc.collect()
+    assert ref_src() is None
+    assert ref_idx2() is None
+    assert ref_out() is None
+
+
+def test_public_helper_ergonomics_exports() -> None:
+    """``detect_host_c_isa``, ``HostCIsa``, and ``resolve_sizes`` are exposed."""
+    import loopty
+    import loopty.backends.c_isa_simd as c_isa_simd
+    import loopty.backends.native_c as native_c
+    import loopty.ir.contract as contract
+
+    assert loopty.detect_host_c_isa is c_isa_simd.detect_host_c_isa
+    assert loopty.HostCIsa is c_isa_simd.HostCIsa
+    assert native_c.detect_host_c_isa is c_isa_simd.detect_host_c_isa
+    assert native_c.HostCIsa is c_isa_simd.HostCIsa
+    assert loopty.resolve_sizes is contract.resolve_sizes
+    assert len(loopty.__all__) <= 100
+
+    isa = loopty.detect_host_c_isa()
+    assert isinstance(isa, loopty.HostCIsa)
+    assert isinstance(isa.arch, str) and isa.arch
+
+    sizes = loopty.resolve_sizes(
+        _add2d_f64.arg_types,
+        {"a": np.zeros((3, 5), dtype=np.float64)},
+    )
+    assert sizes == {"m": 3, "n": 5}

@@ -407,7 +407,7 @@ class BoundNativeCKernel:
         self._lib = kernel._lib
         self._c_fn = kernel._c_fn
         self._c_args = c_args
-        self._buffers = buffers
+        self._buffers = [] if plan_bound is not None else buffers
         self._keepalive = keepalive
         self._plan_bound = plan_bound
         self._fast_bound_call = (
@@ -430,7 +430,7 @@ class BoundNativeCKernel:
         return BoundNativeCKernel(
             self._kernel,
             new_pb._c_args,
-            self._buffers,
+            [],
             new_pb._keepalive,
             plan_bound=new_pb,
         )
