@@ -814,7 +814,7 @@ def test_schedule_certify_exposes_separate_c_readback_evidence(
     tiled_lir = lower_schedule_to_lir(sched_axpy_tiled, check_soundness=False)
     tiled_c = emit_c(tiled_lir)
     tampered_tiled_c = _must_replace(
-        tiled_c, "((4LL * i_outer) + i_inner)", "((8LL * i_outer) + i_inner)"
+        tiled_c, "(4LL * i_outer)", "(8LL * i_outer)"
     )
     cert_lir_bad = sched_axpy_tiled.certify(
         read_back_backend="lir", c_code=tampered_tiled_c
