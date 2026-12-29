@@ -15,7 +15,7 @@ import numpy as np
 from loopy.symbolic import Reduction as LoopyReduction
 
 from loopty.backends.lower.generic import lower_generic
-from loopty.backends.targets import HostLanes, HostThreads
+from loopty.backends.targets import HostCVec, HostLanes, HostThreads
 from loopty.ir.term import Term
 
 if TYPE_CHECKING:
@@ -97,7 +97,7 @@ def _can_heap_promote_scoped(kernel_entry: Any, scoped: Any) -> bool:
             iname_name.startswith(f"{s}_") for s in scoped.scope
         ):
             for tag in getattr(iname_obj, "tags", ()):
-                if isinstance(tag, ConcurrentTag | HostThreads | HostLanes):
+                if isinstance(tag, ConcurrentTag | HostThreads | HostLanes | HostCVec):
                     return False
     return True
 

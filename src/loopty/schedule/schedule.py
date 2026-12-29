@@ -140,6 +140,7 @@ from loopty.schedule.helpers import (  # noqa: F401
     _key,
     _no_update_text,
     _not_pointwise,
+    _parse_existential_assumption,
     _prev_pow2,
     _replaying,
     _resolve_device_object,
@@ -1841,45 +1842,53 @@ class Schedule(
 
         from loopty.backends.widths import assume_sizes
 
+        sizes = set(self._term.sizes) | set(self._params)
         if isinstance(condition, str):
-            raise TypeError(self._condition_wanted(condition))
-        if not isinstance(condition, Condition):
+            if re.match(r"^\s*exists\b", condition):
+                shown = condition.strip()
+                text, names, expr, assumed = _parse_existential_assumption(
+                    condition, sizes
+                )
+                written = text
+            else:
+                raise TypeError(self._condition_wanted(condition))
+        elif isinstance(condition, Condition):
+            root = condition.root
+            source_origin = getattr(self._source, "_origin", None)
+            root_origin = getattr(root, "_origin", None)
+            parent_source = getattr(self, "_parent_source", None)
+            parent_origin = getattr(parent_source, "_origin", None)
+            same_family = (
+                root is self._source
+                or _term_of(root) is self._term
+                or (parent_source is not None and root is parent_source)
+                or (parent_origin is not None and root is parent_origin)
+                or (source_origin is not None and root is source_origin)
+                or (root_origin is not None and root_origin is self._source)
+                or (
+                    source_origin is not None
+                    and root_origin is not None
+                    and source_origin is root_origin
+                )
+            )
+            if not same_family:
+                raise ValueError(
+                    f"assume({condition!r}) is a condition of the sizes of "
+                    f"{getattr(root, '__name__', None) or _term_of(root).name}, and "
+                    f"this schedule is of {self._handles.name}"
+                )
+            shown = repr(condition)
+            written = condition.text
+            expr = parse(written)
+            text = _assumption_text(expr, sizes, shown)
+            names = sorted(sizes & set(re.findall(r"[A-Za-z_][A-Za-z_0-9]*", text)))
+            assumed = isl.Set(f"[{', '.join(names)}] -> {{ : {text} }}")
+        else:
             raise TypeError(
                 f"assume() takes a condition of the sizes, written with their "
                 f"handles, such as {self._a_condition()}, not "
                 f"{type(condition).__name__} {condition!r}"
             )
-        root = condition.root
-        source_origin = getattr(self._source, "_origin", None)
-        root_origin = getattr(root, "_origin", None)
-        parent_source = getattr(self, "_parent_source", None)
-        parent_origin = getattr(parent_source, "_origin", None)
-        same_family = (
-            root is self._source
-            or _term_of(root) is self._term
-            or (parent_source is not None and root is parent_source)
-            or (parent_origin is not None and root is parent_origin)
-            or (source_origin is not None and root is source_origin)
-            or (root_origin is not None and root_origin is self._source)
-            or (
-                source_origin is not None
-                and root_origin is not None
-                and source_origin is root_origin
-            )
-        )
-        if not same_family:
-            raise ValueError(
-                f"assume({condition!r}) is a condition of the sizes of "
-                f"{getattr(root, '__name__', None) or _term_of(root).name}, and "
-                f"this schedule is of {self._handles.name}"
-            )
-        shown = repr(condition)
-        written = condition.text
-        expr = parse(written)
-        sizes = set(self._term.sizes) | set(self._params)
-        text = _assumption_text(expr, sizes, shown)
-        names = sorted(sizes & set(re.findall(r"[A-Za-z_][A-Za-z_0-9]*", text)))
-        assumed = isl.Set(f"[{', '.join(names)}] -> {{ : {text} }}")
         other = self._clone()
 
         def narrowed(obj: Any) -> Any:
@@ -1953,6 +1962,22 @@ class Schedule(
                 other._facts = tuple(
                     f for f in other._facts if f.kind != "buildable"
                 )
+        if (
+            self._target in _C_TARGETS
+            and other._unbuildable
+            and "lanes in each active split block" in other._unbuildable
+        ):
+            rechecked = other._compute_unbuildable(
+                other, other._draft(), f"assume({shown})"
+            )
+            if rechecked is None:
+                other._unbuildable = None
+                other._unbuildable_step = None
+                other._facts = tuple(
+                    f for f in other._facts if f.kind != "buildable"
+                )
+            else:
+                other._unbuildable = rechecked
         other._bind_exchange(unchanged_order_from=self)
         return other
 

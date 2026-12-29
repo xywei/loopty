@@ -295,6 +295,11 @@ class HostLanes(UniqueTag):
     """A loop whose iterations run in the host's vector lanes: ``Schedule.simd``."""
 
 
+@tag_dataclass
+class HostCVec(UniqueTag):
+    """A fixed-width C vector-split loop: ``Schedule.tag(..., 'c_vec')``."""
+
+
 #: The flag a kernel with a :class:`HostThreads` loop is built with.
 OPENMP_FLAG = "-fopenmp"
 
@@ -483,6 +488,64 @@ def _host_pragma(codegen_state: Any, iname: str) -> str | None:
     return " ".join([head, *clauses])
 
 
+def _host_loop_hints(codegen_state: Any, iname: str) -> list[Any]:
+    """The C loop pragma/hint AST nodes before the loop over ``iname``."""
+    from cgen import Collection, Line, Pragma
+
+    pragma = _host_pragma(codegen_state, iname)
+    if pragma is not None:
+        return [Pragma(pragma)]
+    kernel = codegen_state.kernel
+    tags = kernel.inames[iname].tags if iname in kernel.inames else frozenset()
+    if not any(isinstance(tag, HostCVec) for tag in tags):
+        return []
+    from loopy.types import AtomicType
+
+    temporaries = set(kernel.temporary_variables)
+    atomic_temps = {
+        name
+        for name, tvar in kernel.temporary_variables.items()
+        if isinstance(tvar.dtype, AtomicType)
+    }
+    inside: set[str] = set()
+    outside: set[str] = set()
+    reads_outside: set[str] = set()
+    for insn in kernel.instructions:
+        written = set(insn.assignee_var_names()) & temporaries
+        if iname in insn.within_inames:
+            inside |= written
+        else:
+            outside |= written
+            reads_outside.update(insn.read_dependency_names())
+    inside -= atomic_temps
+    shared = inside & (outside | reads_outside)
+    if shared:
+        scalar_shared = {
+            name for name in shared if not kernel.temporary_variables[name].shape
+        }
+        unhandled = {
+            name
+            for name in scalar_shared
+            if _simd_reduction_op(kernel, iname, name) is None
+        }
+        if unhandled:
+            raise ValueError(
+                f"cannot vectorize {', '.join(sorted(unhandled))} for c_vec on "
+                f"{iname}: the temporary is also used outside the loop"
+            )
+    return [
+        Collection(
+            [
+                Line("#if defined(__GNUC__) && !defined(__clang__)"),
+                Pragma("GCC ivdep"),
+                Line("#elif defined(__clang__)"),
+                Pragma("clang loop vectorize(enable)"),
+                Line("#endif"),
+            ]
+        )
+    ]
+
+
 def _lanes_around(kernel: Any, iname: str) -> list[str]:
     """The loops in vector lanes that enclose a loop over ``iname``."""
     from loopy.schedule import EnterLoop, LeaveLoop
@@ -496,7 +559,7 @@ def _lanes_around(kernel: Any, iname: str) -> list[str]:
                     name for name in open_loops
                     if name not in around and name in kernel.inames
                     and any(
-                        isinstance(tag, HostLanes)
+                        isinstance(tag, HostLanes | HostCVec)
                         for tag in kernel.inames[name].tags
                     )
                 )
@@ -652,11 +715,9 @@ class _CCode(WideDeclarations, CASTBuilder):
         self, codegen_state, iname, iname_dtype, lbound, ubound, inner, hints
     ):
         inner = _inject_while_bounded_break(inner)
-        pragma = _host_pragma(codegen_state, iname)
-        if pragma is not None:
-            from cgen import Pragma
-
-            hints = [*hints, Pragma(pragma)]
+        extra_hints = _host_loop_hints(codegen_state, iname)
+        if extra_hints:
+            hints = [*hints, *extra_hints]
         return super().emit_sequential_loop(
             codegen_state, iname, iname_dtype, lbound, ubound, inner, hints
         )

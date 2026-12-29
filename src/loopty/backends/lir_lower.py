@@ -104,7 +104,18 @@ def _check_schedule_soundness(
             else getattr(schedule, "term", None)
         )
         assumed = tuple(getattr(schedule, "_assumptions", ()) or ())
-        baseline = known_facts(traced, assumed) if isinstance(traced, Term) else ()
+        baseline = (
+            list(known_facts(traced, assumed)) if isinstance(traced, Term) else []
+        )
+        # Explicit Schedule.assume(...) size preconditions are checked at runtime
+        # on every compiled call; include them in baseline so proof_gate does not
+        # confuse them with unproved rewrite/derivation assumptions.
+        baseline.extend(
+            f
+            for f in schedule.facts()
+            if getattr(f, "kind", None) == "assumption"
+            and getattr(f, "status", None) is Status.ASSUMED
+        )
         reason, weakest, _facts = proof_gate(
             schedule, baseline, minimum=minimum_proof
         )
