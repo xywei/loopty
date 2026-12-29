@@ -14,11 +14,13 @@ from loopty.ir.lir import (
     LIRAtomic,
     LIRBarrier,
     LIRBinary,
+    LIRBufferSlice,
     LIRCall,
     LIRCast,
     LIRConst,
     LIRExpr,
     LIRFor,
+    LIRForeignCall,
     LIRIf,
     LIRKernel,
     LIRKernelCall,
@@ -111,6 +113,7 @@ def _analyze_effects(stmts: Sequence[LIRStmt]) -> _BlockEffects:
     stores: list[LIRStore] = []
     atomics: list[LIRAtomic] = []
     calls: list[LIRKernelCall] = []
+    foreign_calls: list[LIRForeignCall] = []
     has_barrier = False
     has_while = False
     loop_vars: list[str] = []
@@ -256,6 +259,36 @@ def _analyze_effects(stmts: Sequence[LIRStmt]) -> _BlockEffects:
                     if is_top:
                         vars_defined.add(stmt.result)
 
+            elif isinstance(stmt, LIRForeignCall):
+                foreign_calls.append(stmt)
+                ev, eb, el = set(), set(), []
+                for fparam, arg in zip(stmt.spec.params, stmt.args, strict=False):
+                    if fparam.is_buffer:
+                        bname: str | None = None
+                        if isinstance(arg, str):
+                            bname = arg
+                        elif isinstance(arg, LIRBufferSlice):
+                            bname = arg.buffer
+                            _collect_expr_info(arg.offset, ev, eb, el)
+                            for ix in arg.indices:
+                                _collect_expr_info(ix, ev, eb, el)
+                            for ex in arg.extent:
+                                _collect_expr_info(ex, ev, eb, el)
+                        if bname is not None and bname not in lbufs:
+                            if fparam.is_read:
+                                bufs_read.add(bname)
+                            if fparam.is_written:
+                                bufs_written.add(bname)
+                    elif not isinstance(arg, (str, bytes, LIRBufferSlice)):
+                        _collect_expr_info(arg, ev, eb, el)
+                vars_read.update(ev - lvars)
+                bufs_read.update(eb - lbufs)
+                loads.extend(ld for ld in el if ld.buffer not in lbufs)
+                if stmt.result is not None:
+                    lvars.add(stmt.result)
+                    if is_top:
+                        vars_defined.add(stmt.result)
+
             elif isinstance(stmt, LIRAffineRegion):
                 _walk(
                     stmt.body,
@@ -284,6 +317,7 @@ def _analyze_effects(stmts: Sequence[LIRStmt]) -> _BlockEffects:
         has_barrier=has_barrier,
         has_while=has_while,
         loop_vars=loop_vars,
+        foreign_calls=foreign_calls,
     )
 
 
@@ -423,6 +457,36 @@ def _subst_stmts(
                     result=s.result,
                     result_dtype=s.result_dtype,
                     is_outlined_region=s.is_outlined_region,
+                )
+            )
+            if s.result:
+                active.pop(s.result, None)
+        elif isinstance(s, LIRForeignCall):
+            new_fargs = []
+            for a in s.args:
+                if isinstance(a, (str, bytes)):
+                    new_fargs.append(a)
+                elif isinstance(a, LIRBufferSlice):
+                    new_fargs.append(
+                        LIRBufferSlice(
+                            buffer=a.buffer,
+                            offset=_subst_expr(a.offset, active),
+                            indices=tuple(_subst_expr(i, active) for i in a.indices),
+                            extent=tuple(_subst_expr(e, active) for e in a.extent),
+                        )
+                    )
+                else:
+                    new_fargs.append(_subst_expr(a, active))
+            out.append(
+                LIRForeignCall(
+                    spec=s.spec,
+                    args=tuple(new_fargs),
+                    result=s.result,
+                    result_dtype=s.result_dtype,
+                    reads=s.reads,
+                    writes=s.writes,
+                    thread_safe=s.thread_safe,
+                    pure=s.pure,
                 )
             )
             if s.result:
@@ -573,6 +637,38 @@ def _rewrite_addr_spaces_stmts(
                     uniform=s.uniform,
                 )
             )
+        elif isinstance(s, LIRForeignCall):
+            new_fargs_sp = []
+            for a in s.args:
+                if isinstance(a, (str, bytes)):
+                    new_fargs_sp.append(a)
+                elif isinstance(a, LIRBufferSlice):
+                    new_fargs_sp.append(
+                        LIRBufferSlice(
+                            buffer=a.buffer,
+                            offset=_rewrite_addr_spaces_expr(a.offset, spaces),
+                            indices=tuple(
+                                _rewrite_addr_spaces_expr(i, spaces) for i in a.indices
+                            ),
+                            extent=tuple(
+                                _rewrite_addr_spaces_expr(e, spaces) for e in a.extent
+                            ),
+                        )
+                    )
+                else:
+                    new_fargs_sp.append(_rewrite_addr_spaces_expr(a, spaces))
+            out.append(
+                LIRForeignCall(
+                    spec=s.spec,
+                    args=tuple(new_fargs_sp),
+                    result=s.result,
+                    result_dtype=s.result_dtype,
+                    reads=s.reads,
+                    writes=s.writes,
+                    thread_safe=s.thread_safe,
+                    pure=s.pure,
+                )
+            )
         elif isinstance(s, LIRAffineRegion):
             out.append(
                 LIRAffineRegion(
@@ -629,6 +725,10 @@ def _collect_scope_at_path(
             elif isinstance(s, LIRKernelCall) and s.result is not None:
                 if s.result_dtype is not None:
                     vars_scope[s.result] = s.result_dtype
+            elif isinstance(s, LIRForeignCall) and s.result is not None:
+                rdt = s.result_dtype or s.spec.return_type
+                if rdt is not None:
+                    vars_scope[s.result] = rdt
 
     cur: Sequence[LIRStmt] = kernel.body
     k = 0
@@ -739,7 +839,7 @@ def _collect_all_names(kernel: LIRKernel) -> set[str]:
                 _walk(s.body)
             elif isinstance(s, LIRAtomic) and s.result_var:
                 names.add(s.result_var)
-            elif isinstance(s, LIRKernelCall) and s.result:
+            elif isinstance(s, (LIRKernelCall, LIRForeignCall)) and s.result:
                 names.add(s.result)
 
     _walk(kernel.body)

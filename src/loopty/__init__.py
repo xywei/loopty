@@ -36,6 +36,7 @@ _CORE_EXPORTS: dict[str, str] = {
     "Distinct": "loopty.ir.idx",
     "DoubleBufferedStream": "loopty.pipeline.launches",
     "Fin": "loopty.ir.idx",
+    "ForeignFunc": "loopty.ir.foreign",
     "FusedKernelResult": "loopty.schedule.fusion",
     "FusionError": "loopty.schedule.fusion",
     "IllegalCast": "loopty.schedule",
@@ -91,6 +92,7 @@ _CORE_EXPORTS: dict[str, str] = {
     "emit_code": "loopty.backends.executor",
     "emit_wasm_c": "loopty.backends.wasm",
     "facts_for": "loopty.verify.typing",
+    "foreign": "loopty.ir.foreign",
     "freestanding_math_preamble": "loopty.backends.fast_math",
     "fuse_chain": "loopty.schedule.fusion",
     "fuse_kernels": "loopty.schedule.fusion",
@@ -148,6 +150,7 @@ _COMPAT_EXPORTS: dict[str, str] = {
     "AmbiguousRegionError": "loopty.ir.region_lineage",
     "DisjointWriteContract": "loopty.ir.lir_schedule",
     "LIRAffineRegionInfo": "loopty.ir.lir_schedule",
+    "LIRForeignCall": "loopty.ir.lir",
     "LIRLiftError": "loopty.ir.lir_schedule",
     "LIRSchedule": "loopty.ir.lir_schedule",
     "LIRTransformError": "loopty.ir.lir_schedule",
@@ -224,6 +227,7 @@ __all__ = [
     "Distinct",
     "DoubleBufferedStream",
     "Fin",
+    "ForeignFunc",
     "FusedKernelResult",
     "FusionError",
     "IllegalCast",
@@ -280,6 +284,7 @@ __all__ = [
     "emit_code",
     "emit_wasm_c",
     "facts_for",
+    "foreign",
     "freestanding_math_preamble",
     "fuse_chain",
     "fuse_kernels",
@@ -541,6 +546,7 @@ if TYPE_CHECKING:
     from loopty.ir.arr import local as local
     from loopty.ir.contract import resolve_sizes as resolve_sizes
     from loopty.ir.domain import Sigma, Where, declare_domain, domain_product
+    from loopty.ir.foreign import ForeignFunc, foreign
     from loopty.ir.handles import scope
     from loopty.ir.idx import Distinct, Fin
     from loopty.ir.idx import while_bounded as while_bounded
@@ -555,6 +561,7 @@ if TYPE_CHECKING:
         layout,
     )
     from loopty.ir.library import library
+    from loopty.ir.lir import LIRForeignCall as LIRForeignCall
     from loopty.ir.lir_schedule import (
         DisjointWriteContract as DisjointWriteContract,
     )

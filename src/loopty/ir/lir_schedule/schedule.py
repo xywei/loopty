@@ -104,11 +104,40 @@ class LIRSchedule(
         presets_mod = importlib.import_module("loopty.schedule.presets")
         return presets_mod.apply_preset(self, preset, **overrides)
 
+    @property
+    def has_foreign_calls(self) -> bool:
+        """Whether this schedule or any callee invokes an external FFI routine."""
+        from loopty.ir.lir._foreign_c import has_foreign_calls
+
+        return has_foreign_calls(self._kernel, self._callees)
+
+    @property
+    def evidence(self) -> tuple[str, ...]:
+        """Honest evidence provenance labels for this schedule."""
+        from loopty.ir.foreign import FOREIGN_EVIDENCE_LABEL
+
+        labels: list[str] = []
+        for rec in self._history:
+            if rec.evidence and rec.evidence not in labels:
+                labels.append(rec.evidence)
+        if self.has_foreign_calls:
+            labels = [
+                lbl
+                for lbl in labels
+                if lbl not in ("ISL-decided", "Lean-proved")
+            ]
+            if FOREIGN_EVIDENCE_LABEL not in labels:
+                labels.append(FOREIGN_EVIDENCE_LABEL)
+        elif not labels:
+            labels.append("structural-checked")
+        return tuple(labels)
+
     def explain(self) -> str:
         """Return a human-readable summary of applied transforms and evidence."""
         lines = [
             f"LIRSchedule(kernel={self._kernel.name!r}, "
-            f"regions={[r.name for r in self.regions()]})",
+            f"regions={[r.name for r in self.regions()]}, "
+            f"evidence={list(self.evidence)})",
             "Transform history:",
         ]
         if self._history:

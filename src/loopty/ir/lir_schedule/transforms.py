@@ -7,20 +7,24 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Self
 
+from loopty.ir.foreign import FOREIGN_EVIDENCE_LABEL
 from loopty.ir.lir import (
     BOOL,
     I64,
     LIRAlloc,
     LIRAtomic,
     LIRBinary,
+    LIRBufferSlice,
     LIRConst,
     LIRExpr,
     LIRFor,
+    LIRForeignCall,
     LIRIf,
     LIRKernel,
     LIRKernelCall,
     LIRLet,
     LIRStmt,
+    LIRVar,
     LIRWhile,
     _eval_const_int,
     optimize_lir,
@@ -38,6 +42,91 @@ from .analysis import (
     _resolve_single_loop,
 )
 from .types import DisjointWriteContract, LIRTransformError, LIRTransformRecord
+
+
+def _foreign_call_arg_deps(
+    stmt: LIRForeignCall,
+) -> tuple[set[str], set[str], set[str]]:
+    """Return ``(vars_read, bufs_read, bufs_written)`` for one ``LIRForeignCall``."""
+    ev: set[str] = set()
+    eb: set[str] = set()
+    ew: set[str] = set()
+    for fparam, arg in zip(stmt.spec.params, stmt.args, strict=False):
+        if fparam.is_buffer:
+            bname: str | None = None
+            if isinstance(arg, str):
+                bname = arg
+            elif isinstance(arg, LIRBufferSlice):
+                bname = arg.buffer
+                ov, ob = _expr_vars_and_bufs(arg.offset)
+                ev |= ov
+                eb |= ob
+                for ix in arg.indices:
+                    iv_s, ib_s = _expr_vars_and_bufs(ix)
+                    ev |= iv_s
+                    eb |= ib_s
+                for ex in arg.extent:
+                    xv, xb = _expr_vars_and_bufs(ex)
+                    ev |= xv
+                    eb |= xb
+            if bname is not None:
+                if fparam.is_read:
+                    eb.add(bname)
+                if fparam.is_written:
+                    ew.add(bname)
+        elif not isinstance(arg, (str, bytes, LIRBufferSlice)):
+            av, ab = _expr_vars_and_bufs(arg)
+            ev |= av
+            eb |= ab
+    return ev, eb, ew
+
+
+def _slice_extent_product_const(
+    sl: LIRBufferSlice, fparam: object
+) -> int | None:
+    """Return constant element count of a foreign slice if statically known."""
+    extents = sl.extent if sl.extent else getattr(fparam, "shape", ())
+    if not extents:
+        return None
+    prod = 1
+    for e in extents:
+        v = _eval_const_int(e)
+        if v is None or v < 0:
+            return None
+        prod *= v
+    return prod
+
+
+def _symbolic_stride_disjoint_key(
+    offset: LIRExpr,
+    iv: str,
+    invariant_vars: set[str],
+    sl: LIRBufferSlice,
+    fparam: object,
+) -> tuple[int, int, LIRExpr] | None:
+    """Prove disjoint flat offset ``iv * stride + base`` with stride >= extent."""
+    # Case 1: constant linear coeff * iv + base with |coeff| >= extent_const.
+    lf = _expr_linear_form(offset, iv, invariant_vars)
+    if lf is not None and lf[0] != 0:
+        ext_const = _slice_extent_product_const(sl, fparam)
+        if ext_const is not None and ext_const > 0 and abs(lf[0]) >= ext_const:
+            return (-1, lf[0], _normalize_zero_offset(lf[1]))
+
+    # Case 2: symbolic product `iv * S` (or `S * iv`) where `S` equals single extent.
+    extents = sl.extent if sl.extent else getattr(fparam, "shape", ())
+    if len(extents) == 1 and isinstance(offset, LIRBinary) and offset.op == "*":
+        ext0 = extents[0]
+        if (
+            isinstance(offset.left, LIRVar)
+            and offset.left.name == iv
+            and offset.right == ext0
+        ) or (
+            isinstance(offset.right, LIRVar)
+            and offset.right.name == iv
+            and offset.left == ext0
+        ):
+            return (-2, 1, ext0)
+    return None
 
 
 class _ParallelAndMultilayerMixin:
@@ -93,13 +182,21 @@ class _ParallelAndMultilayerMixin:
                     f"hoist_invariant({loop!r}): target sequence must be non-empty"
                 )
 
-        hoisted: list[LIRLet] = []
+        hoisted: list[LIRStmt] = []
         hoisted_names: set[str] = set()
+        hoisted_foreign = False
+        refused_impure_foreign: list[str] = []
         remaining: list[LIRStmt] = []
         non_hoisted_defs: set[str] = set()
         found_wanted: set[str] = set()
 
-        for s in loop_node.body:
+        # Precompute buffers written by statements OTHER than each stmt index
+        # (so a pure_out_buffer foreign call isn't blocked by its own write).
+        stmt_written_bufs: list[set[str]] = [
+            _analyze_effects((s,)).bufs_written for s in loop_node.body
+        ]
+
+        for s_idx, s in enumerate(loop_node.body):
             if isinstance(s, LIRLet) and (wanted is None or s.name in wanted):
                 if wanted is not None:
                     found_wanted.add(s.name)
@@ -140,6 +237,80 @@ class _ParallelAndMultilayerMixin:
                 hoisted_names.add(s.name)
                 continue
 
+            if isinstance(s, LIRForeignCall):
+                fc_keys = {
+                    k
+                    for k in (s.result, s.spec.name, s.spec.symbol, s.spec.c_symbol)
+                    if k
+                }
+                matched_wanted = wanted is not None and bool(fc_keys & wanted)
+                if wanted is None or matched_wanted:
+                    if matched_wanted and wanted is not None:
+                        found_wanted.update(fc_keys & wanted)
+                    label = s.result or s.spec.symbol
+                    if not s.pure:
+                        refused_impure_foreign.append(s.spec.symbol)
+                        if matched_wanted:
+                            raise LIRTransformError(
+                                f"hoist_invariant({loop!r}, {label!r}): refused "
+                                f"because foreign call {s.spec.symbol!r} is not "
+                                "declared pure=True"
+                            )
+                        if s.result:
+                            non_hoisted_defs.add(s.result)
+                        remaining.append(s)
+                        continue
+                    ev, eb, ew = _foreign_call_arg_deps(s)
+                    other_written: set[str] = set()
+                    for j_idx, wb in enumerate(stmt_written_bufs):
+                        if j_idx != s_idx:
+                            other_written |= wb
+                    fc_reasons: list[str] = []
+                    if ev & loop_iv:
+                        fc_reasons.append(
+                            f"depends on loop induction var {sorted(ev & loop_iv)}"
+                        )
+                    if ev & non_hoisted_defs:
+                        dep_vars = sorted(ev & non_hoisted_defs)
+                        fc_reasons.append(
+                            f"depends on loop-local var(s) {dep_vars}"
+                        )
+                    if ev & mutated_scalars:
+                        fc_reasons.append(
+                            f"reads scalar(s) mutated in loop: "
+                            f"{sorted(ev & mutated_scalars)}"
+                        )
+                    if eb & mutated_bufs:
+                        mut_b = sorted(eb & mutated_bufs)
+                        fc_reasons.append(
+                            f"reads buffer(s) mutated in loop: {mut_b}"
+                        )
+                    if ew & other_written:
+                        fc_reasons.append(
+                            f"writes buffer(s) also mutated elsewhere in loop: "
+                            f"{sorted(ew & other_written)}"
+                        )
+                    if (eb | ew) & eff.local_bufs:
+                        fc_reasons.append(
+                            f"accesses loop-local buffer(s): "
+                            f"{sorted((eb | ew) & eff.local_bufs)}"
+                        )
+                    if fc_reasons:
+                        if matched_wanted:
+                            raise LIRTransformError(
+                                f"hoist_invariant({loop!r}, {label!r}): refused "
+                                f"because foreign call {s.spec.symbol!r} "
+                                + "; ".join(fc_reasons)
+                            )
+                        if s.result:
+                            non_hoisted_defs.add(s.result)
+                        remaining.append(s)
+                        continue
+                    hoisted.append(s)
+                    hoisted_names.add(label)
+                    hoisted_foreign = True
+                    continue
+
             # Track any local definitions that stay inside the loop.
             if isinstance(s, LIRLet):
                 non_hoisted_defs.add(s.name)
@@ -147,7 +318,7 @@ class _ParallelAndMultilayerMixin:
                 non_hoisted_defs.add(s.name)
             elif isinstance(s, LIRAtomic) and s.result_var:
                 non_hoisted_defs.add(s.result_var)
-            elif isinstance(s, LIRKernelCall) and s.result:
+            elif isinstance(s, (LIRKernelCall, LIRForeignCall)) and s.result:
                 non_hoisted_defs.add(s.result)
             remaining.append(s)
 
@@ -155,20 +326,29 @@ class _ParallelAndMultilayerMixin:
             missing = wanted - found_wanted
             if missing:
                 raise LIRTransformError(
-                    f"hoist_invariant({loop!r}): top-level LIRLet binding(s) "
-                    f"{sorted(missing)} not found inside loop {loop!r}"
+                    f"hoist_invariant({loop!r}): top-level LIRLet/LIRForeignCall "
+                    f"target(s) {sorted(missing)} not found inside loop {loop!r}"
                 )
         if not hoisted:
+            if refused_impure_foreign:
+                raise LIRTransformError(
+                    f"hoist_invariant({loop!r}): refused because foreign call(s) "
+                    f"{refused_impure_foreign} are not declared pure=True and no "
+                    f"other hoistable invariant bindings were found in loop {loop!r}"
+                )
             raise LIRTransformError(
-                f"hoist_invariant({loop!r}): no legal loop-invariant LIRLet "
-                f"bindings found inside loop {loop!r}"
+                f"hoist_invariant({loop!r}): no legal loop-invariant LIRLet or "
+                f"pure LIRForeignCall found inside loop {loop!r}"
             )
 
         new_loop: LIRStmt = replace(loop_node, body=tuple(remaining))
 
-        # Speculation safety guard: if any hoisted expression loads memory or divides,
-        # guard hoisted_lets + loop so 0-trip execution never runs hoisted loads/divs.
-        needs_guard = any(_expr_contains_load_or_div(lt.value) for lt in hoisted)
+        # Speculation safety guard: if any hoisted expression loads memory, divides,
+        # or invokes a foreign call, guard hoisted + loop against 0-trip execution.
+        needs_guard = hoisted_foreign or any(
+            isinstance(lt, LIRLet) and _expr_contains_load_or_div(lt.value)
+            for lt in hoisted
+        )
         replacement: tuple[LIRStmt, ...]
         if needs_guard:
             if isinstance(loop_node, LIRFor):
@@ -214,9 +394,13 @@ class _ParallelAndMultilayerMixin:
             LIRTransformRecord(
                 transform="hoist_invariant",
                 target=f"{loop}:{','.join(sorted(hoisted_names))}",
-                evidence="structural-checked",
+                evidence=(
+                    FOREIGN_EVIDENCE_LABEL
+                    if hoisted_foreign
+                    else "structural-checked"
+                ),
                 details=(
-                    f"hoisted invariant binding(s) {sorted(hoisted_names)} out of "
+                    f"hoisted invariant item(s) {sorted(hoisted_names)} out of "
                     f"{loop!r}" + (" (with zero-trip guard)" if needs_guard else "")
                 ),
             ),
@@ -280,6 +464,16 @@ class _ParallelAndMultilayerMixin:
         # Evaluate automatic structural disjointness across every written buffer.
         iv = loop_node.var
         unproved_buffers: dict[str, str] = {}
+        has_foreign_in_loop = bool(eff.foreign_calls)
+
+        # Thread-safety check for every LIRForeignCall in the loop body.
+        for fc in eff.foreign_calls:
+            if not fc.thread_safe and waive_reason is None:
+                raise LIRTransformError(
+                    f"parallelize_disjoint({loop!r}): refused because foreign call "
+                    f"{fc.spec.symbol!r} is not declared thread_safe=True "
+                    "(concurrent invocations of non-thread-safe FFI are unsafe)"
+                )
 
         # Conservative check for opaque LIRKernelCall buffer arguments.
         for call in eff.calls:
@@ -319,11 +513,52 @@ class _ParallelAndMultilayerMixin:
                 else:
                     proved_axis_by_buf[st.buffer] = found_inj
 
+        # Check every written buffer slice in LIRForeignCall statements.
+        for fc in eff.foreign_calls:
+            for fparam, arg in zip(fc.spec.params, fc.args, strict=False):
+                if not fparam.is_buffer or not fparam.is_written:
+                    continue
+                if isinstance(arg, str):
+                    if arg in eff.local_bufs:
+                        continue
+                    unproved_buffers[arg] = (
+                        f"foreign call {fc.spec.symbol!r} writes whole buffer "
+                        f"{arg!r} on every iteration of {iv!r} (overlapping writes)"
+                    )
+                elif isinstance(arg, LIRBufferSlice):
+                    if arg.buffer in eff.local_bufs:
+                        continue
+                    found_fc_inj: tuple[int, int, LIRExpr] | None = None
+                    for ax, ix in enumerate(arg.indices):
+                        lf = _expr_linear_form(ix, iv, invariant_vars)
+                        if lf is not None and lf[0] != 0:
+                            found_fc_inj = (ax, lf[0], _normalize_zero_offset(lf[1]))
+                            break
+                    if found_fc_inj is None and not arg.indices:
+                        found_fc_inj = _symbolic_stride_disjoint_key(
+                            arg.offset, iv, invariant_vars, arg, fparam
+                        )
+                    if found_fc_inj is None:
+                        unproved_buffers[arg.buffer] = (
+                            f"foreign call {fc.spec.symbol!r} writes to "
+                            f"{arg.buffer!r} via slice {arg!r} which is not "
+                            f"proved disjoint across {iv!r}"
+                        )
+                    else:
+                        prev = proved_axis_by_buf.get(arg.buffer)
+                        if prev is not None and prev != found_fc_inj:
+                            unproved_buffers[arg.buffer] = (
+                                f"multiple writes to {arg.buffer!r} do not agree on "
+                                f"the same disjoint slice in {iv!r}"
+                            )
+                        else:
+                            proved_axis_by_buf[arg.buffer] = found_fc_inj
+
         # Check reads of any written buffer for cross-iteration RAW/WAR conflicts.
         for ld in eff.loads:
             if ld.buffer in proved_axis_by_buf and ld.buffer not in unproved_buffers:
                 ax, coeff, offset = proved_axis_by_buf[ld.buffer]
-                if ax >= len(ld.indices):
+                if ax < 0 or ax >= len(ld.indices):
                     unproved_buffers[ld.buffer] = (
                         f"read of written buffer {ld.buffer!r} has mismatched rank"
                     )
@@ -339,6 +574,40 @@ class _ParallelAndMultilayerMixin:
                         f"reads {ld.indices!r} while writing along {iv!r}"
                     )
 
+        for fc in eff.foreign_calls:
+            for fparam, arg in zip(fc.spec.params, fc.args, strict=False):
+                if not fparam.is_buffer or not fparam.is_read:
+                    continue
+                bname = arg.buffer if isinstance(arg, LIRBufferSlice) else arg
+                if not isinstance(bname, str):
+                    continue
+                if bname not in proved_axis_by_buf or bname in unproved_buffers:
+                    continue
+                expected_key = proved_axis_by_buf[bname]
+                if isinstance(arg, str):
+                    unproved_buffers[bname] = (
+                        f"cross-iteration read-write conflict on {bname!r}: "
+                        f"foreign call {fc.spec.symbol!r} reads whole buffer "
+                        f"while writing along {iv!r}"
+                    )
+                    continue
+                read_key: tuple[int, int, LIRExpr] | None = None
+                for ax, ix in enumerate(arg.indices):
+                    lf = _expr_linear_form(ix, iv, invariant_vars)
+                    if lf is not None and lf[0] != 0:
+                        read_key = (ax, lf[0], _normalize_zero_offset(lf[1]))
+                        break
+                if read_key is None and not arg.indices:
+                    read_key = _symbolic_stride_disjoint_key(
+                        arg.offset, iv, invariant_vars, arg, fparam
+                    )
+                if read_key != expected_key:
+                    unproved_buffers[bname] = (
+                        f"cross-iteration read-write conflict on {bname!r}: "
+                        f"foreign call {fc.spec.symbol!r} reads slice {arg!r} "
+                        f"which may alias another iteration's write along {iv!r}"
+                    )
+
         # Decide evidence & authorization.
         evidence: str
         used_contract: DisjointWriteContract | None = None
@@ -346,10 +615,19 @@ class _ParallelAndMultilayerMixin:
         details: str
 
         if not unproved_buffers and contract is None and waive_reason is None:
-            evidence = "structural-checked"
+            evidence = (
+                FOREIGN_EVIDENCE_LABEL
+                if has_foreign_in_loop
+                else "structural-checked"
+            )
             details = (
                 f"structurally proved write-disjoint across {iv!r} for buffer(s) "
                 f"{sorted(proved_axis_by_buf)}"
+                + (
+                    " (relies on declared thread_safe=True FFI contract)"
+                    if has_foreign_in_loop
+                    else ""
+                )
             )
         elif contract is not None:
             if not isinstance(contract, DisjointWriteContract):

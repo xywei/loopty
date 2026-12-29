@@ -18,6 +18,7 @@ from loopty.ir.lir.nodes import (
     LIRConst,
     LIRExpr,
     LIRFor,
+    LIRForeignCall,
     LIRIf,
     LIRKernel,
     LIRKernelCall,
@@ -59,6 +60,7 @@ class _BufferInfo:
     address_space: AddressSpace
     readonly: bool
     is_scalar_alloc: bool = False
+    layout: str | None = None
 
 
 def verify_lir(kernel: LIRKernel) -> list[str]:
@@ -111,6 +113,7 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                 rank=len(param.shape),
                 address_space=param.address_space,
                 readonly=readonly,
+                layout=param.layout,
             )
 
     def check_expr(
@@ -810,6 +813,216 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                             )
                         else:
                             local_vars[stmt.result] = stmt.result_dtype
+
+            elif isinstance(stmt, LIRForeignCall):
+                from loopty.ir.foreign import ForeignFunc
+
+                spec = stmt.spec
+                assert isinstance(spec, ForeignFunc)
+                ctx = f"LIRForeignCall({spec.c_symbol})"
+                if len(stmt.args) != len(spec.params):
+                    errors.append(
+                        f"{ctx}: expected {len(spec.params)} arguments, "
+                        f"got {len(stmt.args)}"
+                    )
+                for pos, (fparam, arg) in enumerate(
+                    zip(spec.params, stmt.args, strict=False)
+                ):
+                    if fparam.is_buffer:
+                        bname: str | None = None
+                        if isinstance(arg, str):
+                            bname = arg
+                        elif isinstance(arg, LIRBufferSlice):
+                            bname = arg.buffer
+                            binfo_sl = local_bufs.get(arg.buffer)
+                            if (
+                                binfo_sl is not None
+                                and not binfo_sl.is_scalar_alloc
+                                and len(arg.indices) > binfo_sl.rank
+                            ):
+                                errors.append(
+                                    f"{ctx}: arg {pos} ({fparam.name!r}) slice has "
+                                    f"{len(arg.indices)} leading indices for "
+                                    f"rank-{binfo_sl.rank} buffer {arg.buffer!r}"
+                                )
+                            oty = check_expr(
+                                arg.offset,
+                                local_vars,
+                                local_bufs,
+                                f"{ctx}.args[{pos}].offset",
+                            )
+                            if not oty.is_int:
+                                errors.append(
+                                    f"{ctx}: arg {pos} ({fparam.name!r}) slice offset "
+                                    f"must be integer, got {oty.scalar}"
+                                )
+                            for i_idx, ix in enumerate(arg.indices):
+                                ity = check_expr(
+                                    ix,
+                                    local_vars,
+                                    local_bufs,
+                                    f"{ctx}.args[{pos}].indices[{i_idx}]",
+                                )
+                                if not ity.is_int:
+                                    errors.append(
+                                        f"{ctx}: arg {pos} ({fparam.name!r}) slice "
+                                        f"index {i_idx} must be integer, "
+                                        f"got {ity.scalar}"
+                                    )
+                            for e_idx, ex in enumerate(arg.extent):
+                                ety = check_expr(
+                                    ex,
+                                    local_vars,
+                                    local_bufs,
+                                    f"{ctx}.args[{pos}].extent[{e_idx}]",
+                                )
+                                if not ety.is_int:
+                                    errors.append(
+                                        f"{ctx}: arg {pos} ({fparam.name!r}) slice "
+                                        f"extent {e_idx} must be integer, "
+                                        f"got {ety.scalar}"
+                                    )
+                        else:
+                            errors.append(
+                                f"{ctx}: buffer parameter {fparam.name!r} (arg {pos}) "
+                                f"requires a buffer name or LIRBufferSlice, "
+                                f"got {type(arg).__name__}"
+                            )
+                            continue
+                        binfo = local_bufs.get(bname)
+                        if binfo is None or binfo.is_scalar_alloc:
+                            errors.append(
+                                f"{ctx}: buffer parameter {fparam.name!r} references "
+                                f"undefined buffer {bname!r}"
+                            )
+                        else:
+                            if binfo.dtype.scalar != fparam.dtype.scalar:
+                                errors.append(
+                                    f"{ctx}: buffer {bname!r} has dtype "
+                                    f"{binfo.dtype.scalar}, expected "
+                                    f"{fparam.dtype.scalar} for {fparam.name!r}"
+                                )
+                            if fparam.is_written:
+                                written_local_bufs.add(bname)
+                                if (
+                                    binfo.readonly
+                                    or binfo.address_space is AddressSpace.CONSTANT
+                                ):
+                                    errors.append(
+                                        f"{ctx}: cannot pass read-only/CONSTANT "
+                                        f"buffer {bname!r} to writable foreign "
+                                        f"parameter {fparam.name!r}"
+                                    )
+                            if fparam.is_read:
+                                read_local_bufs.add(bname)
+                            if (
+                                fparam.layout in ("C", "F")
+                                and binfo.layout in ("C", "F")
+                                and binfo.layout != fparam.layout
+                            ):
+                                errors.append(
+                                    f"{ctx}: buffer {bname!r} has layout "
+                                    f"{binfo.layout!r}, incompatible with foreign "
+                                    f"parameter {fparam.name!r} layout "
+                                    f"{fparam.layout!r}"
+                                )
+                            if (
+                                isinstance(arg, LIRBufferSlice)
+                                and arg.indices
+                                and binfo.layout == "F"
+                                and binfo.rank > 1
+                                and fparam.layout in ("C", "F")
+                            ):
+                                errors.append(
+                                    f"{ctx}: leading-axis slice on Fortran-layout "
+                                    f"buffer {bname!r} is non-contiguous for "
+                                    f"parameter {fparam.name!r}"
+                                )
+                    else:
+                        if fparam.is_char:
+                            if isinstance(arg, bytes):
+                                if len(arg) != 1:
+                                    errors.append(
+                                        f"{ctx}: char parameter {fparam.name!r} "
+                                        f"requires 1-byte literal, got {arg!r}"
+                                    )
+                            elif isinstance(arg, (str, LIRBufferSlice)):
+                                errors.append(
+                                    f"{ctx}: char parameter {fparam.name!r} expects "
+                                    f"1-byte bytes or integer expr, got {arg!r}"
+                                )
+                            else:
+                                cty = check_expr(
+                                    arg, local_vars, local_bufs, f"{ctx}.args[{pos}]"
+                                )
+                                if not cty.is_int:
+                                    errors.append(
+                                        f"{ctx}: char parameter {fparam.name!r} "
+                                        f"requires integer/char expr, got {cty.scalar}"
+                                    )
+                        elif isinstance(arg, (str, bytes, LIRBufferSlice)):
+                            errors.append(
+                                f"{ctx}: scalar parameter {fparam.name!r} (arg {pos}) "
+                                f"requires a scalar LIRExpr, got {type(arg).__name__}"
+                            )
+                        else:
+                            sty = check_expr(
+                                arg, local_vars, local_bufs, f"{ctx}.args[{pos}]"
+                            )
+                            if fparam.dtype.is_bool != sty.is_bool:
+                                errors.append(
+                                    f"{ctx}: scalar parameter {fparam.name!r} expects "
+                                    f"{fparam.dtype.scalar}, got {sty.scalar}"
+                                )
+                            elif fparam.dtype.is_complex != sty.is_complex:
+                                errors.append(
+                                    f"{ctx}: scalar parameter {fparam.name!r} expects "
+                                    f"{fparam.dtype.scalar}, got {sty.scalar}"
+                                )
+                            elif fparam.dtype.is_int and sty.is_float:
+                                errors.append(
+                                    f"{ctx}: integer scalar parameter {fparam.name!r} "
+                                    f"cannot accept float expr {sty.scalar}"
+                                )
+                if stmt.result is not None:
+                    if spec.return_type is None:
+                        errors.append(
+                            f"{ctx}: void foreign function cannot bind result "
+                            f"{stmt.result!r}"
+                        )
+                    if not _IDENT_RE.match(stmt.result):
+                        errors.append(f"{ctx}: invalid result name {stmt.result!r}")
+                    existing_buf = local_bufs.get(stmt.result)
+                    if existing_buf is not None and existing_buf.is_scalar_alloc:
+                        if (
+                            stmt.result_dtype is not None
+                            and stmt.result_dtype.scalar != existing_buf.dtype.scalar
+                        ):
+                            errors.append(
+                                f"{ctx}: result_dtype {stmt.result_dtype.scalar} "
+                                f"mismatches scalar alloc {stmt.result!r} "
+                                f"({existing_buf.dtype.scalar})"
+                            )
+                    elif existing_buf is not None:
+                        errors.append(
+                            f"{ctx}: result {stmt.result!r} shadows buffer name"
+                        )
+                    else:
+                        rdt = stmt.result_dtype or spec.return_type
+                        if rdt is None:
+                            errors.append(
+                                f"{ctx}: result_dtype is required for {stmt.result!r}"
+                            )
+                        else:
+                            if (
+                                spec.return_type is not None
+                                and rdt.scalar != spec.return_type.scalar
+                            ):
+                                errors.append(
+                                    f"{ctx}: result_dtype {rdt.scalar} mismatches "
+                                    f"foreign return_type {spec.return_type.scalar}"
+                                )
+                            local_vars[stmt.result] = rdt
 
             elif isinstance(stmt, LIRAffineRegion):
                 ctx = f"LIRAffineRegion({stmt.name})"

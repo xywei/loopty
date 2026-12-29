@@ -16,6 +16,7 @@ from loopty.ir.lir.nodes import (
     LIRConst,
     LIRExpr,
     LIRFor,
+    LIRForeignCall,
     LIRIf,
     LIRKernelCall,
     LIRLet,
@@ -205,7 +206,7 @@ def is_affine_region(
     def _check_block(block: Sequence[LIRStmt], cur_affine: set[str]) -> bool:
         local_affine = set(cur_affine) - mutated
         for s in block:
-            if isinstance(s, (LIRWhile, LIRKernelCall)):
+            if isinstance(s, (LIRWhile, LIRKernelCall, LIRForeignCall)):
                 return False
             if isinstance(s, LIRAlloc):
                 if not all(

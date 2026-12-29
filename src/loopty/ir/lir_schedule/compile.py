@@ -650,6 +650,16 @@ class _CompileAndBridgeMixin:
         so_path = Path(tmpdir.name) / f"lib{sched._kernel.name}.so"
         c_path.write_text(c_src, encoding="utf-8")
 
+        from loopty.ir.lir._foreign_c import (
+            collect_foreign_calls,
+            collect_foreign_cflags,
+            collect_foreign_link_flags,
+        )
+
+        fcalls = collect_foreign_calls(sched._kernel, sched._callees)
+        ffi_cflags = collect_foreign_cflags(fcalls)
+        ffi_link_flags = collect_foreign_link_flags(fcalls)
+
         cmd = [
             cc,
             "-std=c99",
@@ -661,11 +671,13 @@ class _CompileAndBridgeMixin:
             "-fPIC",
             "-shared",
             *(("-fopenmp",) if openmp else ()),
+            *ffi_cflags,
             *extra_cflags,
             str(c_path),
             "-o",
             str(so_path),
             "-lm",
+            *ffi_link_flags,
         ]
         proc = subprocess.run(cmd, capture_output=True, text=True)
         if proc.returncode != 0:
@@ -674,7 +686,13 @@ class _CompileAndBridgeMixin:
                 f"C99 compilation failed for {sched._kernel.name!r} "
                 f"(exit {proc.returncode}):\n{proc.stderr}\n--- C99 source ---\n{c_src}"
             )
-        return CompiledLIRKernel(sched._kernel, c_src, so_path, tmpdir)
+        return CompiledLIRKernel(
+            sched._kernel,
+            c_src,
+            so_path,
+            tmpdir,
+            evidence=getattr(sched, "evidence", ()),
+        )
 
     def execute(
         self,

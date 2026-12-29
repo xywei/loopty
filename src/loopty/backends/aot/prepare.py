@@ -520,14 +520,23 @@ def _prepare_kernel(
                 )
 
     # 4. Assemble strictly honest evidence labels.
+    from loopty.ir.foreign import FOREIGN_EVIDENCE_LABEL
+    from loopty.ir.lir._foreign_c import has_foreign_calls
+
+    has_ffi = has_foreign_calls(lir_kernel, callees)
     labels: list[str] = []
-    if eff_certify:
-        labels.append("Lean-proved")
-    if s2_checked and isl_refuted_cnt == 0:
-        labels.append("ISL-decided")
-        labels.append("0 refuted")
-    if readback_label == "readback-checked":
-        labels.append("readback-checked")
+    if has_ffi:
+        labels.append(FOREIGN_EVIDENCE_LABEL)
+        s2_checked = False
+        eff_certify = False
+    else:
+        if eff_certify:
+            labels.append("Lean-proved")
+        if s2_checked and isl_refuted_cnt == 0:
+            labels.append("ISL-decided")
+            labels.append("0 refuted")
+        if readback_label == "readback-checked":
+            labels.append("readback-checked")
 
     primary_src = wasm_c_source if target == "wasm" and wasm_c_source else emitted_c
     evidence = AOTKernelEvidence(

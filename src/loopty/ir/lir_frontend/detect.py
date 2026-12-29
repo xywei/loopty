@@ -336,6 +336,37 @@ def check_non_polyhedral_constructs(kernel_obj: Any) -> None:
                         lineno=ln,
                         snippet=ast.unparse(node),
                     )
+                fobj: Any = None
+                if isinstance(node.func, ast.Name):
+                    fobj = ns.get(node.func.id)
+                elif isinstance(node.func, ast.Attribute) and isinstance(
+                    node.func.value, ast.Name
+                ):
+                    base = ns.get(node.func.value.id)
+                    if base is not None:
+                        fobj = (
+                            base
+                            if node.func.attr == "call"
+                            and type(base).__name__ == "ForeignFunc"
+                            else getattr(base, node.func.attr, None)
+                        )
+                if fobj is not None and type(fobj).__name__ == "ForeignFunc":
+                    ln = _file_line(node)
+                    raise _format_non_polyhedral_error(
+                        construct="foreign_ffi_call",
+                        headline=(
+                            f"calling `@foreign` routine `{fobj.symbol}` "
+                            "requires `@kernel(non_polyhedral=True)` opt-in"
+                        ),
+                        detail=(
+                            f"external FFI call `{fobj.symbol}` at "
+                            f"{filename.rsplit('/', 1)[-1]}:{ln} is outside ISL"
+                        ),
+                        kernel_name=kname,
+                        filename=filename,
+                        lineno=ln,
+                        snippet=ast.unparse(node),
+                    )
 
     # 2. Check for `while` loops.
     for stmt in func_node.body:
@@ -624,6 +655,28 @@ def kernel_requires_lir_frontend(kernel_obj: Any) -> bool:
     # 3. Check for scalar-carry recurrences (scalar mutated inside a loop).
     if _has_loop_carried_scalar(func_node):
         return True
+
+    # 4. Calls to `@loopty.foreign` routines always require LIR lowering.
+    fn = getattr(kernel_obj, "fn", kernel_obj)
+    ns = _resolve_closure_and_globals(fn)
+    for node in ast.walk(func_node):
+        if isinstance(node, ast.Call):
+            fobj: Any = None
+            if isinstance(node.func, ast.Name):
+                fobj = ns.get(node.func.id)
+            elif isinstance(node.func, ast.Attribute) and isinstance(
+                node.func.value, ast.Name
+            ):
+                base = ns.get(node.func.value.id)
+                if base is not None:
+                    fobj = (
+                        base
+                        if node.func.attr == "call"
+                        and type(base).__name__ == "ForeignFunc"
+                        else getattr(base, node.func.attr, None)
+                    )
+            if fobj is not None and type(fobj).__name__ == "ForeignFunc":
+                return True
 
     return False
 

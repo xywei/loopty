@@ -192,6 +192,8 @@ class ArrSpec:
     layout: Layout | None = None
     #: Written ``Scratch[...]``: the kernel's own array, which no caller passes.
     scratch: bool = False
+    #: Optional memory order tag (``"C"``, ``"F"``, or ``"any"``) for FFI contracts.
+    order: str | None = None
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, ArrSpec):
@@ -201,17 +203,20 @@ class ArrSpec:
         return (
             self.scratch == other.scratch
             and self.layout == other.layout
+            and self.order == other.order
             and structurally_equal(self.dtype, other.dtype)
             and structurally_equal(self.axes, other.axes)
         )
 
     def __hash__(self) -> int:
-        return hash((self.axes, self.dtype, self.layout, self.scratch))
+        return hash((self.axes, self.dtype, self.layout, self.scratch, self.order))
 
     def __repr__(self) -> str:
         inner = ", ".join(repr(a) for a in (*self.axes, self.dtype))
         if self.layout is not None:
             inner += f", {self.layout.name}"
+        if self.order is not None:
+            inner += f", {self.order!r}"
         return f"Arr[{inner}]"
 
 
@@ -219,7 +224,7 @@ class _ArrMeta(type):
     """Metaclass enabling typed value-level ``Arr[Fin[n], ..., Real]`` indexing."""
 
     def __getitem__(cls, item: Any) -> ArrSpec:
-        """``Arr[Fin[n], ..., Real]`` or ``Arr[n, m, Real]``: axes, then sort."""
+        """``Arr[Fin[n], ..., Real]`` or ``Arr[n, m, Real, "F"]``: axes, sort, order."""
         from loopty.ir.layout import Layout
 
         parts = item if isinstance(item, tuple) else (item,)
@@ -229,10 +234,28 @@ class _ArrMeta(type):
                     "a declared layout is written Arr[domain, dtype, layout]"
                 )
             return ArrSpec((parts[0],), parts[1], parts[2])
+        order: str | None = None
+        if len(parts) >= 2:
+            tail = parts[-1]
+            if isinstance(tail, str) and tail in ("C", "F", "any"):
+                order = tail
+                parts = parts[:-1]
+            else:
+                from typing import Literal, get_args, get_origin
+
+                if get_origin(tail) is Literal:
+                    lit_args = get_args(tail)
+                    if (
+                        len(lit_args) == 1
+                        and isinstance(lit_args[0], str)
+                        and lit_args[0] in ("C", "F", "any")
+                    ):
+                        order = lit_args[0]
+                        parts = parts[:-1]
         if len(parts) < 1:
             raise TypeError("Arr[...] needs at least an element type")
         axes = tuple(_normalize_axis(axis) for axis in parts[:-1])
-        return ArrSpec(axes=axes, dtype=parts[-1])
+        return ArrSpec(axes=axes, dtype=parts[-1], order=order)
 
 
 def normalize_annotation(ann: Any) -> Any:

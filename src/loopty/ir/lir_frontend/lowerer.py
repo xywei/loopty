@@ -123,6 +123,21 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
                             and isinstance(kw.value, ast.Name)
                         ):
                             written.add(kw.value.id)
+                else:
+                    ffunc = self._resolve_foreign_func(node.func)
+                    if ffunc is not None:
+                        wset = set(ffunc.all_writes)
+                        pnames = [p.name for p in ffunc.params]
+                        for pos, arg in enumerate(node.args):
+                            if pos < len(pnames) and pnames[pos] in wset:
+                                bnm = self._extract_buffer_arg_name(arg)
+                                if bnm is not None:
+                                    written.add(bnm)
+                        for kw in node.keywords:
+                            if kw.arg in wset:
+                                bnm = self._extract_buffer_arg_name(kw.value)
+                                if bnm is not None:
+                                    written.add(bnm)
         return written
 
     def _callee_written_params(self, callee: Any) -> set[str]:
@@ -193,6 +208,32 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
         _walk(stmts, in_cf=False)
         return mutable
 
+    @staticmethod
+    def _extract_buffer_arg_name(node: ast.AST) -> str | None:
+        if isinstance(node, ast.Name):
+            return node.id
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
+            return node.value.id
+        return None
+
+    def _resolve_foreign_func(self, func_expr: ast.AST) -> Any | None:
+        """If ``func_expr`` refers to a ``ForeignFunc`` (or ``.call``), return it."""
+        from loopty.ir.foreign import ForeignFunc
+
+        obj: Any = None
+        if isinstance(func_expr, ast.Name):
+            obj = self.ns.get(func_expr.id)
+        elif isinstance(func_expr, ast.Attribute):
+            if func_expr.attr == "call":
+                inner = self._resolve_foreign_func(func_expr.value)
+                if inner is not None:
+                    return inner
+            if isinstance(func_expr.value, ast.Name):
+                base = self.ns.get(func_expr.value.id)
+                if base is not None:
+                    obj = getattr(base, func_expr.attr, None)
+        return obj if isinstance(obj, ForeignFunc) else None
+
     def _resolve_callee_kernel(self, func_expr: ast.AST) -> Any | None:
         """If ``func_expr`` refers to a Loopty ``Kernel``, return it."""
         obj: Any = None
@@ -212,8 +253,11 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
         from loopty.ir.arr import ArrSpec
         from loopty.ir.term import ArrType
 
-        arg_types = dict(getattr(self.kernel_obj, "arg_types", {}))
         raw_anns = dict(getattr(self.kernel_obj, "annotations", {}))
+        if getattr(self.kernel_obj, "non_polyhedral", False):
+            arg_types = dict(raw_anns)
+        else:
+            arg_types = dict(getattr(self.kernel_obj, "arg_types", {}))
         written_bufs = self._collect_mutated_buffers(self.func_node.body)
 
         # Check return annotation.
@@ -256,6 +300,7 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
                     shape=shape,
                     address_space=AddressSpace.GLOBAL,
                     readonly=ro,
+                    layout=getattr(typ, "order", None),
                 )
                 lir_params.append(p)
                 self.bufs_scope[pname] = _BufMeta(
@@ -706,6 +751,9 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
                 return self._lower_void_subkernel_call(
                     callee, expr, top_level=top_level
                 )
+            ffunc = self._resolve_foreign_func(expr.func)
+            if ffunc is not None:
+                return self._lower_foreign_call_stmt(ffunc, expr)
         raise ValueError(
             f"Unsupported standalone expression statement: {ast.dump(expr)}"
         )

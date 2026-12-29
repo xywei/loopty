@@ -542,6 +542,7 @@ def compile_c_source_cached(
     native: bool = True,
     opt_level: int = 3,
     extra_flags: Sequence[str] = (),
+    link_flags: Sequence[str] = (),
     explicit_cc: str | None = None,
     cache: bool = True,
     fp_contract: bool | None = None,
@@ -576,11 +577,12 @@ def compile_c_source_cached(
         cflags_list.append("-fopenmp")
     cflags_list.extend(str(f) for f in extra_flags)
     cflags = tuple(cflags_list)
+    links = tuple(str(lf) for lf in link_flags if str(lf))
 
     key = c_cache_key(
         c_source,
         compiler_id=compiler_id,
-        cflags=cflags,
+        cflags=(*cflags, *links),
         openmp=wants_omp,
         isa_tag=isa_tag,
         entry_name=entry_name,
@@ -654,7 +656,7 @@ def compile_c_source_cached(
         c_file = Path(tmpdir) / f"{entry_name}.c"
         built_so = Path(tmpdir) / f"{entry_name}{_SHARED_LIB_SUFFIX}"
         c_file.write_text(c_source, encoding="utf-8")
-        cmd = [resolved_cc, *cflags, str(c_file), "-o", str(built_so), "-lm"]
+        cmd = [resolved_cc, *cflags, str(c_file), "-o", str(built_so), "-lm", *links]
         proc = subprocess.run(
             cmd, capture_output=True, text=True, check=False, timeout=120
         )
@@ -1376,13 +1378,33 @@ def compile_lir_c_cached(
     )
     compiled_c_source = c_source + "\n" + ec_artifact.c_source
 
+    from loopty.ir.foreign import FOREIGN_EVIDENCE_LABEL
+    from loopty.ir.lir._foreign_c import (
+        collect_foreign_calls,
+        collect_foreign_cflags,
+        collect_foreign_link_flags,
+    )
+
+    fcalls = collect_foreign_calls(lir_kernel, callees)
+    ffi_cflags = collect_foreign_cflags(fcalls)
+    ffi_links = collect_foreign_link_flags(fcalls)
+    if fcalls:
+        evidence = [
+            ev
+            for ev in evidence
+            if ev not in ("ISL-decided", "Lean-proved", "structural-checked")
+        ]
+        if FOREIGN_EVIDENCE_LABEL not in evidence:
+            evidence.append(FOREIGN_EVIDENCE_LABEL)
+
     shared = compile_c_source_cached(
         compiled_c_source,
         entry_name=lir_kernel.name,
         openmp=openmp,
         native=native,
         opt_level=opt_level,
-        extra_flags=extra_flags,
+        extra_flags=(*ffi_cflags, *extra_flags),
+        link_flags=ffi_links,
         explicit_cc=explicit_cc,
         cache=cache,
     )

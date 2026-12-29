@@ -156,6 +156,9 @@ from loopty.ir.lir.nodes import (
     LIRFor as LIRFor,
 )
 from loopty.ir.lir.nodes import (
+    LIRForeignCall as LIRForeignCall,
+)
+from loopty.ir.lir.nodes import (
     LIRIf as LIRIf,
 )
 from loopty.ir.lir.nodes import (
@@ -374,6 +377,7 @@ __all__ = [
     "LIRConst",
     "LIRExpr",
     "LIRFor",
+    "LIRForeignCall",
     "LIRIf",
     "LIRKernel",
     "LIRKernelCall",
