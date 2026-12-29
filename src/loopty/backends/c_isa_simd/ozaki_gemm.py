@@ -819,7 +819,16 @@ def compile_c_ozaki_fp64_gemm(
         if hasattr(kernel, "kernel") and hasattr(kernel, "evidence"):
             kernel = kernel.kernel
         origin = getattr(kernel, "_origin", None)
-        term = getattr(origin, "term", None) if origin is not None else None
+        term = None
+        if origin is not None:
+            import inspect as _inspect
+
+            unbound_consts = getattr(origin, "unbound_const_params", None) or {}
+            if not any(
+                default is _inspect.Parameter.empty
+                for _spec, default in unbound_consts.values()
+            ):
+                term = getattr(origin, "term", None)
         if term is None:
             term = getattr(kernel, "term", kernel)
         lowering = detect_c_ozaki_fp64_gemm(term)

@@ -685,6 +685,7 @@ class _ScheduleCommitMixin:
             if reason or tag not in _C_SIMD_TAGS:
                 continue
             width = None
+            outer_iname = None
             for step, args, _ in reversed(parent._steps):
                 if step == "split":
                     try:
@@ -693,6 +694,10 @@ class _ScheduleCommitMixin:
                         continue
                     if inner == iname:
                         width = args[1]
+                        try:
+                            outer_iname = self._loop(args[0].outer, text)
+                        except ValueError:
+                            outer_iname = None
                         break
                 elif step == "tile":
                     for loop_arg, fac in ((args[0], args[2]), (args[1], args[3])):
@@ -702,16 +707,24 @@ class _ScheduleCommitMixin:
                             continue
                         if inner == iname:
                             width = fac
+                            try:
+                                outer_iname = self._loop(loop_arg.outer, text)
+                            except ValueError:
+                                outer_iname = None
                             break
                     if width is not None:
                         break
+            entry = draft.kernel.default_entrypoint
+            peeled_outer = (
+                tag == "omp_simd"
+                and outer_iname is not None
+                and entry.iname_slab_increments.get(outer_iname, (0, 0))[1] > 0
+            )
             if draft.target not in _C_TARGETS or width is None:
                 reason = f"{tag} needs the inner half of a fixed-width split on C"
             elif tag in _C_SIMD_TAGS and width == 1:
                 reason = f"{tag} needs at least two lanes"
-            elif not _full_simd_lanes(
-                draft.kernel.default_entrypoint, iname, width
-            ):
+            elif not peeled_outer and not _full_simd_lanes(entry, iname, width):
                 reason = f"{tag} needs all {width} lanes in each active split block"
         return reason
 

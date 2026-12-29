@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from loopty import _lazy_module
 from loopty.ir.description import describe, map_text_of
@@ -49,6 +49,14 @@ from loopty.ir.expr import (
 )
 
 _lower: Any = _lazy_module("loopty.backends.lower", globals(), "_lower")
+
+
+def _check_tail(tail: Any, text: str) -> Literal["guard", "peel"]:
+    if tail not in ("guard", "peel"):
+        raise ValueError(
+            f"{text}: tail must be 'guard' or 'peel', got {tail!r}"
+        )
+    return tail
 
 
 @declining_methods
@@ -108,14 +116,28 @@ class _ScheduleLoopMixin:
         text = f"_last_tile_apart({tiles!r})"
         name = self._loop(tiles, text)
         draft = self._draft()
-        apart = _last_iteration_apart(draft.kernel, name)
-        if apart is None:
-            return self
-        draft.kernel = apart
+        if draft.kernel is not None:
+            apart = _last_iteration_apart(draft.kernel, name)
+            if apart is None:
+                return self
+            draft.kernel = apart
         return self._commit(draft, text, ("_last_tile_apart", (tiles,), {}), cast=False)
 
-    def split(self, loop: Any, factor: int, **names: Any) -> Schedule:
-        """Split a loop by ``factor`` into two: ``loop.outer`` and ``loop.inner``."""
+    def split(
+        self,
+        loop: Any,
+        factor: int,
+        *,
+        tail: Literal["guard", "peel"] = "guard",
+        **names: Any,
+    ) -> Schedule:
+        """Split a loop by ``factor`` into two: ``loop.outer`` and ``loop.inner``.
+
+        ``tail="guard"`` (default) guards the inner tile loop against the
+        domain bound. ``tail="peel"`` splits off the final partial tile so the
+        main bulk loop runs unguarded full tiles of width ``factor`` followed
+        by a peeled remainder loop.
+        """
         if names:
             shown = (
                 [repr(loop)]
@@ -130,15 +152,29 @@ class _ScheduleLoopMixin:
                 f"split() takes no {given}: the loops a split makes are the "
                 f"handle's, {path}.outer and {path}.inner"
             )
+        _check_tail(tail, f"split({loop!r}, {factor}, tail={tail!r})")
         if isinstance(loop, Loop) and loop.sums and not loop.part:
+            if tail == "peel":
+                raise ValueError(
+                    f"split({loop!r}, {factor}, tail='peel'): tail='peel' applies to "
+                    "statement loops, not split_sums over a reduction handle"
+                )
             return self._split_sums(loop, factor)
         if isinstance(loop, _Several) and loop.lanes:
             out = self
             for one in self._lane_handles(loop):
-                out = out.split(one, factor)
+                out = out.split(one, factor, tail=tail)
             return out
-        text = f"split({loop!r}, {factor})"
-        recipe = ("split", (loop, factor), {})
+        text = (
+            f"split({loop!r}, {factor}, tail='peel')"
+            if tail == "peel"
+            else f"split({loop!r}, {factor})"
+        )
+        recipe: tuple[str, tuple, dict[str, Any]] = (
+            ("split", (loop, factor), {"tail": "peel"})
+            if tail == "peel"
+            else ("split", (loop, factor), {})
+        )
         iname = self._loop(loop, text)
         inner = f"{iname}_inner"
         outer = f"{iname}_outer"
@@ -146,7 +182,9 @@ class _ScheduleLoopMixin:
             (iname,), text, "split it before tagging the loops it makes"
         )
         if iname in self._reductions:
-            return self._split_reduction(iname, factor, inner, outer, text, recipe)
+            return self._split_reduction(
+                iname, factor, inner, outer, text, recipe, tail=tail
+            )
         _check_factor(factor)
         mapping = _reindexing(
             (iname,),
@@ -157,6 +195,8 @@ class _ScheduleLoopMixin:
             mapping, text, recipe, {iname: (outer, inner)}
         )
         if shared is not None:
+            if tail == "peel":
+                return shared._last_tile_apart(loop.outer)
             return shared
         draft = self._draft()
         self._check_new_names(draft, (outer, inner), (iname,), text)
@@ -173,6 +213,12 @@ class _ScheduleLoopMixin:
                 inner_iname=inner,
                 outer_iname=outer,
             )
+            if tail == "peel":
+                from loopty.schedule.buildable import _last_iteration_apart
+
+                apart = _last_iteration_apart(draft.kernel, outer)
+                if apart is not None:
+                    draft.kernel = apart
         return self._commit(draft, text, recipe)
 
     def _reindex_into(
@@ -417,6 +463,8 @@ class _ScheduleLoopMixin:
         outer: str,
         text: str,
         recipe: tuple[str, tuple, dict],
+        *,
+        tail: Literal["guard", "peel"] = "guard",
     ) -> Schedule:
         """Split a reduction iname: the instances are untouched, the sum is not."""
         _check_factor(factor)
@@ -448,6 +496,12 @@ class _ScheduleLoopMixin:
                 inner_iname=inner,
                 outer_iname=outer,
             )
+            if tail == "peel":
+                from loopty.schedule.buildable import _last_iteration_apart
+
+                apart = _last_iteration_apart(draft.kernel, outer)
+                if apart is not None:
+                    draft.kernel = apart
         return self._commit(draft, text, recipe)
 
     def interchange(self, *loops: Any, accumulate: bool = False) -> Schedule:
@@ -678,12 +732,44 @@ class _ScheduleLoopMixin:
         self,
         first: Any,
         second: Any,
-        first_factor: int,
-        second_factor: int,
+        first_factor: int | None = None,
+        second_factor: int | None = None,
+        *,
+        tail: Literal["guard", "peel"] = "guard",
     ) -> Schedule:
-        """Split two loops and interchange the pieces, tiling the nest."""
-        text = f"tile({first!r}, {second!r}, {first_factor}, {second_factor})"
-        recipe = ("tile", (first, second, first_factor, second_factor), {})
+        """Tile one loop (``tile(i, ti)``) or two loops (``tile(i, j, ti, tj)``).
+
+        ``tail="guard"`` (default) guards inner tile loops against domain bounds.
+        ``tail="peel"`` separates the final partial tile(s) so the bulk tiles
+        execute unguarded constant-trip-count inner loops followed by peeled
+        remainder loop(s).
+        """
+        _check_tail(tail, f"tile({first!r}, {second!r}, ..., tail={tail!r})")
+        if first_factor is None and second_factor is None:
+            if isinstance(second, int) and not isinstance(second, bool):
+                token = _REPLAYED_AT.set(_called_at())
+                try:
+                    return self.split(first, second, tail=tail)
+                finally:
+                    _REPLAYED_AT.reset(token)
+            raise TypeError(
+                "tile() takes either (loop, factor) for 1D tiling or "
+                "(first, second, first_factor, second_factor) for 2D tiling"
+            )
+        if first_factor is None or second_factor is None:
+            raise TypeError(
+                "2D tile() requires both first_factor and second_factor"
+            )
+        text = (
+            f"tile({first!r}, {second!r}, {first_factor}, {second_factor}, tail='peel')"
+            if tail == "peel"
+            else f"tile({first!r}, {second!r}, {first_factor}, {second_factor})"
+        )
+        recipe: tuple[str, tuple, dict[str, Any]] = (
+            ("tile", (first, second, first_factor, second_factor), {"tail": "peel"})
+            if tail == "peel"
+            else ("tile", (first, second, first_factor, second_factor), {})
+        )
         names = [self._loop(first, text), self._loop(second, text)]
         for name in names:
             if name not in self._order:
@@ -729,6 +815,10 @@ class _ScheduleLoopMixin:
                 },
             )
             if shared is not None:
+                if tail == "peel":
+                    return shared._last_tile_apart(first.outer)._last_tile_apart(
+                        second.outer
+                    )
                 return shared
         self._reindex_into(
             draft,
@@ -760,6 +850,12 @@ class _ScheduleLoopMixin:
                     inner_iname=inner,
                     outer_iname=outer,
                 )
+                if tail == "peel":
+                    from loopty.schedule.buildable import _last_iteration_apart
+
+                    apart = _last_iteration_apart(draft.kernel, outer)
+                    if apart is not None:
+                        draft.kernel = apart
         wanted = [outer_first, outer_second, inner_first, inner_second]
         positions = sorted(draft.order.index(iname) for iname in wanted)
         for position, iname in zip(positions, wanted, strict=True):

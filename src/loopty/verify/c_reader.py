@@ -375,6 +375,11 @@ _GCC_OFF = (
     '#pragma GCC optimize ("fp-contract=off")\n'
     "#endif\n"
 )
+_GCC_LAST_TILE = (
+    "#if defined(__GNUC__) && !defined(__clang__)\n"
+    '#pragma GCC diagnostic ignored "-Wstringop-overflow"\n'
+    "#endif\n"
+)
 _C99_OFF = "#pragma STDC FP_CONTRACT OFF\n"
 
 
@@ -385,6 +390,10 @@ def _blank(text: str, start: int, end: int) -> str:
 def _without_preprocessor(text: str) -> tuple[str, set[str], bool]:
     """The text without its ``#`` lines, the names they define, and contraction."""
     known: set[str] = set()
+    # Strip the GCC diagnostic pragma emitted for peeled final tiles first,
+    # since loopy's preamble ordering can place it inside the floor-div macro block.
+    while (at := text.find(_GCC_LAST_TILE)) >= 0:
+        text = _blank(text, at, at + len(_GCC_LAST_TILE))
     start = text.find("#define LOOPY_CALL_WITH_INTEGER_TYPES")
     last = "#undef LOOPY_CALL_WITH_INTEGER_TYPES"
     if start >= 0 and (end := text.find(last, start)) >= 0:

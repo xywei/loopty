@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import threading
 import weakref
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -440,7 +441,15 @@ class _ScheduleCompileMixin:
         if "_c_ozaki_lowering_cached" in self.__dict__:
             return self.__dict__["_c_ozaki_lowering_cached"]
         origin = getattr(self._source, "_origin", None)
-        origin_term = getattr(origin, "term", None) if origin is not None else None
+        origin_term = None
+        if origin is not None:
+            unbound_consts = getattr(origin, "unbound_const_params", None) or {}
+            has_req_const = any(
+                default is inspect.Parameter.empty
+                for _spec, default in unbound_consts.values()
+            )
+            if not has_req_const:
+                origin_term = getattr(origin, "term", None)
         from loopty.backends.c_isa_simd import detect_c_ozaki_sliced_term
 
         low = detect_c_ozaki_sliced_term(self._term, origin_term=origin_term)
@@ -1047,28 +1056,31 @@ class _ScheduleCompileMixin:
 
     def batch(
         self,
-        axis_name: str,
-        size_sym: Any,
+        axis_name_or_size: Any,
+        size_sym: Any = None,
         *,
-        layout: str = "trailing",
+        axis_name: str | None = None,
+        layout: str | None = None,
+        axis: int | None = None,
         shared_arrays: Iterable[Any] | None = None,
+        batched_args: Iterable[Any] | None = None,
     ) -> Schedule:
-        """Lift this schedule by a new batch axis ``axis_name: Fin[size_sym]``.
+        """Lift this schedule by a batch axis (``batch(n_rhs)`` or ``batch('r', K)``).
 
-        The kernel then computes ``size_sym`` right-hand sides in one call. The
-        arrays in ``shared_arrays`` keep their shape, and every other one gets the
-        axis, last or, with ``layout="leading"``, first. Without ``shared_arrays``
-        the index arrays, the row lengths and the operators are shared, and
-        ``source.shared_arrays`` says which those are.
+        Supports ``batch('rhs', K, layout='trailing'|'leading', shared_arrays=...)``
+        and the concise ``batch(n_rhs, batched_args=..., axis=-1|0)`` form.
         """
         from loopty.schedule.batch_lift import batch_schedule
 
         return batch_schedule(
             self,
-            axis_name,
+            axis_name_or_size,
             size_sym,
+            axis_name=axis_name,
             layout=layout,
+            axis=axis,
             shared_arrays=shared_arrays,
+            batched_args=batched_args,
         )
 
     def split_complex(self) -> Schedule:

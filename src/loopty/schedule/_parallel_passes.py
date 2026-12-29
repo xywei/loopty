@@ -958,6 +958,10 @@ class _ScheduleParallelMixin:
             recipe=("parallel", (loop,), {}),
         )
 
+    def parallelize(self, loop: Any) -> Schedule:
+        """Ergonomic alias of :meth:`parallel`."""
+        return self.parallel(loop)
+
     def simd(self, loop: Any) -> Schedule:
         """Run a loop's iterations in the host's vector lanes: ``simd(k.b)``."""
         if isinstance(loop, Mapping):

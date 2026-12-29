@@ -94,7 +94,16 @@ def made_kernel(
         "module": getattr(origin, "module", ""),
         **more,
     }
-    own = getattr(origin, "term", None) is term
+    own = getattr(origin, "_term", None) is term
+    if not own and origin is not None:
+        import inspect as _inspect
+
+        unbound_consts = getattr(origin, "unbound_const_params", None) or {}
+        if not any(
+            default is _inspect.Parameter.empty
+            for _spec, default in unbound_consts.values()
+        ):
+            own = getattr(origin, "term", None) is term
     return TermKernel(term if own else _checked(term), **said)
 
 

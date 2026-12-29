@@ -61,6 +61,11 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
         extra_locals = getattr(kernel_obj, "_annotation_locals", None)
         if isinstance(extra_locals, Mapping):
             self.ns.update(extra_locals)
+        self.const_values: dict[str, Any] = {}
+        eff_const_fn = getattr(kernel_obj, "_effective_const_values", None)
+        if callable(eff_const_fn):
+            self.const_values = dict(eff_const_fn())
+            self.ns.update(self.const_values)
         self.out_param_for_array_return = out_param_for_array_return
 
         self.vars_scope: dict[str, LIRType] = {}
@@ -86,12 +91,114 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
             ):
                 return cand
 
+    def _eval_static_const(self, node: ast.AST) -> tuple[bool, Any]:
+        """Evaluate ``node`` at lowering time if it uses only ``Const`` values."""
+        if not self.const_values:
+            return False, None
+        return self._eval_static_expr(node)
+
+    def _eval_static_expr(self, node: ast.AST) -> tuple[bool, Any]:
+        if isinstance(node, ast.Constant):
+            return True, node.value
+        if isinstance(node, ast.Name):
+            if node.id in self.const_values:
+                return True, self.const_values[node.id]
+            return False, None
+        if isinstance(node, ast.UnaryOp):
+            ok, val = self._eval_static_expr(node.operand)
+            if not ok:
+                return False, None
+            if isinstance(node.op, ast.Not):
+                return True, not val
+            if isinstance(node.op, ast.USub):
+                return True, -val
+            if isinstance(node.op, ast.UAdd):
+                return True, +val
+            return False, None
+        if isinstance(node, ast.BoolOp):
+            if isinstance(node.op, ast.And):
+                last: Any = True
+                for v in node.values:
+                    ok, val = self._eval_static_expr(v)
+                    if not ok:
+                        return False, None
+                    last = val
+                    if not val:
+                        return True, val
+                return True, last
+            if isinstance(node.op, ast.Or):
+                last = False
+                for v in node.values:
+                    ok, val = self._eval_static_expr(v)
+                    if not ok:
+                        return False, None
+                    last = val
+                    if val:
+                        return True, val
+                return True, last
+            return False, None
+        if isinstance(node, ast.BinOp):
+            ok_l, lv = self._eval_static_expr(node.left)
+            ok_r, rv = self._eval_static_expr(node.right)
+            if not (ok_l and ok_r):
+                return False, None
+            if isinstance(node.op, ast.Add):
+                return True, lv + rv
+            if isinstance(node.op, ast.Sub):
+                return True, lv - rv
+            if isinstance(node.op, ast.Mult):
+                return True, lv * rv
+            if isinstance(node.op, ast.FloorDiv) and rv != 0:
+                return True, lv // rv
+            if isinstance(node.op, ast.Mod) and rv != 0:
+                return True, lv % rv
+            return False, None
+        if isinstance(node, ast.Compare):
+            ok_l, lv = self._eval_static_expr(node.left)
+            if not ok_l:
+                return False, None
+            cur = lv
+            for op, comp in zip(node.ops, node.comparators, strict=True):
+                ok_r, rv = self._eval_static_expr(comp)
+                if not ok_r:
+                    return False, None
+                if isinstance(op, ast.Eq):
+                    res = cur == rv
+                elif isinstance(op, ast.NotEq):
+                    res = cur != rv
+                elif isinstance(op, ast.Lt):
+                    res = cur < rv
+                elif isinstance(op, ast.LtE):
+                    res = cur <= rv
+                elif isinstance(op, ast.Gt):
+                    res = cur > rv
+                elif isinstance(op, ast.GtE):
+                    res = cur >= rv
+                elif isinstance(op, ast.In):
+                    res = cur in rv
+                elif isinstance(op, ast.NotIn):
+                    res = cur not in rv
+                else:
+                    return False, None
+                if not res:
+                    return True, False
+                cur = rv
+            return True, True
+        return False, None
+
     def _collect_mutated_buffers(
         self, stmts: Sequence[ast.stmt]
     ) -> set[str]:
         """Conservatively collect buffer names written anywhere in ``stmts``."""
         written: set[str] = set()
-        for node in ast.walk(self.func_node):
+
+        def _scan(node: ast.AST) -> None:
+            if isinstance(node, ast.If):
+                ok, val = self._eval_static_const(node.test)
+                if ok:
+                    for sub in node.body if bool(val) else node.orelse:
+                        _scan(sub)
+                    return
             if isinstance(node, ast.Assign):
                 for tgt in node.targets:
                     if isinstance(tgt, ast.Subscript) and isinstance(
@@ -138,6 +245,11 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
                                 bnm = self._extract_buffer_arg_name(kw.value)
                                 if bnm is not None:
                                     written.add(bnm)
+            for child in ast.iter_child_nodes(node):
+                _scan(child)
+
+        for st in stmts:
+            _scan(st)
         return written
 
     def _callee_written_params(self, callee: Any) -> set[str]:
@@ -199,9 +311,13 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
                     if st.orelse:
                         _walk(st.orelse, in_cf=True)
                 elif isinstance(st, ast.If):
-                    _walk(st.body, in_cf=True)
-                    if st.orelse:
-                        _walk(st.orelse, in_cf=True)
+                    ok, val = self._eval_static_const(st.test)
+                    if ok:
+                        _walk(st.body if bool(val) else st.orelse, in_cf=in_cf)
+                    else:
+                        _walk(st.body, in_cf=True)
+                        if st.orelse:
+                            _walk(st.orelse, in_cf=True)
                 elif isinstance(st, ast.With):
                     _walk(st.body, in_cf=in_cf)
 
@@ -285,7 +401,13 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
         declared_param_names: set[str] = set()
         param_scalars: set[str] = set()
 
+        from loopty.ir.specialize import ConstSpec
+
         for pname in sig.parameters:
+            if pname in self.const_values or isinstance(
+                raw_anns.get(pname), ConstSpec
+            ):
+                continue
             declared_param_names.add(pname)
             typ = arg_types.get(pname, raw_anns.get(pname))
             if isinstance(typ, (ArrType, ArrSpec)):
@@ -583,6 +705,10 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
         return LIRWhile(cond=cond, body=body)
 
     def _lower_if(self, stmt: ast.If) -> list[LIRStmt]:
+        ok, val = self._eval_static_const(stmt.test)
+        if ok:
+            branch = stmt.body if bool(val) else stmt.orelse
+            return list(self._lower_block(branch, top_level=False)) if branch else []
         pre: list[LIRStmt] = []
         cond = self._coerce_bool(self._lower_expr(stmt.test, pre))
         then_body = self._lower_block(stmt.body, top_level=False)

@@ -133,11 +133,12 @@ class _Around:
 
 @dataclass(frozen=True, eq=False)
 class _Statement:
-    """An instruction of the kernel, once for each copy unrolling makes of it."""
+    """An instruction of the kernel per unrolled/slab-split copy."""
 
     insn: Any
     loops: tuple[_Around, ...]
     fixed: Mapping[str, int]
+    slabs: tuple[tuple[str, str, int, int], ...] = ()
 
 
 #: More cells than any machine has bytes to address. No size of an array in memory,
@@ -213,7 +214,11 @@ class _Scheduled:
         return list(self._copies(tree, (), {}))
 
     def _copies(
-        self, tree: Sequence[Any], loops: tuple[_Around, ...], fixed: dict[str, int]
+        self,
+        tree: Sequence[Any],
+        loops: tuple[_Around, ...],
+        fixed: dict[str, int],
+        slabs: tuple[tuple[str, str, int, int], ...] = (),
     ) -> Iterator[_Statement]:
         from loopy.kernel.data import (
             ConcurrentTag,
@@ -224,17 +229,38 @@ class _Scheduled:
 
         for item in tree:
             if not isinstance(item, tuple):
-                yield _Statement(item, loops, fixed)
+                yield _Statement(item, loops, fixed, slabs)
                 continue
             iname, inside = item
             tags = self.kernel.inames[iname].tags
             if filter_iname_tags_by_type(tags, (UnrollTag, UnrolledIlpTag)):
                 for value in self._values(iname):
-                    yield from self._copies(inside, loops, {**fixed, iname: value})
+                    yield from self._copies(
+                        inside, loops, {**fixed, iname: value}, slabs
+                    )
             elif filter_iname_tags_by_type(tags, ConcurrentTag):
                 raise _NotTaken(f"the loop {iname} runs in parallel: {sorted(tags)}")
             else:
-                yield from self._copies(inside, (*loops, _Around(iname)), fixed)
+                inc = self.kernel.iname_slab_increments.get(iname, (0, 0))
+                if inc != (0, 0):
+                    start_inc, stop_inc = inc
+                    parts: list[str] = []
+                    if start_inc > 0:
+                        parts.append("initial")
+                    parts.append("bulk")
+                    if stop_inc > 0:
+                        parts.append("final")
+                    for kind in parts:
+                        yield from self._copies(
+                            inside,
+                            (*loops, _Around(iname)),
+                            fixed,
+                            (*slabs, (iname, kind, start_inc, stop_inc)),
+                        )
+                else:
+                    yield from self._copies(
+                        inside, (*loops, _Around(iname)), fixed, slabs
+                    )
 
     def _values(self, iname: str) -> range:
         """The values of an unrolled loop."""
@@ -260,6 +286,8 @@ class _Scheduled:
                 f"{statement.insn.id} is scheduled inside other loops than its own"
             )
         points = as_isl_set(self.kernel.get_inames_domain(frozenset(within)))
+        for iname, kind, start_inc, stop_inc in statement.slabs:
+            points = self._apply_slab(points, iname, kind, start_inc, stop_inc)
         for iname, value in statement.fixed.items():
             at = points.find_dim_by_name(isl.dim_type.set, iname)
             points = points.fix_val(isl.dim_type.set, at, value)
@@ -272,6 +300,80 @@ class _Scheduled:
         for k in range(len(order)):
             points = points.set_dim_name(isl.dim_type.set, k, f"L{k}")
         return points.reset_tuple_id() if points.has_tuple_id() else points
+
+    def _apply_slab(
+        self,
+        points: isl.Set,
+        iname: str,
+        kind: str,
+        start_inc: int,
+        stop_inc: int,
+    ) -> isl.Set:
+        """Restrict ``points`` to loopy's initial/bulk/final slab for ``iname``."""
+        bounds = self.kernel.get_iname_bounds(iname)
+        lo_raw = isl.PwAff(str(bounds.lower_bound_pw_aff))
+        hi_raw = isl.PwAff(str(bounds.upper_bound_pw_aff))
+        points = points.align_params(lo_raw.get_space()).align_params(
+            hi_raw.get_space()
+        )
+        lo = lo_raw.align_params(points.get_space())
+        hi = hi_raw.align_params(points.get_space())
+        at = points.find_dim_by_name(isl.dim_type.set, iname)
+        if at < 0:
+            return points
+        space = points.get_space()
+        var_aff = isl.PwAff.from_aff(
+            isl.Aff.var_on_domain(
+                isl.LocalSpace.from_space(space), isl.dim_type.set, at
+            )
+        )
+
+        # Lift lo/hi from parameter space (possibly with parent inames) into points.
+        def _lift(pa: isl.PwAff) -> isl.PwAff:
+            if pa.dim(isl.dim_type.in_) == 0:
+                p_map = isl.Map.from_domain_and_range(
+                    isl.Set.universe(space), isl.Set.universe(pa.domain().get_space())
+                )
+                return pa.pullback_pw_multi_aff(isl.PwMultiAff.from_map(p_map))
+            p_in_names = [
+                pa.get_dim_name(isl.dim_type.in_, k)
+                for k in range(pa.dim(isl.dim_type.in_))
+            ]
+            ls = isl.LocalSpace.from_space(space)
+            affs = []
+            for nm in p_in_names:
+                s_idx = points.find_dim_by_name(isl.dim_type.set, nm)
+                if s_idx >= 0:
+                    affs.append(isl.Aff.var_on_domain(ls, isl.dim_type.set, s_idx))
+                else:
+                    p_idx = points.find_dim_by_name(isl.dim_type.param, nm)
+                    affs.append(isl.Aff.var_on_domain(ls, isl.dim_type.param, p_idx))
+            pma = isl.PwMultiAff.from_multi_aff(
+                isl.MultiAff.from_aff_list(
+                    space.map_from_domain_and_range(pa.domain().get_space()),
+                    affs,
+                )
+            )
+            return pa.pullback_pw_multi_aff(pma)
+
+        lo_lifted = _lift(lo)
+        hi_lifted = _lift(hi)
+        one = isl.PwAff.from_aff(
+            isl.Aff.zero_on_domain(isl.LocalSpace.from_space(space)).add_constant_val(1)
+        )
+        start_pw = lo_lifted + one.scale_val(isl.Val(start_inc))
+        stop_pw = hi_lifted - one.scale_val(isl.Val(stop_inc))
+        if kind == "initial":
+            slab_set = var_aff.ge_set(lo_lifted) & var_aff.lt_set(start_pw)
+        elif kind == "bulk":
+            slab_set = var_aff.ge_set(start_pw) & var_aff.le_set(stop_pw)
+        else:
+            slab_set = (
+                var_aff.ge_set(start_pw)
+                & var_aff.gt_set(stop_pw)
+                & var_aff.le_set(hi_lifted)
+            )
+        return points.intersect(slab_set)
 
     # {{{ expressions
 
