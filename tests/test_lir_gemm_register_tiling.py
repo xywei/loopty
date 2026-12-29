@@ -496,12 +496,14 @@ def test_3lvl_4x12_gemm_live_lean_l2_certified_and_lir_compiled() -> None:
 
 
 def test_zero_loopy_ast_and_subprocess_register_tiled_gemm(tmp_path: Path) -> None:
+    lir_files = sorted((REPO_SRC / "loopty/ir/lir").rglob("*.py"))
+    assert lir_files, "Expected lir package files"
     emitters_files = sorted(
         (REPO_SRC / "loopty/backends/lir_emitters").rglob("*.py")
     )
     assert emitters_files, "Expected lir_emitters package files"
     for path in (
-        REPO_SRC / "loopty/ir/lir.py",
+        *lir_files,
         REPO_SRC / "loopty/backends/lir_lower.py",
         *emitters_files,
     ):

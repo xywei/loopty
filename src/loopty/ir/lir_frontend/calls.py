@@ -1,0 +1,335 @@
+# SPDX-License-Identifier: MIT
+"""Sub-``@kernel`` call and array-allocation lowering mixin for ``_ASTToLIRLowerer``."""
+
+from __future__ import annotations
+
+import ast
+import inspect
+from typing import TYPE_CHECKING, Any
+
+from loopty.ir.lir import (
+    F64,
+    AddressSpace,
+    LIRAffineRegion,
+    LIRAlloc,
+    LIRConst,
+    LIRExpr,
+    LIRKernel,
+    LIRKernelCall,
+    LIRStmt,
+    LIRType,
+    LIRVar,
+)
+
+from .types import _axis_expr_to_lir, _BufMeta, _sort_to_lir_type
+
+if TYPE_CHECKING:
+    from .detect import LIRLoweredKernel
+
+
+class _CallLoweringMixin:
+    """Sub-kernel call and array-allocation lowering methods."""
+
+    if TYPE_CHECKING:
+        ns: dict[str, Any]
+        vars_scope: dict[str, LIRType]
+        bufs_scope: dict[str, _BufMeta]
+        callees: dict[str, LIRKernel]
+        stage_callees: list[tuple[str, str]]
+        body_local_names: list[str]
+
+        def _lower_expr(self, node: ast.AST, pre: list[LIRStmt]) -> LIRExpr: ...
+        def _coerce_int(self, expr: LIRExpr) -> LIRExpr: ...
+        def _coerce_to(self, expr: LIRExpr, target: LIRType) -> LIRExpr: ...
+
+    # -------------------------------------------------------------------
+    # Sub-@kernel Call Lowering
+    # -------------------------------------------------------------------
+
+    def _callee_returns_array(self, callee: Any) -> bool:
+        from loopty.ir.arr import ArrSpec
+        from loopty.ir.term import ArrType
+
+        ret = getattr(callee, "annotations", {}).get("return")
+        return isinstance(ret, (ArrSpec, ArrType))
+
+    def _lower_callee(
+        self,
+        callee: Any,
+        *,
+        out_param: tuple[str, LIRType, tuple[LIRExpr, ...]] | None = None,
+    ) -> LIRLoweredKernel:
+        from .lowerer import lower_kernel_ast_to_lir
+
+        lowered = lower_kernel_ast_to_lir(
+            callee, out_param_for_array_return=out_param
+        )
+        for sub in lowered.callees:
+            self.callees.setdefault(sub.name, sub)
+        self.callees[lowered.kernel.name] = lowered.kernel
+        return lowered
+
+    def _bind_callee_args(
+        self,
+        callee: Any,
+        callee_lir: LIRKernel,
+        call_node: ast.Call,
+        pre: list[LIRStmt],
+        *,
+        extra_out_buf: str | None = None,
+    ) -> tuple[LIRExpr | str, ...]:
+        sig = inspect.signature(callee.fn)
+        py_param_names = list(sig.parameters.keys())
+        bound_ast: dict[str, ast.AST] = {}
+        for pos, arg in enumerate(call_node.args):
+            if pos < len(py_param_names):
+                bound_ast[py_param_names[pos]] = arg
+        for kw in call_node.keywords:
+            if kw.arg is not None:
+                bound_ast[kw.arg] = kw.value
+
+        # Collect passed buffer shapes to infer implicit size parameters.
+        inferred_sizes: dict[str, LIRExpr] = {}
+        passed_bufs: dict[str, _BufMeta] = {}
+        for p in callee_lir.params:
+            if not p.is_buffer:
+                continue
+            if p.name in bound_ast and isinstance(bound_ast[p.name], ast.Name):
+                bname = bound_ast[p.name].id
+                if bname in self.bufs_scope:
+                    passed_bufs[p.name] = self.bufs_scope[bname]
+                    for ax, dim_expr in enumerate(p.shape):
+                        if (
+                            isinstance(dim_expr, LIRVar)
+                            and ax < len(self.bufs_scope[bname].shape)
+                        ):
+                            inferred_sizes.setdefault(
+                                dim_expr.name, self.bufs_scope[bname].shape[ax]
+                            )
+
+        args_out: list[LIRExpr | str] = []
+        for p in callee_lir.params:
+            if extra_out_buf is not None and p.name == "__out":
+                args_out.append(extra_out_buf)
+                continue
+            if p.is_buffer:
+                node = bound_ast.get(p.name)
+                if not isinstance(node, ast.Name) or node.id not in self.bufs_scope:
+                    raise ValueError(
+                        f"Sub-kernel {callee_lir.name!r} buffer parameter {p.name!r} "
+                        f"must be passed a buffer name, got {node!r}"
+                    )
+                args_out.append(node.id)
+            else:
+                if p.name in bound_ast:
+                    expr = self._coerce_to(
+                        self._lower_expr(bound_ast[p.name], pre), p.dtype
+                    )
+                    args_out.append(expr)
+                elif p.name in inferred_sizes:
+                    args_out.append(self._coerce_to(inferred_sizes[p.name], p.dtype))
+                elif p.name in self.vars_scope:
+                    var_e = LIRVar(p.name, self.vars_scope[p.name])
+                    args_out.append(self._coerce_to(var_e, p.dtype))
+                else:
+                    raise ValueError(
+                        f"Sub-kernel {callee_lir.name!r} missing argument {p.name!r}"
+                    )
+        return tuple(args_out)
+
+    def _lower_void_subkernel_call(
+        self,
+        callee: Any,
+        call_node: ast.Call,
+        *,
+        top_level: bool,
+    ) -> list[LIRStmt]:
+        lowered = self._lower_callee(callee)
+        pre: list[LIRStmt] = []
+        call_args = self._bind_callee_args(callee, lowered.kernel, call_node, pre)
+        call_stmt = LIRKernelCall(
+            callee=lowered.kernel.name,
+            args=call_args,
+            is_outlined_region=False,
+        )
+        if top_level:
+            stage_name = self._unique_stage_name(lowered.kernel.name)
+            self.stage_callees.append((stage_name, lowered.kernel.name))
+            return [
+                *pre,
+                LIRAffineRegion(
+                    name=stage_name,
+                    body=(call_stmt,),
+                    anchor_kind="callee",
+                ),
+            ]
+        return [*pre, call_stmt]
+
+    def _lower_array_returning_call(
+        self,
+        target_name: str,
+        callee: Any,
+        call_node: ast.Call,
+        *,
+        top_level: bool,
+    ) -> list[LIRStmt]:
+        from loopty.ir.arr import ArrSpec
+        from loopty.ir.term import ArrType
+
+        ret_ann = getattr(callee, "annotations", {}).get("return")
+        assert isinstance(ret_ann, (ArrSpec, ArrType))
+        ret_dt = _sort_to_lir_type(ret_ann.dtype)
+        ret_size_refs: set[str] = set()
+        ret_shape_callee = tuple(
+            _axis_expr_to_lir(ax, ret_size_refs) for ax in ret_ann.axes
+        )
+        lowered = self._lower_callee(
+            callee, out_param=("__out", ret_dt, ret_shape_callee)
+        )
+        pre: list[LIRStmt] = []
+
+        # Map callee shape vars to caller expressions via passed arguments.
+        sig = inspect.signature(callee.fn)
+        py_params = list(sig.parameters.keys())
+        callee_arg_types = dict(getattr(callee, "arg_types", {}))
+        subst_map: dict[str, LIRExpr] = {}
+        for pos, arg in enumerate(call_node.args):
+            if pos >= len(py_params):
+                break
+            pname = py_params[pos]
+            if isinstance(arg, ast.Name) and arg.id in self.bufs_scope:
+                caller_shape = self.bufs_scope[arg.id].shape
+                ctyp = callee_arg_types.get(pname)
+                if isinstance(ctyp, (ArrType, ArrSpec)):
+                    for ax, cax in enumerate(ctyp.axes):
+                        sv: set[str] = set()
+                        cexpr = _axis_expr_to_lir(cax, sv)
+                        if isinstance(cexpr, LIRVar) and ax < len(caller_shape):
+                            subst_map[cexpr.name] = caller_shape[ax]
+            else:
+                subst_map[pname] = self._coerce_int(self._lower_expr(arg, pre))
+
+        caller_shape = tuple(
+            subst_map.get(d.name, d) if isinstance(d, LIRVar) else d
+            for d in ret_shape_callee
+        )
+
+        out_stmts: list[LIRStmt] = list(pre)
+        if target_name not in self.bufs_scope:
+            self.bufs_scope[target_name] = _BufMeta(
+                name=target_name,
+                dtype=ret_dt,
+                shape=caller_shape,
+                address_space=AddressSpace.PRIVATE,
+                readonly=False,
+            )
+            self.body_local_names.append(target_name)
+            out_stmts.append(
+                LIRAlloc(
+                    name=target_name,
+                    dtype=ret_dt,
+                    shape=caller_shape,
+                    address_space=AddressSpace.PRIVATE,
+                )
+            )
+
+        call_args = self._bind_callee_args(
+            callee, lowered.kernel, call_node, out_stmts, extra_out_buf=target_name
+        )
+        call_stmt = LIRKernelCall(
+            callee=lowered.kernel.name,
+            args=call_args,
+            is_outlined_region=False,
+        )
+        if top_level:
+            stage_name = self._unique_stage_name(lowered.kernel.name)
+            self.stage_callees.append((stage_name, lowered.kernel.name))
+            out_stmts.append(
+                LIRAffineRegion(
+                    name=stage_name,
+                    body=(call_stmt,),
+                    anchor_kind="callee",
+                )
+            )
+        else:
+            out_stmts.append(call_stmt)
+        return out_stmts
+
+    def _unique_stage_name(self, base: str) -> str:
+        existing = {s for s, _ in self.stage_callees}
+        if base not in existing:
+            return base
+        idx = 2
+        while f"{base}_{idx}" in existing:
+            idx += 1
+        return f"{base}_{idx}"
+
+    def _try_lower_array_alloc(
+        self, name: str, value: ast.AST, pre: list[LIRStmt]
+    ) -> LIRAlloc | None:
+        if not isinstance(value, ast.Call) or not isinstance(value.func, ast.Attribute):
+            return None
+        attr = value.func.attr
+        if attr not in ("zeros", "empty", "zeros_like"):
+            return None
+        if attr == "zeros_like" and len(value.args) == 1 and isinstance(
+            value.args[0], ast.Name
+        ):
+            src = self.bufs_scope.get(value.args[0].id)
+            if src is None:
+                return None
+            shape = src.shape
+            dtype = src.dtype
+        elif attr in ("zeros", "empty") and value.args:
+            shape_node = value.args[0]
+            if isinstance(shape_node, (ast.Tuple, ast.List)):
+                shape = tuple(
+                    self._coerce_int(self._lower_expr(e, pre))
+                    for e in shape_node.elts
+                )
+            else:
+                shape = (self._coerce_int(self._lower_expr(shape_node, pre)),)
+            dtype = F64
+            for kw in value.keywords:
+                if kw.arg == "dtype":
+                    dtype = self._resolve_dtype_ast(kw.value)
+        else:
+            return None
+
+        init_val: LIRExpr | None = None
+        if attr in ("zeros", "zeros_like"):
+            if dtype.is_complex:
+                init_val = LIRConst(0j, dtype)
+            elif dtype.is_int:
+                init_val = LIRConst(0, dtype)
+            elif dtype.is_bool:
+                init_val = LIRConst(False, dtype)
+            else:
+                init_val = LIRConst(0.0, dtype)
+
+        self.bufs_scope[name] = _BufMeta(
+            name=name,
+            dtype=dtype,
+            shape=shape,
+            address_space=AddressSpace.PRIVATE,
+            readonly=False,
+        )
+        self.body_local_names.append(name)
+        return LIRAlloc(
+            name=name,
+            dtype=dtype,
+            shape=shape,
+            address_space=AddressSpace.PRIVATE,
+            init=init_val,
+        )
+
+    def _resolve_dtype_ast(self, node: ast.AST) -> LIRType:
+        if isinstance(node, ast.Name) and node.id in self.ns:
+            return _sort_to_lir_type(self.ns[node.id])
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            base = self.ns.get(node.value.id)
+            if base is not None and hasattr(base, node.attr):
+                return _sort_to_lir_type(getattr(base, node.attr))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return LIRType.from_dtype(node.value)
+        return F64

@@ -223,7 +223,7 @@ def _make_lir_floordiv_kernel(name: str) -> LIRKernel:
 class TestZeroLoopyAndLazyExports:
     @pytest.mark.parametrize(
         "rel_path",
-        ["loopty/backends/aot", "loopty/ir/lir.py", "loopty/backends/lir_lower.py"],
+        ["loopty/backends/aot", "loopty/ir/lir", "loopty/backends/lir_lower.py"],
     )
     def test_ast_zero_loopy_imports(self, rel_path: str) -> None:
         target = REPO_SRC / rel_path

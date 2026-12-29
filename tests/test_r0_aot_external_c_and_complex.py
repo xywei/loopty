@@ -419,7 +419,7 @@ class TestZeroLoopyIsolation:
         "rel_path",
         [
             "loopty/backends/aot",
-            "loopty/ir/lir.py",
+            "loopty/ir/lir",
             "loopty/backends/lir_emitters",
         ],
     )

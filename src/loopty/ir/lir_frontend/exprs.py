@@ -1,0 +1,467 @@
+# SPDX-License-Identifier: MIT
+"""Expression lowering and type coercion mixin for ``_ASTToLIRLowerer``."""
+
+from __future__ import annotations
+
+import ast
+from typing import TYPE_CHECKING, Any
+
+from loopty.ir.lir import (
+    BOOL,
+    C64,
+    C128,
+    F32,
+    F64,
+    I32,
+    I64,
+    LIRBinary,
+    LIRCall,
+    LIRCast,
+    LIRConst,
+    LIRExpr,
+    LIRKernel,
+    LIRKernelCall,
+    LIRLoad,
+    LIRSelect,
+    LIRStmt,
+    LIRType,
+    LIRUnary,
+    LIRVar,
+)
+
+if TYPE_CHECKING:
+    from .detect import LIRLoweredKernel
+    from .types import _BufMeta
+
+
+class _ExprLoweringMixin:
+    """Expression lowering and type coercion methods mixed into ``_ASTToLIRLowerer``."""
+
+    if TYPE_CHECKING:
+        ns: dict[str, Any]
+        vars_scope: dict[str, LIRType]
+        bufs_scope: dict[str, _BufMeta]
+
+        def _fresh(self, stem: str) -> str: ...
+        def _resolve_callee_kernel(self, func_expr: ast.AST) -> Any | None: ...
+        def _lower_callee(
+            self,
+            callee: Any,
+            *,
+            out_param: tuple[str, LIRType, tuple[LIRExpr, ...]] | None = None,
+        ) -> LIRLoweredKernel: ...
+        def _bind_callee_args(
+            self,
+            callee: Any,
+            callee_lir: LIRKernel,
+            call_node: ast.Call,
+            pre: list[LIRStmt],
+            *,
+            extra_out_buf: str | None = None,
+        ) -> tuple[LIRExpr | str, ...]: ...
+
+    # -------------------------------------------------------------------
+    # Expression Lowering
+    # -------------------------------------------------------------------
+
+    def _lower_indices(
+        self, slice_node: ast.AST, pre: list[LIRStmt]
+    ) -> tuple[LIRExpr, ...]:
+        if isinstance(slice_node, ast.Tuple):
+            return tuple(
+                self._coerce_int(self._lower_expr(elt, pre)) for elt in slice_node.elts
+            )
+        return (self._coerce_int(self._lower_expr(slice_node, pre)),)
+
+    def _lower_expr(self, node: ast.AST, pre: list[LIRStmt]) -> LIRExpr:
+        if isinstance(node, ast.Constant):
+            v = node.value
+            if isinstance(v, bool):
+                return LIRConst(v, BOOL)
+            if isinstance(v, int):
+                return LIRConst(v, I64)
+            if isinstance(v, float):
+                return LIRConst(v, F64)
+            if isinstance(v, complex):
+                return LIRConst(v, C128)
+            raise ValueError(f"Unsupported constant literal {v!r} in @kernel")
+
+        if isinstance(node, ast.Name):
+            if node.id in self.vars_scope:
+                return LIRVar(node.id, self.vars_scope[node.id])
+            if node.id in self.ns:
+                val = self.ns[node.id]
+                if isinstance(val, bool):
+                    return LIRConst(val, BOOL)
+                if isinstance(val, int):
+                    return LIRConst(val, I64)
+                if isinstance(val, float):
+                    return LIRConst(val, F64)
+                if isinstance(val, complex):
+                    return LIRConst(val, C128)
+            raise ValueError(f"Undefined variable {node.id!r} in @kernel")
+
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
+            bname = node.value.id
+            bmeta = self.bufs_scope.get(bname)
+            if bmeta is None:
+                raise ValueError(f"Subscript of undefined buffer {bname!r}")
+            indices = self._lower_indices(node.slice, pre)
+            return LIRLoad(
+                buffer=bname,
+                indices=indices,
+                dtype=bmeta.dtype,
+                address_space=bmeta.address_space,
+            )
+
+        if isinstance(node, ast.Attribute):
+            if node.attr in ("real", "imag"):
+                inner = self._lower_expr(node.value, pre)
+                if inner.dtype.is_complex:
+                    return LIRUnary(node.attr, inner, inner.dtype.component_type)
+                return inner if node.attr == "real" else LIRConst(0.0, inner.dtype)
+            # Captured module constant like `math.pi` or `np.pi`.
+            if isinstance(node.value, ast.Name) and node.value.id in self.ns:
+                val = getattr(self.ns[node.value.id], node.attr, None)
+                if isinstance(val, (int, float, complex, bool)):
+                    return self._lower_expr(ast.Constant(value=val), pre)
+            raise ValueError(f"Unsupported attribute access: {ast.dump(node)}")
+
+        if isinstance(node, ast.UnaryOp):
+            operand = self._lower_expr(node.operand, pre)
+            if isinstance(node.op, ast.UAdd):
+                return operand
+            if isinstance(node.op, ast.USub):
+                return LIRUnary("-", operand, operand.dtype)
+            if isinstance(node.op, ast.Not):
+                return LIRUnary("!", self._coerce_bool(operand), BOOL)
+            raise ValueError(f"Unsupported unary op: {type(node.op)}")
+
+        if isinstance(node, ast.BinOp):
+            return self._lower_binop(node, pre)
+
+        if isinstance(node, ast.BoolOp):
+            op = "&&" if isinstance(node.op, ast.And) else "||"
+            acc = self._coerce_bool(self._lower_expr(node.values[0], pre))
+            for v in node.values[1:]:
+                rhs_b = self._coerce_bool(self._lower_expr(v, pre))
+                acc = LIRBinary(op, acc, rhs_b, BOOL)
+            return acc
+
+        if isinstance(node, ast.Compare):
+            return self._lower_compare(node, pre)
+
+        if isinstance(node, ast.IfExp):
+            cond = self._coerce_bool(self._lower_expr(node.test, pre))
+            tval = self._lower_expr(node.body, pre)
+            eval_ = self._lower_expr(node.orelse, pre)
+            common = self._promote_type(tval.dtype, eval_.dtype)
+            return LIRSelect(
+                cond,
+                self._coerce_to(tval, common),
+                self._coerce_to(eval_, common),
+                common,
+            )
+
+        if isinstance(node, ast.Call):
+            return self._lower_call_expr(node, pre)
+
+        raise ValueError(
+            f"Unsupported expression in @kernel LIR lowering: {ast.dump(node)}"
+        )
+
+    def _lower_binop(self, node: ast.BinOp, pre: list[LIRStmt]) -> LIRExpr:
+        left = self._lower_expr(node.left, pre)
+        right = self._lower_expr(node.right, pre)
+
+        if isinstance(node.op, ast.Pow):
+            if isinstance(right, LIRConst) and right.dtype.is_int and right.value == 2:
+                return LIRBinary("*", left, left, left.dtype)
+            dt = self._promote_float_type(left.dtype, right.dtype)
+            return LIRCall(
+                "pow",
+                (self._coerce_to(left, dt), self._coerce_to(right, dt)),
+                dt,
+            )
+
+        op_map = {
+            ast.Add: "+",
+            ast.Sub: "-",
+            ast.Mult: "*",
+            ast.Div: "/",
+            ast.FloorDiv: "//",
+            ast.Mod: "%",
+        }
+        op = op_map.get(type(node.op))
+        if op is None:
+            raise ValueError(f"Unsupported binary op: {type(node.op)}")
+
+        if op == "/":
+            if left.dtype.is_complex or right.dtype.is_complex:
+                common = self._promote_type(left.dtype, right.dtype)
+                return LIRBinary(
+                    "/",
+                    self._coerce_for_complex_op(left, common),
+                    self._coerce_for_complex_op(right, common),
+                    common,
+                )
+            dt = self._promote_float_type(left.dtype, right.dtype)
+            return LIRBinary(
+                "/", self._coerce_to(left, dt), self._coerce_to(right, dt), dt
+            )
+
+        if op in ("//", "%"):
+            return LIRBinary(op, self._coerce_int(left), self._coerce_int(right), I64)
+
+        common = self._promote_type(left.dtype, right.dtype)
+        if common.is_complex:
+            return LIRBinary(
+                op,
+                self._coerce_for_complex_op(left, common),
+                self._coerce_for_complex_op(right, common),
+                common,
+            )
+        return LIRBinary(
+            op,
+            self._coerce_to(left, common),
+            self._coerce_to(right, common),
+            common,
+        )
+
+    def _lower_compare(self, node: ast.Compare, pre: list[LIRStmt]) -> LIRExpr:
+        cmp_map = {
+            ast.Eq: "==",
+            ast.NotEq: "!=",
+            ast.Lt: "<",
+            ast.LtE: "<=",
+            ast.Gt: ">",
+            ast.GtE: ">=",
+        }
+        cur_left = self._lower_expr(node.left, pre)
+        clauses: list[LIRExpr] = []
+        for op_node, comp_node in zip(node.ops, node.comparators, strict=True):
+            op = cmp_map.get(type(op_node))
+            if op is None:
+                raise ValueError(f"Unsupported comparison op: {type(op_node)}")
+            cur_right = self._lower_expr(comp_node, pre)
+            common = self._promote_type(cur_left.dtype, cur_right.dtype)
+            clauses.append(
+                LIRBinary(
+                    op,
+                    self._coerce_to(cur_left, common),
+                    self._coerce_to(cur_right, common),
+                    BOOL,
+                )
+            )
+            cur_left = cur_right
+        acc = clauses[0]
+        for cl in clauses[1:]:
+            acc = LIRBinary("&&", acc, cl, BOOL)
+        return acc
+
+    def _lower_call_expr(self, node: ast.Call, pre: list[LIRStmt]) -> LIRExpr:
+        # 1. Method call `z.conjugate()`
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "conjugate":
+            val = self._lower_expr(node.func.value, pre)
+            if val.dtype.is_complex:
+                return LIRUnary("conj", val, val.dtype)
+            return val
+
+        # 2. Sub-`@kernel` scalar-returning call (inner-loop subroutine!).
+        callee = self._resolve_callee_kernel(node.func)
+        if callee is not None:
+            lowered = self._lower_callee(callee)
+            if lowered.kernel.return_type is None:
+                raise ValueError(
+                    f"Sub-kernel {callee.__name__!r} has no return value and cannot "
+                    "be used inside an expression"
+                )
+            call_args = self._bind_callee_args(callee, lowered.kernel, node, pre)
+            res_var = self._fresh(f"call_{lowered.kernel.name}")
+            ret_dt = lowered.kernel.return_type
+            pre.append(
+                LIRKernelCall(
+                    callee=lowered.kernel.name,
+                    args=call_args,
+                    result=res_var,
+                    result_dtype=ret_dt,
+                )
+            )
+            self.vars_scope[res_var] = ret_dt
+            return LIRVar(res_var, ret_dt)
+
+        # 3. Builtin / math / numpy intrinsics.
+        fname: str | None = None
+        if isinstance(node.func, ast.Name):
+            fname = node.func.id
+        elif isinstance(node.func, ast.Attribute):
+            fname = node.func.attr
+
+        args = [self._lower_expr(a, pre) for a in node.args]
+
+        if fname in ("float", "float64"):
+            return self._coerce_to(args[0], F64)
+        if fname == "float32":
+            return self._coerce_to(args[0], F32)
+        if fname in ("int", "int64"):
+            return self._coerce_to(args[0], I64)
+        if fname == "int32":
+            return self._coerce_to(args[0], I32)
+        if fname in ("complex", "cmplx", "complex128"):
+            re_e = self._coerce_to(args[0], F64)
+            im_e = (
+                self._coerce_to(args[1], F64)
+                if len(args) > 1
+                else LIRConst(0.0, F64)
+            )
+            return LIRCall("cmplx", (re_e, im_e), C128)
+        if fname == "complex64":
+            re_e = self._coerce_to(args[0], F32)
+            im_e = (
+                self._coerce_to(args[1], F32)
+                if len(args) > 1
+                else LIRConst(0.0, F32)
+            )
+            return LIRCall("cmplx", (re_e, im_e), C64)
+        if fname == "conj":
+            return (
+                LIRUnary("conj", args[0], args[0].dtype)
+                if args[0].dtype.is_complex
+                else args[0]
+            )
+        if fname in ("real", "creal"):
+            return (
+                LIRUnary("real", args[0], args[0].dtype.component_type)
+                if args[0].dtype.is_complex
+                else args[0]
+            )
+        if fname in ("imag", "cimag"):
+            return (
+                LIRUnary("imag", args[0], args[0].dtype.component_type)
+                if args[0].dtype.is_complex
+                else LIRConst(0.0, args[0].dtype)
+            )
+        if fname in ("abs", "fabs", "cabs"):
+            if args[0].dtype.is_complex:
+                return LIRUnary("cabs", args[0], args[0].dtype.component_type)
+            return LIRCall("abs", (args[0],), args[0].dtype)
+        if fname in ("exp", "cexp"):
+            if args[0].dtype.is_complex:
+                return LIRUnary("cexp", args[0], args[0].dtype)
+            dt = F32 if args[0].dtype == F32 else F64
+            return LIRCall("exp", (self._coerce_to(args[0], dt),), dt)
+        if fname == "cexp_i":
+            dt = C64 if args[0].dtype in (F32, C64) else C128
+            return LIRUnary("cexp_i", args[0], dt)
+        if fname in ("min", "max") and len(args) == 2:
+            common = self._promote_type(args[0].dtype, args[1].dtype)
+            return LIRBinary(
+                fname,
+                self._coerce_to(args[0], common),
+                self._coerce_to(args[1], common),
+                common,
+            )
+        if fname in (
+            "sin",
+            "cos",
+            "tan",
+            "asin",
+            "acos",
+            "atan",
+            "atan2",
+            "sinh",
+            "cosh",
+            "tanh",
+            "sqrt",
+            "log",
+            "log2",
+            "log10",
+            "floor",
+            "ceil",
+            "fma",
+            "hypot",
+            "copysign",
+            "pow",
+        ):
+            dt = (
+                F32
+                if all(a.dtype == F32 for a in args) and args
+                else F64
+            )
+            return LIRCall(fname, tuple(self._coerce_to(a, dt) for a in args), dt)
+
+        raise ValueError(
+            f"Unsupported function call {fname!r} in @kernel LIR lowering"
+        )
+
+    # -------------------------------------------------------------------
+    # Type Coercion Helpers
+    # -------------------------------------------------------------------
+
+    def _promote_type(self, a: LIRType, b: LIRType) -> LIRType:
+        if a == b:
+            return a
+        if a.is_complex or b.is_complex:
+            if a == C128 or b == C128 or a == F64 or b == F64 or a == I64 or b == I64:
+                return C128
+            return C64
+        if a.is_float or b.is_float:
+            return F64 if (a == F64 or b == F64 or a == I64 or b == I64) else F32
+        if a.is_int and b.is_int:
+            return I64
+        return a
+
+    def _promote_float_type(self, a: LIRType, b: LIRType) -> LIRType:
+        if a == F32 and b == F32:
+            return F32
+        return F64
+
+    def _coerce_int(self, expr: LIRExpr) -> LIRExpr:
+        if expr.dtype == I64:
+            return expr
+        if isinstance(expr, LIRConst) and isinstance(expr.value, int):
+            return LIRConst(int(expr.value), I64)
+        return LIRCast(expr, I64)
+
+    def _coerce_bool(self, expr: LIRExpr) -> LIRExpr:
+        if expr.dtype == BOOL:
+            return expr
+        return LIRBinary("!=", expr, LIRConst(0, expr.dtype), BOOL)
+
+    def _coerce_for_complex_op(self, expr: LIRExpr, target: LIRType) -> LIRExpr:
+        if expr.dtype == target:
+            return expr
+        comp = target.component_type
+        if expr.dtype == comp:
+            return expr
+        if expr.dtype.is_complex:
+            # Cast complex64 <-> complex128 via component casts.
+            re_e = LIRCast(LIRUnary("real", expr, expr.dtype.component_type), comp)
+            im_e = LIRCast(LIRUnary("imag", expr, expr.dtype.component_type), comp)
+            return LIRCall("cmplx", (re_e, im_e), target)
+        return self._coerce_to(expr, comp)
+
+    def _coerce_to(self, expr: LIRExpr, target: LIRType) -> LIRExpr:
+        if expr.dtype == target:
+            return expr
+        if isinstance(expr, LIRConst):
+            if target.is_complex and isinstance(expr.value, (int, float, complex)):
+                return LIRConst(complex(expr.value), target)
+            if target.is_float and isinstance(expr.value, (int, float)):
+                return LIRConst(float(expr.value), target)
+            if target.is_int and isinstance(expr.value, (int, float)):
+                return LIRConst(int(expr.value), target)
+            if target.is_bool:
+                return LIRConst(bool(expr.value), target)
+        if target.is_complex:
+            comp = target.component_type
+            if expr.dtype.is_complex:
+                re_e = LIRCast(LIRUnary("real", expr, expr.dtype.component_type), comp)
+                im_e = LIRCast(LIRUnary("imag", expr, expr.dtype.component_type), comp)
+                return LIRCall("cmplx", (re_e, im_e), target)
+            return LIRCall(
+                "cmplx",
+                (self._coerce_to(expr, comp), LIRConst(0.0, comp)),
+                target,
+            )
+        return LIRCast(expr, target)

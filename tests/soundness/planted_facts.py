@@ -653,8 +653,8 @@ UNREAD: dict[str, tuple[str, ...]] = {
         "derive.exact",
         "derive.accuracyrescue",
     ),
-    "ir/kernel.py:_decided": (),
-    "ir/kernel.py:_composition_postcondition": (),
+    "ir/kernel/facts.py:_decided": (),
+    "ir/kernel/facts.py:_composition_postcondition": (),
     "ir/layout.py:_make_facts": (
         "layout-in-bounds", "layout-one-for-one", "layout-onto"),
     "verify/reals.py:cited_over_the_reals": (),

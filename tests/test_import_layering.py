@@ -61,7 +61,7 @@ LEGACY_UPWARD_EDGES: dict[tuple[str, str], frozenset[str]] = {
             "ir/contract.py",
             "ir/handles.py",
             "ir/interpret.py",
-            "ir/kernel.py",
+            "ir/kernel/compilation.py",
             "ir/layout.py",
             "ir/library.py",
             "ir/specialize.py",
@@ -70,13 +70,13 @@ LEGACY_UPWARD_EDGES: dict[tuple[str, str], frozenset[str]] = {
     ),
     ("ir", "perf"): frozenset({"ir/trace/unrolling.py"}),
     ("ir", "schedule"): frozenset(
-        {"ir/handles.py", "ir/kernel.py", "ir/layout.py"}
+        {"ir/handles.py", "ir/kernel/compilation.py", "ir/layout.py"}
     ),
     ("ir", "verify"): frozenset(
         {
             "ir/calls.py",
             "ir/compose.py",
-            "ir/kernel.py",
+            "ir/kernel/facts.py",
             "ir/layout.py",
             "ir/specialize.py",
             "ir/term.py",

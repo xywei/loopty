@@ -133,7 +133,7 @@ from loopty.backends.loopy_outline import (
 Many real HPC kernels start with **zero** strictly affine sub-regions because
 indirect gathers (`B[col_idx[p], j]`), ragged bounds (`row_ptr[row]..row_ptr[row+1]`),
 or indirect scatters (`out[idx[i]] += tmp[i]`) sit directly inside the inner
-compute loop. [`LIRSchedule`](../src/loopty/ir/lir_schedule.py) wraps an
+compute loop. [`LIRSchedule`](../src/loopty/ir/lir_schedule/__init__.py) wraps an
 enclosing `LIRKernel` as an immutable, history-recording schedule that enforces
 `verify_lir()` after every step and exposes five statically checked
 island-shaping transforms:
@@ -279,7 +279,7 @@ frontend, and `LIR` stays strictly internal behind `@kernel` and `Schedule`.
 
 ### 1. What is LIR, and how does it relate to `Term`, `Schedule`, and MLIR's `scf`?
 
-`LIR` (Lowered IR, in [`src/loopty/ir/lir.py`](../src/loopty/ir/lir.py)) is
+`LIR` (Lowered IR, in [`src/loopty/ir/lir/`](../src/loopty/ir/lir/__init__.py)) is
 Loopty's structured imperative dialect: frozen dataclasses for typed
 parameters, scoped allocations, immutable `LIRLet` bindings, stores, atomics,
 barriers, counted `LIRFor` loops, data-dependent `LIRWhile` loops, structured

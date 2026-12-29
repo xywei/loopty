@@ -816,7 +816,11 @@ class TestZeroLoopyIsolation:
         arena_imports = self._ast_imported_roots(
             REPO_SRC / "loopty" / "ir" / "arena.py"
         )
-        lir_imports = self._ast_imported_roots(REPO_SRC / "loopty" / "ir" / "lir.py")
+        lir_files = sorted((REPO_SRC / "loopty" / "ir" / "lir").rglob("*.py"))
+        assert lir_files, "Expected lir package files"
+        lir_imports: set[str] = set()
+        for path in lir_files:
+            lir_imports |= self._ast_imported_roots(path)
 
         assert "loopy" not in arena_imports
         assert "islpy" not in arena_imports
