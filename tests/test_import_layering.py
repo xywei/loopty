@@ -52,8 +52,8 @@ LEGACY_UPWARD_EDGES: dict[tuple[str, str], frozenset[str]] = {
             "derive/egraph_opt.py",
             "derive/pde_recurrence/taylor.py",
             "derive/predicates/core.py",
-            "derive/series.py",
-            "derive/structured.py",
+            "derive/series/core.py",
+            "derive/structured/core.py",
         }
     ),
     ("ir", "backends"): frozenset(
@@ -152,7 +152,7 @@ LEGACY_UPWARD_EDGES: dict[tuple[str, str], frozenset[str]] = {
             "verify/precision/transform.py",
             "verify/read_back.py",
             "verify/reference.py",
-            "verify/refusal.py",
+            "verify/refusal/core.py",
             "verify/rewriting/compare.py",
             "verify/selection.py",
             "verify/storage_input.py",

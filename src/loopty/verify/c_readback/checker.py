@@ -1,0 +1,1064 @@
+# SPDX-License-Identifier: MIT
+"""Structural and semantic LIR-to-C99 readback correspondence checker."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+
+from loopty.ir.lir import (
+    AddressSpace,
+    LIRAlloc,
+    LIRAtomic,
+    LIRBarrier,
+    LIRBinary,
+    LIRCall,
+    LIRCast,
+    LIRConst,
+    LIRExpr,
+    LIRFor,
+    LIRIf,
+    LIRKernel,
+    LIRLet,
+    LIRLoad,
+    LIRParam,
+    LIRSelect,
+    LIRStmt,
+    LIRStore,
+    LIRType,
+    LIRUnary,
+    LIRVar,
+)
+
+from .analysis import (
+    _analyze_lir_buffers,
+    _analyze_parsed_kernel,
+    _c_to_int_poly,
+    _has_narrow_int_subexpr,
+    _lir_to_int_poly,
+)
+from .types import (
+    _FLOAT_SCALARS,
+    _INT_SCALARS,
+    _INT_WIDTHS,
+    CAlloc,
+    CAtomic,
+    CBarrier,
+    CBinary,
+    CCall,
+    CCast,
+    CConst,
+    CExpr,
+    CIf,
+    CKernel,
+    CLet,
+    CLoad,
+    CLoop,
+    CParam,
+    CSelect,
+    CStmt,
+    CStore,
+    CUnary,
+    CVar,
+)
+
+# ---------------------------------------------------------------------------
+# Independent Semantic & Structural Correspondence Checker
+# ---------------------------------------------------------------------------
+
+
+class _LIRReadbackChecker:
+    """Checks parsed :class:`CKernel` against a reference :class:`LIRKernel`."""
+
+    def __init__(self, spec: LIRKernel, parsed: CKernel) -> None:
+        self.spec = spec
+        self.parsed = parsed
+        self.mismatches: list[str] = []
+        self.buffer_shapes: dict[str, tuple[LIRExpr, ...]] = {
+            p.name: p.shape for p in spec.params if p.is_buffer
+        }
+        self.buffer_dtypes: dict[str, str] = {
+            p.name: p.dtype.scalar for p in spec.params if p.is_buffer
+        }
+
+    def _fail(self, kind: str, msg: str, line: int | None = None) -> None:
+        prefix = f"line {line}: " if line is not None else ""
+        self.mismatches.append(f"[{kind}] {prefix}{msg}")
+
+    def run(self) -> None:
+        self._check_signature()
+        self._check_block(self.spec.body, self.parsed.body, context="kernel body")
+        # Independent read/write buffer set cross-check.
+        spec_reads, spec_writes = _analyze_lir_buffers(self.spec)
+        c_reads, c_writes, _, _, _ = _analyze_parsed_kernel(self.parsed)
+        if spec_reads != c_reads:
+            self._fail(
+                "read_write_set",
+                f"read buffer set mismatch: spec={spec_reads}, parsed={c_reads}",
+            )
+        if spec_writes != c_writes:
+            self._fail(
+                "read_write_set",
+                f"written buffer set mismatch: spec={spec_writes}, parsed={c_writes}",
+            )
+
+    def _check_signature(self) -> None:
+        if self.parsed.name != self.spec.name:
+            self._fail(
+                "signature",
+                f"kernel name mismatch: spec={self.spec.name!r}, "
+                f"parsed={self.parsed.name!r}",
+            )
+        spec_ret = (
+            None if self.spec.return_type is None else self.spec.return_type.scalar
+        )
+        if self.parsed.return_type != spec_ret:
+            self._fail(
+                "signature",
+                f"return type mismatch: spec={spec_ret!r}, "
+                f"parsed={self.parsed.return_type!r}",
+            )
+        if len(self.parsed.params) != len(self.spec.params):
+            self._fail(
+                "signature",
+                f"parameter count mismatch: spec={len(self.spec.params)}, "
+                f"parsed={len(self.parsed.params)}",
+            )
+            return
+        for sp, cp in zip(self.spec.params, self.parsed.params, strict=True):
+            self._check_param(sp, cp)
+
+    def _check_param(self, sp: LIRParam, cp: CParam) -> None:
+        if sp.name != cp.name:
+            self._fail(
+                "signature",
+                f"parameter name mismatch: spec={sp.name!r}, parsed={cp.name!r}",
+                cp.line,
+            )
+        if sp.is_buffer != cp.is_pointer:
+            self._fail(
+                "signature",
+                f"parameter {sp.name!r} pointer/scalar mismatch: "
+                f"spec buffer={sp.is_buffer}, parsed pointer={cp.is_pointer}",
+                cp.line,
+            )
+        if sp.dtype.scalar != cp.dtype:
+            kind = (
+                "integer_width"
+                if sp.dtype.is_int and cp.dtype in _INT_SCALARS
+                else "signature"
+            )
+            self._fail(
+                kind,
+                f"parameter {sp.name!r} type mismatch: "
+                f"spec={sp.dtype.scalar}, parsed={cp.dtype}",
+                cp.line,
+            )
+        if sp.is_buffer:
+            expect_const = sp.readonly or sp.address_space is AddressSpace.CONSTANT
+            if expect_const and not cp.is_const:
+                self._fail(
+                    "signature",
+                    f"readonly buffer {sp.name!r} lost its const qualifier in C99",
+                    cp.line,
+                )
+            if not expect_const and cp.is_const:
+                self._fail(
+                    "signature",
+                    f"writable buffer {sp.name!r} unexpectedly marked const in C99",
+                    cp.line,
+                )
+
+    def _linear_index_expr(self, buffer: str, indices: Sequence[LIRExpr]) -> LIRExpr:
+        if len(indices) == 1:
+            return indices[0]
+        shape = self.buffer_shapes.get(buffer, ())
+        acc: LIRExpr = indices[0]
+        for k in range(1, len(indices)):
+            dim_expr = shape[k] if k < len(shape) else LIRConst(1, LIRType.i64())
+            prod = LIRBinary("*", acc, dim_expr, LIRType.i64())
+            acc = LIRBinary("+", prod, indices[k], LIRType.i64())
+        return acc
+
+    def _buffer_total_size(self, shape: Sequence[LIRExpr]) -> LIRExpr:
+        acc = shape[0]
+        for dim in shape[1:]:
+            acc = LIRBinary("*", acc, dim, LIRType.i64())
+        return acc
+
+    def _check_block(
+        self,
+        spec_stmts: Sequence[LIRStmt],
+        c_stmts: Sequence[CStmt],
+        *,
+        context: str,
+    ) -> None:
+        si = 0
+        ci = 0
+        ns = len(spec_stmts)
+        nc = len(c_stmts)
+
+        while si < ns and ci < nc:
+            s_stmt = spec_stmts[si]
+            c_stmt = c_stmts[ci]
+
+            # LIRAlloc(buffer, init=...) expands into CAlloc + init CLoop.
+            if isinstance(s_stmt, LIRAlloc) and s_stmt.is_buffer:
+                self.buffer_shapes[s_stmt.name] = s_stmt.shape
+                self.buffer_dtypes[s_stmt.name] = s_stmt.dtype.scalar
+                self._check_buffer_alloc(s_stmt, c_stmts, ci, context=context)
+                si += 1
+                ci += 2 if s_stmt.init is not None else 1
+                continue
+
+            # LIRAtomic with result_var expands into CLet + CAtomic.
+            if isinstance(s_stmt, LIRAtomic) and s_stmt.result_var is not None:
+                self._check_atomic_with_result(s_stmt, c_stmts, ci, context=context)
+                si += 1
+                ci += 2
+                continue
+
+            self._check_stmt(s_stmt, c_stmt, context=context)
+            si += 1
+            ci += 1
+
+        if si < ns:
+            dropped = [type(x).__name__ for x in spec_stmts[si:]]
+            self._fail(
+                "dropped_statement",
+                f"in {context}: {ns - si} statement(s) missing from C99 ({dropped})",
+            )
+        elif ci < nc:
+            extra = [type(x).__name__ for x in c_stmts[ci:]]
+            self._fail(
+                "extra_statement",
+                f"in {context}: {nc - ci} unexpected extra statement(s) "
+                f"in C99 ({extra})",
+                getattr(c_stmts[ci], "line", None),
+            )
+
+    def _check_buffer_alloc(
+        self,
+        spec: LIRAlloc,
+        c_stmts: Sequence[CStmt],
+        ci: int,
+        *,
+        context: str,
+    ) -> None:
+        c_alloc = c_stmts[ci]
+        if not isinstance(c_alloc, CAlloc) or c_alloc.size is None:
+            self._fail(
+                "statement_mismatch",
+                f"in {context}: expected local array allocation for {spec.name!r}, "
+                f"got {type(c_alloc).__name__}",
+                getattr(c_alloc, "line", None),
+            )
+            return
+        if c_alloc.name != spec.name:
+            self._fail(
+                "alloc",
+                f"local buffer name mismatch: spec={spec.name!r}, "
+                f"parsed={c_alloc.name!r}",
+                c_alloc.line,
+            )
+        if c_alloc.dtype != spec.dtype.scalar:
+            self._fail(
+                "alloc",
+                f"local buffer {spec.name!r} dtype mismatch: "
+                f"spec={spec.dtype.scalar}, parsed={c_alloc.dtype}",
+                c_alloc.line,
+            )
+        expected_size = self._buffer_total_size(spec.shape)
+        self._check_index_expr(
+            expected_size,
+            c_alloc.size,
+            kind="alloc_size",
+            label=f"size of local buffer {spec.name!r}",
+            line=c_alloc.line,
+        )
+        if spec.init is not None:
+            if ci + 1 >= len(c_stmts) or not isinstance(c_stmts[ci + 1], CLoop):
+                self._fail(
+                    "dropped_statement",
+                    f"missing initialization loop for local buffer {spec.name!r}",
+                    c_alloc.line,
+                )
+                return
+            init_loop = c_stmts[ci + 1]
+            assert isinstance(init_loop, CLoop)
+            if init_loop.dtype != "i64":
+                self._fail(
+                    "integer_width",
+                    f"init loop for {spec.name!r} narrowed to {init_loop.dtype}",
+                    init_loop.line,
+                )
+            self._check_index_expr(
+                LIRConst(0, LIRType.i64()),
+                init_loop.start,
+                kind="loop_bound",
+                label=f"init loop start for {spec.name!r}",
+                line=init_loop.line,
+                allow_const_i32=True,
+            )
+            self._check_index_expr(
+                expected_size,
+                init_loop.stop,
+                kind="loop_bound",
+                label=f"init loop stop for {spec.name!r}",
+                line=init_loop.line,
+            )
+            self._check_index_expr(
+                LIRConst(1, LIRType.i64()),
+                init_loop.step,
+                kind="loop_stride",
+                label=f"init loop step for {spec.name!r}",
+                line=init_loop.line,
+            )
+            if init_loop.inclusive:
+                self._fail(
+                    "loop_bound",
+                    f"init loop for {spec.name!r} uses '<=' instead of '<'",
+                    init_loop.line,
+                )
+            if len(init_loop.body) != 1 or not isinstance(init_loop.body[0], CStore):
+                self._fail(
+                    "alloc_init",
+                    f"init loop for {spec.name!r} has malformed body",
+                    init_loop.line,
+                )
+                return
+            st = init_loop.body[0]
+            if (
+                st.buffer != spec.name
+                or st.op is not None
+                or not isinstance(st.index, CVar)
+                or st.index.name != init_loop.var
+            ):
+                self._fail(
+                    "alloc_init",
+                    f"init loop store for {spec.name!r} does not initialize "
+                    f"{spec.name}[{init_loop.var}]",
+                    st.line,
+                )
+            self._check_expr(
+                spec.init, st.value, label=f"init value of {spec.name!r}", line=st.line
+            )
+
+    def _check_atomic_with_result(
+        self,
+        spec: LIRAtomic,
+        c_stmts: Sequence[CStmt],
+        ci: int,
+        *,
+        context: str,
+    ) -> None:
+        if ci + 1 >= len(c_stmts):
+            self._fail(
+                "dropped_statement",
+                f"in {context}: incomplete atomic with result_var {spec.result_var!r}",
+                getattr(c_stmts[ci], "line", None),
+            )
+            return
+        c_let = c_stmts[ci]
+        c_atom = c_stmts[ci + 1]
+        if not isinstance(c_let, CLet) or c_let.name != spec.result_var:
+            self._fail(
+                "atomic",
+                f"expected result capture const {spec.result_var!r} "
+                f"before atomic_{spec.op}",
+                getattr(c_let, "line", None),
+            )
+        else:
+            expected_load = LIRLoad(spec.buffer, spec.indices, spec.value.dtype)
+            self._check_expr(
+                expected_load,
+                c_let.value,
+                label=f"atomic result load {spec.result_var!r}",
+                line=c_let.line,
+            )
+        self._check_stmt(spec, c_atom, context=context)
+
+    def _check_stmt(self, spec: LIRStmt, c_stmt: CStmt, *, context: str) -> None:
+        line = getattr(c_stmt, "line", None)
+        if isinstance(spec, LIRAlloc):
+            if not isinstance(c_stmt, CAlloc) or c_stmt.size is not None:
+                self._fail(
+                    "statement_mismatch",
+                    f"in {context}: expected scalar alloc {spec.name!r}, "
+                    f"got {type(c_stmt).__name__}",
+                    line,
+                )
+                return
+            if c_stmt.name != spec.name:
+                self._fail(
+                    "alloc",
+                    f"scalar alloc name mismatch: spec={spec.name!r}, "
+                    f"parsed={c_stmt.name!r}",
+                    line,
+                )
+            if c_stmt.dtype != spec.dtype.scalar:
+                self._fail(
+                    "alloc",
+                    f"scalar alloc {spec.name!r} dtype mismatch: "
+                    f"spec={spec.dtype.scalar}, parsed={c_stmt.dtype}",
+                    line,
+                )
+            if (spec.init is None) != (c_stmt.init is None):
+                self._fail(
+                    "alloc",
+                    f"scalar alloc {spec.name!r} initializer presence mismatch",
+                    line,
+                )
+            elif spec.init is not None and c_stmt.init is not None:
+                self._check_expr(
+                    spec.init, c_stmt.init, label=f"init of {spec.name!r}", line=line
+                )
+            return
+
+        if isinstance(spec, LIRLet):
+            if not isinstance(c_stmt, CLet):
+                self._fail(
+                    "statement_mismatch",
+                    f"in {context}: expected const let {spec.name!r}, "
+                    f"got {type(c_stmt).__name__}",
+                    line,
+                )
+                return
+            if c_stmt.name != spec.name:
+                self._fail(
+                    "let",
+                    f"let name mismatch: spec={spec.name!r}, parsed={c_stmt.name!r}",
+                    line,
+                )
+            if c_stmt.dtype != spec.resolved_dtype.scalar:
+                self._fail(
+                    "let",
+                    f"let {spec.name!r} dtype mismatch: "
+                    f"spec={spec.resolved_dtype.scalar}, parsed={c_stmt.dtype}",
+                    line,
+                )
+            self._check_expr(
+                spec.value, c_stmt.value, label=f"let {spec.name!r}", line=line
+            )
+            return
+
+        if isinstance(spec, LIRStore):
+            if not isinstance(c_stmt, CStore):
+                self._fail(
+                    "statement_mismatch",
+                    f"in {context}: expected store to {spec.buffer!r}, "
+                    f"got {type(c_stmt).__name__}",
+                    line,
+                )
+                return
+            if c_stmt.buffer != spec.buffer:
+                self._fail(
+                    "store_target",
+                    f"store target mismatch: spec={spec.buffer!r}, "
+                    f"parsed={c_stmt.buffer!r}",
+                    line,
+                )
+            if c_stmt.op != spec.op:
+                self._fail(
+                    "operator",
+                    f"store operator mismatch on {spec.buffer!r}: "
+                    f"spec={spec.op or '='}, parsed={c_stmt.op or '='}",
+                    line,
+                )
+            if bool(spec.indices) != (c_stmt.index is not None):
+                self._fail(
+                    "subscript",
+                    f"store indexing mismatch on {spec.buffer!r}: "
+                    f"spec indexed={bool(spec.indices)}, "
+                    f"parsed indexed={c_stmt.index is not None}",
+                    line,
+                )
+            elif spec.indices and c_stmt.index is not None:
+                expected_idx = self._linear_index_expr(spec.buffer, spec.indices)
+                self._check_index_expr(
+                    expected_idx,
+                    c_stmt.index,
+                    kind="subscript",
+                    label=f"store subscript on {spec.buffer!r}",
+                    line=line,
+                )
+            self._check_expr(
+                spec.value,
+                c_stmt.value,
+                label=f"store value to {spec.buffer!r}",
+                line=line,
+            )
+            return
+
+        if isinstance(spec, LIRAtomic):
+            if not isinstance(c_stmt, CAtomic):
+                self._fail(
+                    "statement_mismatch",
+                    f"in {context}: expected atomic_{spec.op} on {spec.buffer!r}, "
+                    f"got {type(c_stmt).__name__}",
+                    line,
+                )
+                return
+            if c_stmt.buffer != spec.buffer or c_stmt.op != spec.op:
+                self._fail(
+                    "atomic",
+                    f"atomic mismatch: spec=atomic_{spec.op}({spec.buffer}), "
+                    f"parsed=atomic_{c_stmt.op}({c_stmt.buffer})",
+                    line,
+                )
+            expected_idx = self._linear_index_expr(spec.buffer, spec.indices)
+            self._check_index_expr(
+                expected_idx,
+                c_stmt.index,
+                kind="subscript",
+                label=f"atomic subscript on {spec.buffer!r}",
+                line=line,
+            )
+            self._check_expr(
+                spec.value,
+                c_stmt.value,
+                label=f"atomic value on {spec.buffer!r}",
+                line=line,
+            )
+            return
+
+        if isinstance(spec, LIRFor):
+            if not isinstance(c_stmt, CLoop):
+                self._fail(
+                    "loop_nest",
+                    f"in {context}: expected loop over {spec.var!r}, "
+                    f"got {type(c_stmt).__name__}",
+                    line,
+                )
+                return
+            if c_stmt.var != spec.var:
+                self._fail(
+                    "loop_nest",
+                    f"loop variable mismatch: spec={spec.var!r}, parsed={c_stmt.var!r}",
+                    c_stmt.line,
+                )
+            expect_ty = spec.start.dtype.scalar
+            if c_stmt.dtype != expect_ty:
+                self._fail(
+                    "integer_width",
+                    f"loop {spec.var!r} counter type mismatch: "
+                    f"spec={expect_ty}, parsed={c_stmt.dtype}",
+                    c_stmt.line,
+                )
+            self._check_index_expr(
+                spec.start,
+                c_stmt.start,
+                kind="loop_bound",
+                label=f"loop {spec.var!r} lower bound",
+                line=c_stmt.line,
+            )
+            c_stop_exclusive: CExpr = (
+                CBinary("+", c_stmt.stop, CConst(1, c_stmt.dtype), c_stmt.dtype)
+                if c_stmt.inclusive
+                else c_stmt.stop
+            )
+            self._check_index_expr(
+                spec.stop,
+                c_stop_exclusive,
+                kind="loop_bound",
+                label=f"loop {spec.var!r} upper bound",
+                line=c_stmt.line,
+            )
+            self._check_index_expr(
+                spec.step,
+                c_stmt.step,
+                kind="loop_stride",
+                label=f"loop {spec.var!r} stride",
+                line=c_stmt.line,
+            )
+            self._check_block(spec.body, c_stmt.body, context=f"loop {spec.var}")
+            return
+
+        if isinstance(spec, LIRIf):
+            if not isinstance(c_stmt, CIf):
+                self._fail(
+                    "guard",
+                    f"in {context}: expected if-guard, got {type(c_stmt).__name__}",
+                    line,
+                )
+                return
+            self._check_expr(
+                spec.cond, c_stmt.cond, label="if condition", line=c_stmt.line
+            )
+            self._check_block(spec.then_body, c_stmt.then_body, context="if-then")
+            self._check_block(spec.else_body, c_stmt.else_body, context="if-else")
+            return
+
+        if isinstance(spec, LIRBarrier):
+            if not isinstance(c_stmt, CBarrier):
+                self._fail(
+                    "barrier",
+                    f"in {context}: expected barrier({spec.scope.value}), "
+                    f"got {type(c_stmt).__name__}",
+                    line,
+                )
+                return
+            if c_stmt.scope != spec.scope.value:
+                self._fail(
+                    "barrier",
+                    f"barrier scope mismatch: spec={spec.scope.value!r}, "
+                    f"parsed={c_stmt.scope!r}",
+                    c_stmt.line,
+                )
+            return
+
+        self._fail(
+            "unsupported_spec_stmt",
+            f"unsupported LIR statement {type(spec).__name__} in {context}",
+            line,
+        )
+
+    def _check_index_expr(
+        self,
+        spec: LIRExpr,
+        parsed: CExpr,
+        *,
+        kind: str,
+        label: str,
+        line: int | None,
+        allow_const_i32: bool = False,
+    ) -> None:
+        """Verify integer bound/stride/subscript expression & integer width."""
+        spec_bits, _ = _INT_WIDTHS.get(spec.dtype.scalar, (64, True))
+        if not (allow_const_i32 and isinstance(parsed, CConst)):
+            narrow = _has_narrow_int_subexpr(parsed, spec_bits)
+            if narrow is not None:
+                self._fail("integer_width", f"{label}: {narrow}", line)
+                return
+
+        sp_poly = _lir_to_int_poly(spec)
+        cp_poly = _c_to_int_poly(parsed)
+        if sp_poly is not None and cp_poly is not None:
+            if sp_poly != cp_poly:
+                self._fail(
+                    kind,
+                    f"{label} mismatch: spec polynomial={sp_poly}, "
+                    f"parsed polynomial={cp_poly}",
+                    line,
+                )
+            return
+
+        # Non-polynomial index expression (e.g. //, %, min, max, indirect load):
+        # fall back to exact structural check.
+        self._check_expr(spec, parsed, label=label, line=line)
+
+    def _check_expr(
+        self,
+        spec: LIRExpr,
+        parsed: CExpr,
+        *,
+        label: str,
+        line: int | None,
+    ) -> None:
+        # Unwrap benign redundant same-type casts emitted by helper calls
+        # (e.g. ((double)NAN), ((double)INFINITY), (int64_t)(x) where x is i64).
+        if isinstance(spec, LIRConst):
+            self._check_const(spec, parsed, label=label, line=line)
+            return
+
+        if isinstance(spec, LIRVar):
+            if not isinstance(parsed, CVar) or parsed.name != spec.name:
+                self._fail(
+                    "expression",
+                    f"{label}: expected variable {spec.name!r}, got {parsed!r}",
+                    line,
+                )
+                return
+            if parsed.dtype != spec.dtype.scalar:
+                self._fail(
+                    "type",
+                    f"{label}: variable {spec.name!r} dtype mismatch: "
+                    f"spec={spec.dtype.scalar}, parsed={parsed.dtype}",
+                    line,
+                )
+            return
+
+        if isinstance(spec, LIRLoad):
+            if not spec.indices:
+                if not isinstance(parsed, CVar) or parsed.name != spec.buffer:
+                    self._fail(
+                        "expression",
+                        f"{label}: expected scalar load {spec.buffer!r}, "
+                        f"got {parsed!r}",
+                        line,
+                    )
+                    return
+                if parsed.dtype != spec.dtype.scalar:
+                    self._fail(
+                        "type",
+                        f"{label}: scalar load {spec.buffer!r} dtype mismatch: "
+                        f"spec={spec.dtype.scalar}, parsed={parsed.dtype}",
+                        line,
+                    )
+                return
+            if not isinstance(parsed, CLoad):
+                self._fail(
+                    "expression",
+                    f"{label}: expected load from {spec.buffer!r}, got {parsed!r}",
+                    line,
+                )
+                return
+            if parsed.buffer != spec.buffer:
+                self._fail(
+                    "read_buffer",
+                    f"{label}: load buffer mismatch: "
+                    f"spec={spec.buffer!r}, parsed={parsed.buffer!r}",
+                    line,
+                )
+            if parsed.dtype != spec.dtype.scalar:
+                self._fail(
+                    "type",
+                    f"{label}: load from {spec.buffer!r} dtype mismatch: "
+                    f"spec={spec.dtype.scalar}, parsed={parsed.dtype}",
+                    line,
+                )
+            expected_idx = self._linear_index_expr(spec.buffer, spec.indices)
+            self._check_index_expr(
+                expected_idx,
+                parsed.index,
+                kind="subscript",
+                label=f"{label} subscript on {spec.buffer!r}",
+                line=line,
+            )
+            return
+
+        if isinstance(spec, LIRUnary):
+            if not isinstance(parsed, CUnary) or parsed.op != spec.op:
+                self._fail(
+                    "operator",
+                    f"{label}: expected unary {spec.op!r}, got {parsed!r}",
+                    line,
+                )
+                return
+            if parsed.dtype != spec.dtype.scalar:
+                self._fail(
+                    "type",
+                    f"{label}: unary {spec.op!r} dtype mismatch: "
+                    f"spec={spec.dtype.scalar}, parsed={parsed.dtype}",
+                    line,
+                )
+            self._check_expr(
+                spec.operand, parsed.operand, label=f"{label} operand", line=line
+            )
+            return
+
+        if isinstance(spec, LIRBinary):
+            self._check_binary(spec, parsed, label=label, line=line)
+            return
+
+        if isinstance(spec, LIRSelect):
+            if not isinstance(parsed, CSelect):
+                self._fail(
+                    "expression",
+                    f"{label}: expected ternary select, got {parsed!r}",
+                    line,
+                )
+                return
+            if parsed.dtype != spec.dtype.scalar:
+                self._fail(
+                    "type",
+                    f"{label}: select dtype mismatch: "
+                    f"spec={spec.dtype.scalar}, parsed={parsed.dtype}",
+                    line,
+                )
+            self._check_expr(spec.cond, parsed.cond, label=f"{label} cond", line=line)
+            self._check_expr(
+                spec.then_val, parsed.then_expr, label=f"{label} then", line=line
+            )
+            self._check_expr(
+                spec.else_val, parsed.else_expr, label=f"{label} else", line=line
+            )
+            return
+
+        if isinstance(spec, LIRCast):
+            if not isinstance(parsed, CCast) or parsed.dtype != spec.dtype.scalar:
+                self._fail(
+                    "cast",
+                    f"{label}: expected cast to {spec.dtype.scalar}, got {parsed!r}",
+                    line,
+                )
+                return
+            self._check_expr(
+                spec.expr, parsed.expr, label=f"{label} cast arg", line=line
+            )
+            return
+
+        if isinstance(spec, LIRCall):
+            # LIRCall("fmin"/"fmax"/"pow"/"fmod", (a, b)) emits the same C99
+            # math call as LIRBinary("min"/"max"/"pow"/"%", a, b).
+            call_to_bin = {
+                "fmin": "min",
+                "min": "min",
+                "fmax": "max",
+                "max": "max",
+                "pow": "pow",
+                "fmod": "%",
+            }
+            if (
+                spec.func in call_to_bin
+                and len(spec.args) == 2
+                and isinstance(parsed, CBinary)
+                and parsed.op == call_to_bin[spec.func]
+            ):
+                if parsed.dtype != spec.dtype.scalar:
+                    self._fail(
+                        "type",
+                        f"{label}: call {spec.func!r} dtype mismatch: "
+                        f"spec={spec.dtype.scalar}, parsed={parsed.dtype}",
+                        line,
+                    )
+                c_left = parsed.left
+                c_right = parsed.right
+                if spec.func == "pow" and spec.dtype.scalar == "f64":
+                    c_left = _unwrap_exact_cast(
+                        c_left, spec.args[0].dtype.scalar, "f64"
+                    )
+                    c_right = _unwrap_exact_cast(
+                        c_right, spec.args[1].dtype.scalar, "f64"
+                    )
+                self._check_expr(
+                    spec.args[0], c_left, label=f"{label} arg[0]", line=line
+                )
+                self._check_expr(
+                    spec.args[1], c_right, label=f"{label} arg[1]", line=line
+                )
+                return
+            if not isinstance(parsed, CCall):
+                self._fail(
+                    "call",
+                    f"{label}: expected call to {spec.func!r}, got {parsed!r}",
+                    line,
+                )
+                return
+            canon_spec = "abs" if spec.func == "fabs" else spec.func
+            if parsed.func != canon_spec:
+                self._fail(
+                    "call",
+                    f"{label}: call function mismatch: "
+                    f"spec={canon_spec!r}, parsed={parsed.func!r}",
+                    line,
+                )
+            if parsed.dtype != spec.dtype.scalar:
+                self._fail(
+                    "type",
+                    f"{label}: call {canon_spec!r} dtype mismatch: "
+                    f"spec={spec.dtype.scalar}, parsed={parsed.dtype}",
+                    line,
+                )
+            if len(parsed.args) != len(spec.args):
+                self._fail(
+                    "call",
+                    f"{label}: call {canon_spec!r} arity mismatch: "
+                    f"spec={len(spec.args)}, parsed={len(parsed.args)}",
+                    line,
+                )
+                return
+            for k, (sa, ca) in enumerate(zip(spec.args, parsed.args, strict=True)):
+                self._check_expr(sa, ca, label=f"{label} arg[{k}]", line=line)
+            return
+
+        self._fail(
+            "unsupported_spec_expr",
+            f"{label}: unsupported LIRExpr {type(spec).__name__}",
+            line,
+        )
+
+    def _check_const(
+        self,
+        spec: LIRConst,
+        parsed: CExpr,
+        *,
+        label: str,
+        line: int | None,
+    ) -> None:
+        sc = spec.dtype.scalar
+        val = spec.value
+        # Special float constants emitted as ((double)NAN) / ((double)-INFINITY).
+        if sc in _FLOAT_SCALARS:
+            fv = float(val)
+            p_inner = parsed
+            p_dtype = parsed.dtype
+            if isinstance(p_inner, CCast) and p_inner.dtype == sc:
+                p_dtype = p_inner.dtype
+                p_inner = p_inner.expr
+            if math.isnan(fv):
+                if (
+                    p_dtype == sc
+                    and isinstance(p_inner, CConst)
+                    and isinstance(p_inner.value, float)
+                    and math.isnan(p_inner.value)
+                ):
+                    return
+                self._fail(
+                    "literal", f"{label}: expected {sc} NaN, got {parsed!r}", line
+                )
+                return
+            if math.isinf(fv):
+                if fv > 0:
+                    if (
+                        p_dtype == sc
+                        and isinstance(p_inner, CConst)
+                        and isinstance(p_inner.value, float)
+                        and math.isinf(p_inner.value)
+                        and p_inner.value > 0
+                    ):
+                        return
+                else:
+                    if (
+                        p_dtype == sc
+                        and isinstance(p_inner, CUnary)
+                        and p_inner.op == "-"
+                        and isinstance(p_inner.operand, CConst)
+                        and isinstance(p_inner.operand.value, float)
+                        and math.isinf(p_inner.operand.value)
+                        and p_inner.operand.value > 0
+                    ):
+                        return
+                self._fail(
+                    "literal", f"{label}: expected {sc} {fv}, got {parsed!r}", line
+                )
+                return
+
+        # Negative numeric literal parsed as unary '-' on positive CConst.
+        p_val: bool | int | float | None = None
+        p_ty: str | None = None
+        if isinstance(parsed, CConst):
+            p_val = parsed.value
+            p_ty = parsed.dtype
+        elif (
+            isinstance(parsed, CUnary)
+            and parsed.op == "-"
+            and isinstance(parsed.operand, CConst)
+            and not isinstance(parsed.operand.value, bool)
+        ):
+            p_val = -parsed.operand.value
+            p_ty = parsed.operand.dtype
+
+        if p_val is None or p_ty is None:
+            self._fail(
+                "literal",
+                f"{label}: expected literal {val!r} ({sc}), got {parsed!r}",
+                line,
+            )
+            return
+        if p_ty != sc:
+            self._fail(
+                "literal_type",
+                f"{label}: literal type mismatch: "
+                f"spec={sc} ({val!r}), parsed={p_ty} ({p_val!r})",
+                line,
+            )
+            return
+        if isinstance(val, bool) or isinstance(p_val, bool):
+            if val is not p_val:
+                self._fail(
+                    "literal",
+                    f"{label}: boolean literal mismatch: "
+                    f"spec={val!r}, parsed={p_val!r}",
+                    line,
+                )
+        elif val != p_val:
+            self._fail(
+                "literal",
+                f"{label}: literal value mismatch: spec={val!r}, parsed={p_val!r}",
+                line,
+            )
+
+    def _check_binary(
+        self,
+        spec: LIRBinary,
+        parsed: CExpr,
+        *,
+        label: str,
+        line: int | None,
+    ) -> None:
+        # Floating floor division: LIRBinary("//", a, b, f32/f64) -> floor[f](a / b)
+        if spec.op == "//" and spec.dtype.is_float:
+            if (
+                isinstance(parsed, CCall)
+                and parsed.func == "floor"
+                and parsed.dtype == spec.dtype.scalar
+                and len(parsed.args) == 1
+                and isinstance(parsed.args[0], CBinary)
+                and parsed.args[0].op == "/"
+            ):
+                div = parsed.args[0]
+                self._check_expr(spec.left, div.left, label=f"{label} lhs", line=line)
+                self._check_expr(spec.right, div.right, label=f"{label} rhs", line=line)
+                return
+            self._fail(
+                "operator",
+                f"{label}: expected float floor division floor(a / b), got {parsed!r}",
+                line,
+            )
+            return
+
+        # Normalized subtraction of a negative constant: x + (-k) emitted as x - k
+        if (
+            spec.op == "+"
+            and isinstance(spec.right, LIRConst)
+            and not isinstance(spec.right.value, bool)
+            and spec.right.value < 0
+            and isinstance(parsed, CBinary)
+            and parsed.op == "-"
+            and parsed.dtype == spec.dtype.scalar
+        ):
+            pos_const = LIRConst(-spec.right.value, spec.right.dtype)
+            self._check_expr(spec.left, parsed.left, label=f"{label} lhs", line=line)
+            self._check_const(pos_const, parsed.right, label=f"{label} rhs", line=line)
+            return
+
+        if not isinstance(parsed, CBinary):
+            self._fail(
+                "operator",
+                f"{label}: expected binary {spec.op!r}, got {parsed!r}",
+                line,
+            )
+            return
+
+        if parsed.op != spec.op:
+            self._fail(
+                "operator",
+                f"{label}: binary operator mismatch: "
+                f"spec={spec.op!r}, parsed={parsed.op!r}",
+                line,
+            )
+            return
+
+        if parsed.dtype != spec.dtype.scalar:
+            self._fail(
+                "type",
+                f"{label}: binary {spec.op!r} dtype mismatch: "
+                f"spec={spec.dtype.scalar}, parsed={parsed.dtype}",
+                line,
+            )
+
+        # Helper wrappers cast arguments to (int64_t) or (double) when calling
+        # loopty_*_i64 or pow. Unwrap ONLY non-narrowing casts that match the
+        # spec operand type.
+        c_left = parsed.left
+        c_right = parsed.right
+        if spec.op in ("//", "%", "min", "max") and spec.dtype.is_int:
+            c_left = _unwrap_exact_cast(c_left, spec.left.dtype.scalar, "i64")
+            c_right = _unwrap_exact_cast(c_right, spec.right.dtype.scalar, "i64")
+        elif spec.op == "pow" and spec.dtype.scalar == "f64":
+            c_left = _unwrap_exact_cast(c_left, spec.left.dtype.scalar, "f64")
+            c_right = _unwrap_exact_cast(c_right, spec.right.dtype.scalar, "f64")
+
+        self._check_expr(spec.left, c_left, label=f"{label} lhs", line=line)
+        self._check_expr(spec.right, c_right, label=f"{label} rhs", line=line)
+
+
+def _unwrap_exact_cast(expr: CExpr, expected_inner: str, cast_ty: str) -> CExpr:
+    if (
+        isinstance(expr, CCast)
+        and expr.dtype == cast_ty
+        and expr.expr.dtype == expected_inner
+    ):
+        return expr.expr
+    return expr
