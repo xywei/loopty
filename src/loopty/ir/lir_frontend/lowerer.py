@@ -15,7 +15,9 @@ from loopty.ir.lir import (
     AddressSpace,
     LIRAffineRegion,
     LIRAlloc,
+    LIRBreak,
     LIRConst,
+    LIRContinue,
     LIRExpr,
     LIRFor,
     LIRIf,
@@ -66,12 +68,27 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
         if callable(eff_const_fn):
             self.const_values = dict(eff_const_fn())
             self.ns.update(self.const_values)
+        self.type_bindings: dict[str, Any] = {}
+        raw_tb = getattr(kernel_obj, "_type_bindings", None)
+        if isinstance(raw_tb, Mapping):
+            for dt_key, dt_val in raw_tb.items():
+                dt_name = getattr(dt_key, "name", None)
+                if isinstance(dt_name, str):
+                    self.type_bindings[dt_name] = dt_val
+                    self.ns[dt_name] = dt_val
+        for dt_param in getattr(kernel_obj, "type_params", ()) or ():
+            dt_name = getattr(dt_param, "name", None)
+            if isinstance(dt_name, str) and dt_name not in self.type_bindings:
+                self.type_bindings[dt_name] = dt_param.default
+                self.ns[dt_name] = dt_param.default
         self.out_param_for_array_return = out_param_for_array_return
 
         self.vars_scope: dict[str, LIRType] = {}
         self.bufs_scope: dict[str, _BufMeta] = {}
         self.scalar_allocs: set[str] = set()
         self.mutable_scalars: set[str] = set()
+        self._scalar_type_hints: dict[str, LIRType] = {}
+        self._scalar_type_upgrades: dict[str, LIRType] = {}
         self.callees: dict[str, LIRKernel] = {}
         self.stage_callees: list[tuple[str, str]] = []
         self.body_local_names: list[str] = []
@@ -402,6 +419,24 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
         param_scalars: set[str] = set()
 
         from loopty.ir.specialize import ConstSpec
+        from loopty.ir.trace.specs import check_unbound_fin_bounds
+
+        sig_ann_pairs: list[tuple[str, Any]] = []
+        const_param_names: list[str] = list(self.const_values.keys())
+        for pname in sig.parameters:
+            if pname in self.const_values or isinstance(
+                raw_anns.get(pname), ConstSpec
+            ):
+                const_param_names.append(pname)
+                continue
+            typ = arg_types.get(pname, raw_anns.get(pname))
+            if typ is not None:
+                sig_ann_pairs.append((pname, typ))
+        check_unbound_fin_bounds(
+            getattr(self.kernel_obj, "__name__", self.func_node.name),
+            sig_ann_pairs,
+            const_names=tuple(const_param_names),
+        )
 
         for pname in sig.parameters:
             if pname in self.const_values or isinstance(
@@ -528,6 +563,41 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
 
         body_stmts = self._lower_block(self.func_node.body, top_level=True)
 
+        # If any mutable scalar initialized as real (e.g. `acc = 0.0`) later
+        # received a complex expression, re-lower once with exact promoted types.
+        if self._scalar_type_upgrades:
+            self._scalar_type_hints.update(self._scalar_type_upgrades)
+            self._scalar_type_upgrades.clear()
+            self.vars_scope = {
+                p.name: p.dtype for p in lir_params if not p.is_buffer
+            }
+            self.bufs_scope = {
+                p.name: _BufMeta(
+                    name=p.name,
+                    dtype=p.dtype,
+                    shape=p.shape,
+                    address_space=p.address_space,
+                    readonly=p.readonly,
+                )
+                for p in lir_params
+                if p.is_buffer
+            }
+            for balloc in body_local_allocs:
+                if isinstance(balloc, LIRAlloc) and balloc.is_buffer:
+                    self.bufs_scope[balloc.name] = _BufMeta(
+                        name=balloc.name,
+                        dtype=balloc.dtype,
+                        shape=balloc.shape,
+                        address_space=balloc.address_space,
+                        readonly=False,
+                    )
+            self.scalar_allocs = set()
+            if self.return_type is not None and not self.return_type.is_complex:
+                self.vars_scope["__return__"] = self.return_type
+                self.scalar_allocs.add("__return__")
+            self._tmp_counter = 0
+            body_stmts = self._lower_block(self.func_node.body, top_level=True)
+
         kname = getattr(self.kernel_obj, "__name__", self.func_node.name)
         knl = LIRKernel(
             name=kname,
@@ -557,9 +627,12 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
         self, stmts: Sequence[ast.stmt], *, top_level: bool = False
     ) -> tuple[LIRStmt, ...]:
         out: list[LIRStmt] = []
-        for stmt in stmts:
+        for idx, stmt in enumerate(stmts):
             labels = self.anchors.labels_for_stmt(stmt)
-            lowered = self._lower_stmt(stmt, top_level=top_level)
+            if isinstance(stmt, ast.If):
+                lowered = self._lower_if(stmt, following=stmts[idx + 1 :])
+            else:
+                lowered = self._lower_stmt(stmt, top_level=top_level)
             if not lowered:
                 continue
             if labels:
@@ -619,13 +692,26 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
         if isinstance(stmt, ast.If):
             return self._lower_if(stmt)
 
+        if isinstance(stmt, ast.Break):
+            return [LIRBreak()]
+
+        if isinstance(stmt, ast.Continue):
+            return [LIRContinue()]
+
         if isinstance(stmt, ast.Assign):
             return self._lower_assign(stmt, top_level=top_level)
 
         if isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+            hint: LIRType | None = None
+            if isinstance(stmt.target, ast.Name):
+                try:
+                    hint = self._resolve_dtype_ast(stmt.annotation)
+                except Exception:  # noqa: BLE001
+                    hint = None
             return self._lower_assign(
                 ast.Assign(targets=[stmt.target], value=stmt.value),
                 top_level=top_level,
+                dtype_hint=hint,
             )
 
         if isinstance(stmt, ast.AugAssign):
@@ -654,15 +740,16 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
             raise ValueError(
                 f"Loop bounds for {var!r} cannot require side-effecting calls"
             )
-        saved_var = self.vars_scope.get(var)
+        saved_vars = dict(self.vars_scope)
+        saved_allocs = set(self.scalar_allocs)
+        saved_bufs = dict(self.bufs_scope)
         self.vars_scope[var] = I64
         try:
             body = self._lower_block(stmt.body, top_level=False)
         finally:
-            if saved_var is None:
-                self.vars_scope.pop(var, None)
-            else:
-                self.vars_scope[var] = saved_var
+            self.vars_scope = saved_vars
+            self.scalar_allocs = saved_allocs
+            self.bufs_scope = saved_bufs
         return LIRFor(var=var, start=start, stop=stop, step=step, body=body)
 
     def _parse_for_bounds(
@@ -701,24 +788,141 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
         cond = self._coerce_bool(self._lower_expr(stmt.test, pre))
         if pre:
             raise ValueError("while condition cannot contain sub-kernel calls")
-        body = self._lower_block(stmt.body, top_level=False)
+        saved_vars = dict(self.vars_scope)
+        saved_allocs = set(self.scalar_allocs)
+        saved_bufs = dict(self.bufs_scope)
+        try:
+            body = self._lower_block(stmt.body, top_level=False)
+        finally:
+            self.vars_scope = saved_vars
+            self.scalar_allocs = saved_allocs
+            self.bufs_scope = saved_bufs
         return LIRWhile(cond=cond, body=body)
 
-    def _lower_if(self, stmt: ast.If) -> list[LIRStmt]:
+    @staticmethod
+    def _collect_branch_assigned_names(stmts: Sequence[ast.stmt]) -> list[str]:
+        out: list[str] = []
+        seen: set[str] = set()
+        for st in stmts:
+            for node in ast.walk(st):
+                if isinstance(node, ast.Assign):
+                    for tgt in node.targets:
+                        if isinstance(tgt, ast.Name) and tgt.id not in seen:
+                            seen.add(tgt.id)
+                            out.append(tgt.id)
+                elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                    if isinstance(node.target, ast.Name) and node.target.id not in seen:
+                        seen.add(node.target.id)
+                        out.append(node.target.id)
+        return out
+
+    @staticmethod
+    def _collect_loaded_names(stmts: Sequence[ast.stmt]) -> set[str]:
+        used: set[str] = set()
+        for st in stmts:
+            for node in ast.walk(st):
+                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                    used.add(node.id)
+        return used
+
+    def _lower_if(
+        self, stmt: ast.If, *, following: Sequence[ast.stmt] = ()
+    ) -> list[LIRStmt]:
         ok, val = self._eval_static_const(stmt.test)
         if ok:
             branch = stmt.body if bool(val) else stmt.orelse
             return list(self._lower_block(branch, top_level=False)) if branch else []
         pre: list[LIRStmt] = []
         cond = self._coerce_bool(self._lower_expr(stmt.test, pre))
-        then_body = self._lower_block(stmt.body, top_level=False)
-        else_body = (
-            self._lower_block(stmt.orelse, top_level=False) if stmt.orelse else ()
-        )
-        return [*pre, LIRIf(cond=cond, then_body=then_body, else_body=else_body)]
+
+        # Hoist scalars assigned inside if/else that are read after the if.
+        hoisted_allocs: list[LIRStmt] = []
+        if following:
+            later_reads = self._collect_loaded_names(following)
+            assigned_in_if = self._collect_branch_assigned_names(
+                (*stmt.body, *stmt.orelse)
+            )
+            need_hoist = [
+                nm
+                for nm in assigned_in_if
+                if nm in later_reads
+                and nm not in self.vars_scope
+                and nm not in self.bufs_scope
+                and nm not in self.scalar_allocs
+            ]
+        else:
+            need_hoist = []
+
+        if need_hoist:
+            # Probe branches with a snapshot to discover exact scalar types.
+            snap_vars = dict(self.vars_scope)
+            snap_allocs = set(self.scalar_allocs)
+            snap_bufs = dict(self.bufs_scope)
+            snap_cnt = self._tmp_counter
+            discovered: dict[str, LIRType] = {}
+            for branch_stmts in (stmt.body, stmt.orelse):
+                if not branch_stmts:
+                    continue
+                self.vars_scope = dict(snap_vars)
+                self.scalar_allocs = set(snap_allocs)
+                self.bufs_scope = dict(snap_bufs)
+                self._lower_block(branch_stmts, top_level=False)
+                for nm in need_hoist:
+                    if nm in self.vars_scope:
+                        dt = self.vars_scope[nm]
+                        discovered[nm] = (
+                            self._promote_type(discovered[nm], dt)
+                            if nm in discovered
+                            else dt
+                        )
+            self.vars_scope = snap_vars
+            self.scalar_allocs = snap_allocs
+            self.bufs_scope = snap_bufs
+            self._tmp_counter = snap_cnt
+            for nm in need_hoist:
+                dt = discovered.get(nm, F64)
+                self.vars_scope[nm] = dt
+                self.scalar_allocs.add(nm)
+                hoisted_allocs.append(
+                    LIRAlloc(
+                        name=nm,
+                        dtype=dt,
+                        shape=(),
+                        address_space=AddressSpace.PRIVATE,
+                        init=None,
+                    )
+                )
+
+        saved_vars = dict(self.vars_scope)
+        saved_allocs = set(self.scalar_allocs)
+        saved_bufs = dict(self.bufs_scope)
+        try:
+            then_body = self._lower_block(stmt.body, top_level=False)
+        finally:
+            self.vars_scope = dict(saved_vars)
+            self.scalar_allocs = set(saved_allocs)
+            self.bufs_scope = dict(saved_bufs)
+
+        else_body: tuple[LIRStmt, ...] = ()
+        if stmt.orelse:
+            try:
+                else_body = self._lower_block(stmt.orelse, top_level=False)
+            finally:
+                self.vars_scope = saved_vars
+                self.scalar_allocs = saved_allocs
+                self.bufs_scope = saved_bufs
+        return [
+            *pre,
+            *hoisted_allocs,
+            LIRIf(cond=cond, then_body=then_body, else_body=else_body),
+        ]
 
     def _lower_assign(
-        self, stmt: ast.Assign, *, top_level: bool = False
+        self,
+        stmt: ast.Assign,
+        *,
+        top_level: bool = False,
+        dtype_hint: LIRType | None = None,
     ) -> list[LIRStmt]:
         if len(stmt.targets) != 1:
             raise ValueError("Chained assignments `a = b = ...` are not supported")
@@ -782,13 +986,23 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
 
             # 3c. Scalar binding / mutation.
             val = self._lower_expr(stmt.value, pre)
-            return [*pre, *self._bind_scalar(name, val)]
+            return [*pre, *self._bind_scalar(name, val, dtype_hint=dtype_hint)]
 
         raise ValueError(f"Unsupported assignment target: {ast.dump(target)}")
 
-    def _bind_scalar(self, name: str, val: LIRExpr) -> list[LIRStmt]:
+    def _bind_scalar(
+        self,
+        name: str,
+        val: LIRExpr,
+        *,
+        dtype_hint: LIRType | None = None,
+    ) -> list[LIRStmt]:
         if name in self.scalar_allocs:
             declared = self.vars_scope[name]
+            if val.dtype.is_complex and not declared.is_complex:
+                self._scalar_type_upgrades[name] = self._promote_type(
+                    declared, val.dtype
+                )
             coerced = self._coerce_to(val, declared)
             return [
                 LIRStore(
@@ -798,20 +1012,22 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
                     address_space=AddressSpace.PRIVATE,
                 )
             ]
+        target_dt = dtype_hint or self._scalar_type_hints.get(name) or val.dtype
+        coerced_val = self._coerce_to(val, target_dt)
         if name in self.mutable_scalars:
-            self.vars_scope[name] = val.dtype
+            self.vars_scope[name] = target_dt
             self.scalar_allocs.add(name)
             return [
                 LIRAlloc(
                     name=name,
-                    dtype=val.dtype,
+                    dtype=target_dt,
                     shape=(),
                     address_space=AddressSpace.PRIVATE,
-                    init=val,
+                    init=coerced_val,
                 )
             ]
-        self.vars_scope[name] = val.dtype
-        return [LIRLet(name=name, value=val, dtype=val.dtype)]
+        self.vars_scope[name] = target_dt
+        return [LIRLet(name=name, value=coerced_val, dtype=target_dt)]
 
     def _lower_aug_assign(self, stmt: ast.AugAssign) -> list[LIRStmt]:
         op_map = {
@@ -850,7 +1066,12 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
                     f"Augmented assignment to immutable/undefined scalar {sname!r}"
                 )
             s_ty = self.vars_scope[sname]
-            val = self._coerce_to(self._lower_expr(stmt.value, pre), s_ty)
+            raw_val = self._lower_expr(stmt.value, pre)
+            if raw_val.dtype.is_complex and not s_ty.is_complex:
+                self._scalar_type_upgrades[sname] = self._promote_type(
+                    s_ty, raw_val.dtype
+                )
+            val = self._coerce_to(raw_val, s_ty)
             return [
                 *pre,
                 LIRStore(

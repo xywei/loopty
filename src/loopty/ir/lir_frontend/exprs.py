@@ -329,6 +329,17 @@ class _ExprLoweringMixin:
 
         args = [self._lower_expr(a, pre) for a in node.args]
 
+        # Generic DType scalar constructor/cast `T(0)` / `T(expr)`.
+        if (
+            isinstance(node.func, ast.Name)
+            and fname in getattr(self, "type_bindings", {})
+            and len(args) == 1
+        ):
+            from .types import _sort_to_lir_type
+
+            target_dt = _sort_to_lir_type(self.type_bindings[fname])
+            return self._coerce_to(args[0], target_dt)
+
         if fname in ("float", "float64"):
             return self._coerce_to(args[0], F64)
         if fname == "float32":

@@ -12,10 +12,12 @@ from loopty.ir.lir.nodes import (
     LIRAtomic,
     LIRBarrier,
     LIRBinary,
+    LIRBreak,
     LIRBufferSlice,
     LIRCall,
     LIRCast,
     LIRConst,
+    LIRContinue,
     LIRExpr,
     LIRFor,
     LIRForeignCall,
@@ -471,6 +473,8 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
         vars_scope: dict[str, LIRType],
         bufs_scope: dict[str, _BufferInfo],
         in_divergent_if: bool,
+        in_loop: bool = False,
+        innermost_loop_parallel: bool = False,
     ) -> None:
         local_vars = dict(vars_scope)
         local_bufs = dict(bufs_scope)
@@ -682,17 +686,36 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                     )
                 body_vars = dict(local_vars)
                 body_vars[stmt.var] = sty if sty.is_int else I64
-                check_block(stmt.body, body_vars, local_bufs, in_divergent_if)
+                check_block(
+                    stmt.body,
+                    body_vars,
+                    local_bufs,
+                    in_divergent_if,
+                    in_loop=True,
+                    innermost_loop_parallel=bool(stmt.parallel),
+                )
 
             elif isinstance(stmt, LIRIf):
                 cty = check_expr(stmt.cond, local_vars, local_bufs, "LIRIf.cond")
                 if not cty.is_bool:
                     errors.append(f"LIRIf: condition must be bool, got {cty.scalar}")
                 branch_divergent = in_divergent_if or (not stmt.uniform)
-                check_block(stmt.then_body, local_vars, local_bufs, branch_divergent)
+                check_block(
+                    stmt.then_body,
+                    local_vars,
+                    local_bufs,
+                    branch_divergent,
+                    in_loop=in_loop,
+                    innermost_loop_parallel=innermost_loop_parallel,
+                )
                 if stmt.else_body:
                     check_block(
-                        stmt.else_body, local_vars, local_bufs, branch_divergent
+                        stmt.else_body,
+                        local_vars,
+                        local_bufs,
+                        branch_divergent,
+                        in_loop=in_loop,
+                        innermost_loop_parallel=innermost_loop_parallel,
                     )
 
             elif isinstance(stmt, LIRWhile):
@@ -722,7 +745,14 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                                 f"got {stmt.max_iters.value!r}"
                             )
                 loop_divergent = in_divergent_if or (not stmt.uniform)
-                check_block(stmt.body, local_vars, local_bufs, loop_divergent)
+                check_block(
+                    stmt.body,
+                    local_vars,
+                    local_bufs,
+                    loop_divergent,
+                    in_loop=True,
+                    innermost_loop_parallel=False,
+                )
 
             elif isinstance(stmt, LIRKernelCall):
                 ctx = f"LIRKernelCall({stmt.callee})"
@@ -1051,7 +1081,14 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                 if stmt.anchor_kind == "label":
                     # Point labels do not introduce a lexical block scope: a
                     # labeled LIRLet/LIRAlloc stays visible to following stmts.
-                    check_block(stmt.body, local_vars, local_bufs, in_divergent_if)
+                    check_block(
+                        stmt.body,
+                        local_vars,
+                        local_bufs,
+                        in_divergent_if,
+                        in_loop=in_loop,
+                        innermost_loop_parallel=innermost_loop_parallel,
+                    )
                     for inner_s in stmt.body:
                         if isinstance(inner_s, LIRLet):
                             local_vars[inner_s.name] = inner_s.resolved_dtype
@@ -1066,7 +1103,14 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                             if not inner_s.is_buffer:
                                 local_vars[inner_s.name] = inner_s.dtype
                 else:
-                    check_block(stmt.body, local_vars, local_bufs, in_divergent_if)
+                    check_block(
+                        stmt.body,
+                        local_vars,
+                        local_bufs,
+                        in_divergent_if,
+                        in_loop=in_loop,
+                        innermost_loop_parallel=innermost_loop_parallel,
+                    )
 
             elif isinstance(stmt, LIRBarrier):
                 if stmt.scope not in (AddressSpace.SHARED, AddressSpace.GLOBAL):
@@ -1100,6 +1144,23 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                                 f"LIRReturn: return value type {rty.scalar} does not "
                                 f"match kernel return_type {kernel.return_type.scalar}"
                             )
+
+            elif isinstance(stmt, LIRBreak):
+                if not in_loop:
+                    errors.append(
+                        "LIRBreak: break statement outside of an enclosing loop"
+                    )
+                elif innermost_loop_parallel:
+                    errors.append(
+                        "LIRBreak: break cannot exit a parallel LIRFor directly "
+                        "(wrap in an inner sequential loop or use continue)"
+                    )
+
+            elif isinstance(stmt, LIRContinue):
+                if not in_loop:
+                    errors.append(
+                        "LIRContinue: continue statement outside of an enclosing loop"
+                    )
 
             else:
                 errors.append(f"Unrecognized LIRStmt node: {type(stmt).__name__}")

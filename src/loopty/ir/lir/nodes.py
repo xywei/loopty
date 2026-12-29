@@ -466,6 +466,16 @@ class LIRReturn:
     value: LIRExpr | None = None
 
 
+@dataclass(frozen=True)
+class LIRBreak:
+    """Structured loop-exit statement ``break;`` inside ``LIRFor`` / ``LIRWhile``."""
+
+
+@dataclass(frozen=True)
+class LIRContinue:
+    """Structured loop-continuation statement ``continue;`` inside loops."""
+
+
 LIRStmt = (
     LIRAlloc
     | LIRLet
@@ -479,6 +489,8 @@ LIRStmt = (
     | LIRForeignCall
     | LIRAffineRegion
     | LIRReturn
+    | LIRBreak
+    | LIRContinue
 )
 
 
@@ -504,7 +516,16 @@ def _contains_loop_or_sync(stmts: Sequence[LIRStmt]) -> bool:
     """Return True if ``stmts`` contains a nested loop, call, barrier, or atomic."""
     for s in stmts:
         if isinstance(
-            s, (LIRFor, LIRWhile, LIRKernelCall, LIRForeignCall, LIRBarrier, LIRAtomic)
+            s,
+            (
+                LIRFor,
+                LIRWhile,
+                LIRKernelCall,
+                LIRForeignCall,
+                LIRBarrier,
+                LIRAtomic,
+                LIRBreak,
+            ),
         ):
             return True
         if isinstance(s, LIRAffineRegion) and _contains_loop_or_sync(s.body):

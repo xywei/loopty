@@ -499,7 +499,66 @@ def _binders_of(tracer: Tracer) -> tuple[Binder, ...]:
 
 def _fin_bound_of(sort: Any) -> Any:
     """The bound of a ``Fin`` sort, or ``0`` for any other, which names no size."""
+    if isinstance(sort, Refined):
+        return _fin_bound_of(sort.base)
     return sort.bound if isinstance(sort, FinType) else 0
+
+
+def check_unbound_fin_bounds(
+    owner: str,
+    params: Sequence[tuple[str, Any]],
+    *,
+    const_names: Sequence[str] = (),
+    extra_arrays: Sequence[tuple[str, Any]] = (),
+) -> None:
+    """Reject any ``Fin[d]`` element or scalar bound referencing an unbound size.
+
+    A size symbol in ``Fin[d]`` is bound if it is:
+    - a free size name in the shape/domain of any array parameter,
+    - a scalar parameter name, or
+    - a ``Const`` parameter name.
+    """
+    bound_sizes: set[str] = set(const_names)
+    for pname, ptyp in params:
+        if isinstance(ptyp, ArrType):
+            bound_sizes |= _free_size_names(ptyp.shape_terms)
+        elif isinstance(ptyp, ArrSpec):
+            for ax in ptyp.axes:
+                if _ragged_spec(ax) is not None:
+                    continue
+                try:
+                    bound_sizes |= _free_size_names([_normalize_dim(_axis_size(ax))])
+                except TraceError:
+                    pass
+        else:
+            bound_sizes.add(pname)
+
+    for pname, ptyp in (*params, *extra_arrays):
+        if isinstance(ptyp, ArrType):
+            elem_sort = ptyp.dtype
+            where_label = f"array parameter {pname!r} element type"
+        elif isinstance(ptyp, ArrSpec):
+            elem_sort = _normalize_dim(ptyp.dtype)
+            where_label = f"array parameter {pname!r} element type"
+        else:
+            elem_sort = _normalize_dim(ptyp)
+            where_label = f"scalar parameter {pname!r}"
+
+        fin_bound = _fin_bound_of(elem_sort)
+        if isinstance(fin_bound, int) and fin_bound == 0:
+            continue
+        needed = _free_size_names([_normalize_dim(fin_bound)])
+        unbound = sorted(needed - bound_sizes)
+        if unbound:
+            sym_list = ", ".join(repr(s) for s in unbound)
+            plural = "s" if len(unbound) > 1 else ""
+            raise TraceError(
+                f"{owner}: {where_label} {elem_sort} references unbound size "
+                f"parameter{plural} {sym_list} not bound by any array shape, "
+                f"scalar parameter, or Const. Bind {unbound[0]!r} in an array "
+                "dimension or scalar parameter, or use a constant bound "
+                "(e.g. Fin[8])."
+            )
 
 
 def _returned(

@@ -368,7 +368,7 @@ def check_non_polyhedral_constructs(kernel_obj: Any) -> None:
                         snippet=ast.unparse(node),
                     )
 
-    # 2. Check for `while` loops.
+    # 2. Check for `while` loops, `break`, `continue`, and `local_scratch`.
     for stmt in func_node.body:
         for node in ast.walk(stmt):
             if isinstance(node, ast.While):
@@ -387,6 +387,24 @@ def check_non_polyhedral_constructs(kernel_obj: Any) -> None:
                     filename=filename,
                     lineno=ln,
                     snippet=f"while {ast.unparse(node.test)}:",
+                )
+            if isinstance(node, (ast.Break, ast.Continue)):
+                kw_name = "break" if isinstance(node, ast.Break) else "continue"
+                ln = _file_line(node)
+                short_file = filename.rsplit("/", 1)[-1]
+                raise _format_non_polyhedral_error(
+                    construct=kw_name,
+                    headline=(
+                        f"`{kw_name}` control flow is outside the quasi-affine "
+                        "(Presburger) fragment"
+                    ),
+                    detail=(
+                        f"`{kw_name}` at {short_file}:{ln} requires LIR lowering"
+                    ),
+                    kernel_name=kname,
+                    filename=filename,
+                    lineno=ln,
+                    snippet=kw_name,
                 )
 
     all_arrays, untyped_arrays = _classify_untyped_array_params(kernel_obj, func_node)
@@ -614,10 +632,18 @@ def kernel_requires_lir_frontend(kernel_obj: Any) -> bool:
             if isinstance(it, ast.Attribute) and it.attr == "dom":
                 return False
 
-    # 1. Any `while` loop requires LIR.
+    # 1. Any `while`, `break`, `continue`, or `local_scratch(...)` requires LIR.
     for node in ast.walk(func_node):
-        if isinstance(node, ast.While):
+        if isinstance(node, (ast.While, ast.Break, ast.Continue)):
             return True
+        if isinstance(node, ast.Call):
+            cname = (
+                node.func.id
+                if isinstance(node.func, ast.Name)
+                else (node.func.attr if isinstance(node.func, ast.Attribute) else None)
+            )
+            if cname == "local_scratch":
+                return True
 
     # 2. Any `for ... in range(...)` whose bounds index into an array (ragged CSR),
     #    either directly (`range(row_ptr[r], row_ptr[r+1])`) or through a local

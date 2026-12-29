@@ -48,10 +48,12 @@ from loopty.ir.lir import (
     LIRAtomic,
     LIRBarrier,
     LIRBinary,
+    LIRBreak,
     LIRBufferSlice,
     LIRCall,
     LIRCast,
     LIRConst,
+    LIRContinue,
     LIRExpr,
     LIRFor,
     LIRIf,
@@ -474,6 +476,8 @@ def _flatten_to_lir_stmts(
                 LIRKernelCall,
                 LIRAffineRegion,
                 LIRReturn,
+                LIRBreak,
+                LIRContinue,
             ),
         ):
             if isinstance(item, (LIRLet, LIRAlloc)):

@@ -25,9 +25,11 @@ from loopty.ir.lir import (
     LIRAtomic,
     LIRBarrier,
     LIRBinary,
+    LIRBreak,
     LIRCall,
     LIRCast,
     LIRConst,
+    LIRContinue,
     LIRExpr,
     LIRFor,
     LIRIf,
@@ -768,6 +770,12 @@ class _WasmCEmitter(_SplitComplexMixin):
                     rc = self._emit_expr(stmt.value, rpre, pad)
                     out.extend(rpre)
                     out.append(f"{pad}return {rc};")
+
+            elif isinstance(stmt, LIRBreak):
+                out.append(f"{pad}break;")
+
+            elif isinstance(stmt, LIRContinue):
+                out.append(f"{pad}continue;")
 
             else:
                 raise TypeError(

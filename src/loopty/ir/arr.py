@@ -34,6 +34,7 @@ __all__ = [
     "atomic_min",
     "atomic_or",
     "local",
+    "local_scratch",
     "normalize_annotation",
     "scratch",
 ]
@@ -1341,6 +1342,27 @@ def scratch(
         else:
             dtype = np.float64
     return Arr(np.zeros(concrete_shape, dtype=dtype))
+
+
+def local_scratch(
+    shape: Any,
+    dtype: Any = float,
+    *,
+    init: Any = 0.0,
+) -> Arr:
+    """Declare a thread-private stack/private scratch array in ``@kernel``.
+
+    Inside ``@kernel(non_polyhedral=True)``, lowers directly to
+    ``LIRAlloc(address_space=AddressSpace.PRIVATE)`` at the declaration site
+    (stack array inside ``#pragma omp parallel for``, OpenCL ``__private``,
+    WASM stack, zero ``malloc``). Outside tracing/LIR, returns a zero- or
+    ``init``-filled :class:`Arr`.
+    """
+    resolved = _resolve_local_dtype(dtype)
+    if resolved is None:
+        resolved = np.float64
+    raw = shape if isinstance(shape, tuple | list) else (shape,)
+    return local(raw, dtype=resolved, init=init, memory="private")
 
 
 _ATOMIC_MIN_MAX_DTYPES = ("int32", "int64", "float32", "float64")

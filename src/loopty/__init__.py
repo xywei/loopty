@@ -65,6 +65,7 @@ _CORE_EXPORTS: dict[str, str] = {
     "ScopedTemp": "loopty.ir.term",
     "Sigma": "loopty.ir.domain",
     "SliceReport": "loopty.pipeline",
+    "StageBundle": "loopty.backends.stage_bundle",
     "StagePrecisionReport": "loopty.verify.precision",
     "Stmt": "loopty.ir.term",
     "Table": "loopty.ir.table",
@@ -103,6 +104,7 @@ _CORE_EXPORTS: dict[str, str] = {
     "layout": "loopty.ir.layout",
     "let": "loopty.math",
     "library": "loopty.ir.library",
+    "local_scratch": "loopty.ir.arr",
     "math_policy_for": "loopty.backends.fast_math",
     "reduce_max": "loopty.ir.reduction",
     "reduce_min": "loopty.ir.reduction",
@@ -111,6 +113,7 @@ _CORE_EXPORTS: dict[str, str] = {
     "scope": "loopty.ir.handles",
     "scratch": "loopty.ir.arr",
     "skill_path": "loopty._skill",
+    "stage": "loopty.backends.stage_bundle",
     "stream_batches": "loopty.pipeline.launches",
     "table": "loopty.ir.table",
     "tested": "loopty.verify.tested",
@@ -150,6 +153,8 @@ _COMPAT_EXPORTS: dict[str, str] = {
     "AmbiguousRegionError": "loopty.ir.region_lineage",
     "DisjointWriteContract": "loopty.ir.lir_schedule",
     "LIRAffineRegionInfo": "loopty.ir.lir_schedule",
+    "LIRBreak": "loopty.ir.lir",
+    "LIRContinue": "loopty.ir.lir",
     "LIRForeignCall": "loopty.ir.lir",
     "LIRLiftError": "loopty.ir.lir_schedule",
     "LIRSchedule": "loopty.ir.lir_schedule",
@@ -181,8 +186,10 @@ _COMPAT_EXPORTS: dict[str, str] = {
     "AOTKernelEvidence": "loopty.backends.aot",
     "AOTKernelSpec": "loopty.backends.aot",
     "AOTLibrary": "loopty.backends.aot",
+    "CompiledStageBundle": "loopty.backends.stage_bundle",
     "HostCIsa": "loopty.backends.c_isa_simd",
     "NotKept": "loopty.backends.native_c",
+    "StageKernel": "loopty.backends.stage_bundle",
     "build_binary": "loopty.backends.aot",
     "build_library": "loopty.backends.aot",
     "c_cache_stats": "loopty.backends.c_cache",
@@ -256,6 +263,7 @@ __all__ = [
     "ScopedTemp",
     "Sigma",
     "SliceReport",
+    "StageBundle",
     "StagePrecisionReport",
     "Stmt",
     "Table",
@@ -295,6 +303,7 @@ __all__ = [
     "layout",
     "let",
     "library",
+    "local_scratch",
     "math_policy_for",
     "reduce_max",
     "reduce_min",
@@ -303,6 +312,7 @@ __all__ = [
     "scope",
     "scratch",
     "skill_path",
+    "stage",
     "stream_batches",
     "table",
     "tested",
@@ -485,6 +495,18 @@ if TYPE_CHECKING:
         math_policy_for,
     )
     from loopty.backends.native_c import NotKept as NotKept
+    from loopty.backends.stage_bundle import (
+        CompiledStageBundle as CompiledStageBundle,
+    )
+    from loopty.backends.stage_bundle import (
+        StageBundle as StageBundle,
+    )
+    from loopty.backends.stage_bundle import (
+        StageKernel as StageKernel,
+    )
+    from loopty.backends.stage_bundle import (
+        stage as stage,
+    )
     from loopty.backends.wasm import (
         WasmCompiled,
         WasmModule,
@@ -541,6 +563,7 @@ if TYPE_CHECKING:
         atomic_max,
         atomic_min,
         atomic_or,
+        local_scratch,
         scratch,
     )
     from loopty.ir.arr import local as local
@@ -561,6 +584,8 @@ if TYPE_CHECKING:
         layout,
     )
     from loopty.ir.library import library
+    from loopty.ir.lir import LIRBreak as LIRBreak
+    from loopty.ir.lir import LIRContinue as LIRContinue
     from loopty.ir.lir import LIRForeignCall as LIRForeignCall
     from loopty.ir.lir_schedule import (
         DisjointWriteContract as DisjointWriteContract,

@@ -23,9 +23,11 @@ from loopty.ir.lir import (
     LIRAtomic,
     LIRBarrier,
     LIRBinary,
+    LIRBreak,
     LIRCall,
     LIRCast,
     LIRConst,
+    LIRContinue,
     LIRExpr,
     LIRFor,
     LIRIf,
@@ -391,6 +393,16 @@ class _WasmWATEmitter:
                     [
                         "LIRReturn is not supported in minimal WAT emitter; "
                         "use emit_wasm_c()"
+                    ],
+                )
+
+            elif isinstance(stmt, (LIRBreak, LIRContinue)):
+                raise LIRCapabilityError(
+                    self.kernel.name,
+                    "wasm-wat",
+                    [
+                        f"{type(stmt).__name__} is not supported in minimal WAT "
+                        "emitter; use emit_wasm_c()"
                     ],
                 )
 
