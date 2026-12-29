@@ -33,6 +33,7 @@ _CORE_EXPORTS: dict[str, str] = {
     "DType": "loopty.ir.specialize",
     "Derivation": "loopty.derive",
     "Dim": "lanky.terms",
+    "DispatchBundle": "loopty.runtime.dispatch_bundle",
     "Distinct": "loopty.ir.idx",
     "DoubleBufferedStream": "loopty.pipeline.launches",
     "Fin": "loopty.ir.idx",
@@ -177,6 +178,7 @@ _COMPAT_EXPORTS: dict[str, str] = {
     "subgroup_size": "loopty.ir.subgroup",
     "while_bounded": "loopty.ir.idx",
     # Backend utilities (canonical home: loopty.backends.*)
+    "BoundDispatchCall": "loopty.runtime.dispatch_bundle",
     "AOTArena": "loopty.backends.aot",
     "AOTBuildArtifact": "loopty.backends.aot",
     "AOTBuildManifest": "loopty.backends.aot",
@@ -233,6 +235,7 @@ __all__ = [
     "DType",
     "Derivation",
     "Dim",
+    "DispatchBundle",
     "Distinct",
     "DoubleBufferedStream",
     "Fin",
@@ -400,6 +403,49 @@ class _Package(ModuleType):
         ):
             return
         super().__setattr__(name, value)
+
+
+class _AotAliasLoader:
+    """Lazy loader aliasing ``loopty.aot[.*]`` to ``loopty.backends.aot[.*]``."""
+
+    def __init__(self, real_name: str) -> None:
+        self._real_name = real_name
+
+    def create_module(self, spec: _TypingAny) -> ModuleType:
+        mod = importlib.import_module(self._real_name)
+        sys.modules[spec.name] = mod
+        return mod
+
+    def exec_module(self, module: ModuleType) -> None:
+        return None
+
+
+class _AotAliasFinder:
+    """Meta-path finder enabling ``import loopty.aot.wheel`` lazily."""
+
+    def find_spec(
+        self,
+        fullname: str,
+        path: _TypingAny = None,
+        target: _TypingAny = None,
+    ) -> _TypingAny:
+        if fullname == "loopty.aot" or fullname.startswith("loopty.aot."):
+            import importlib.util
+
+            real_name = "loopty.backends." + fullname.removeprefix("loopty.")
+            real_spec = importlib.util.find_spec(real_name)
+            if real_spec is None:
+                return None
+            return importlib.util.spec_from_loader(
+                fullname,
+                _AotAliasLoader(real_name),
+                is_package=real_spec.submodule_search_locations is not None,
+            )
+        return None
+
+
+if not any(isinstance(f, _AotAliasFinder) for f in sys.meta_path):
+    sys.meta_path.insert(0, _AotAliasFinder())
 
 
 sys.modules[__name__].__class__ = _Package
@@ -648,6 +694,12 @@ if TYPE_CHECKING:
         LaunchPlan,
         launch_plan,
         stream_batches,
+    )
+    from loopty.runtime.dispatch_bundle import (
+        BoundDispatchCall as BoundDispatchCall,
+    )
+    from loopty.runtime.dispatch_bundle import (
+        DispatchBundle as DispatchBundle,
     )
     from loopty.schedule import IllegalCast, Schedule, UnbuildableSchedule
     from loopty.schedule.fusion import (

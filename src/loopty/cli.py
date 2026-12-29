@@ -826,6 +826,9 @@ def build_parser() -> argparse.ArgumentParser:
     cache_clear_p.add_argument(
         "--json", action="store_true", help="print clear summary as JSON"
     )
+    from loopty.backends.aot.wheel import _register_cli_subparser
+
+    _register_cli_subparser(verbs)
     return parser
 
 
@@ -1468,6 +1471,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.verb is None:
         parser.print_help()
         return 0
+    from loopty.backends.aot.wheel import _cli_aot_wheel_build
+
     dispatch = {
         "run": RunVerb().run,
         "migrate": migrate,
@@ -1477,6 +1482,7 @@ def main(argv: list[str] | None = None) -> int:
         "install-skill": install_skill,
         "cache": cache,
         "doctor": doctor,
+        "aot-wheel-build": _cli_aot_wheel_build,
     }
     return dispatch.get(args.verb, check)(args)
 
