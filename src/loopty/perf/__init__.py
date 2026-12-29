@@ -14,6 +14,7 @@ _SUBMODULES = frozenset(
         "cost_model",
         "evolve",
         "profiler",
+        "quirks",
         "roofline",
         "tools",
     }
