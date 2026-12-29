@@ -287,6 +287,9 @@ def test_skill_and_zen_copies_stay_in_sync() -> None:
         "WebAssembly",
         "ISL refusals",
         "rooflines",
+        "mathematically natural kernel boundary",
+        "@loopty.foreign",
+        "LIRForeignCall",
     ):
         assert trigger in text
 
@@ -323,6 +326,12 @@ def test_contributor_skill_copies_stay_in_sync() -> None:
         "LIRTarget",
         "CallPlan",
         "LIRKernelCall",
+        "LIRForeignCall",
+        "@loopty.foreign",
+        "ir/foreign.py",
+        "backends/foreign_ffi.py",
+        "Engineering-imposed kernel-boundary splintering",
+        "external-ffi-unverified",
         "test_import_layering.py",
         "test_monolith_ratchet.py",
         "Lean-proved",

@@ -18,6 +18,8 @@ Specialize with a guard; fall back with a proof.
 Measure the hardware; do not guess from presets.
 Model the whole solver before tuning one loop.
 Check the contracts before you celebrate the timing.
+Cut kernels at the math, never at the plumbing.
+Bind external libraries with a contract; never hand-roll ctypes glue.
 If you need hand-written C glue, the compiler is missing a primitive.
 ```
 
@@ -26,7 +28,7 @@ habit that keeps numerical code small, checkable, and portable across C,
 OpenCL, CUDA, and freestanding WebAssembly — whether you are a human author
 or a coding agent.
 
-Below are the nine patterns that matter most in day-to-day Loopty code.
+Below are the ten patterns that matter most in day-to-day Loopty code.
 
 ---
 
@@ -618,6 +620,95 @@ Unsafe drops — such as `fp16` when value bounds can exceed `65504`, or `fp16`
 accumulation over long reductions `K` where `K * eps_fp16` exceeds `tol` — are
 **refused** with `PrecisionBudgetError` and an actionable recommendation
 (`accum="fp32"`, `per_block_scale=True`, or promoting to `fp32`).
+
+---
+
+## 10. Author at the mathematically natural kernel boundary (and use `@loopty.foreign` for external FFI)
+
+> *Cut kernels at the math, never at the plumbing. Bind external libraries with a contract; never hand-roll ctypes glue.*
+
+A `@kernel` boundary should match a **mathematically natural operator** (one
+coherent PDE, linear-algebra, or quadrature stage), not an
+**engineering-imposed boundary** created by target differences, tail cleanup,
+or micro-kernel splintering. Cloning kernels into `_cpu`/`_gpu`/`_tiled`/
+`_tail`/`_fp16`/`_batch`/`_even`/`_odd`/`_box_scale` copies, shattering one
+operator into 8–15 LOC `zero`/`copy`/`pack`/`unpack` micro-kernels driven by
+Python loops, or wrapping BLAS/LAPACK in `ctypes.CDLL` + `ThreadPoolExecutor`
+turns clean math into uncheckable glue.
+
+**Don't:**
+
+```python
+# Engineering-imposed fragmentation: cloning one operator for targets/tails,
+# shattering it into tiny zero/pack/unpack splinter kernels driven from Python,
+# and hand-rolling ctypes.CDLL + ThreadPoolExecutor around external BLAS.
+import ctypes
+from concurrent.futures import ThreadPoolExecutor
+
+libblas = ctypes.CDLL("libopenblas.so")
+# Unchecked pointer casts, manual C/F stride assumptions, and micro-kernel loops:
+# zero_buf(tmp) -> pack_tiles(x, tmp) -> op_cpu_tiled_even(tmp, y) -> unpack_tail(y)
+```
+
+**Do (The Loopty Way):**
+
+Write **one** mathematical `@kernel` and push tiling, vectorization, batching,
+precision, symmetry, OpenMP, and CPU/GPU targeting into `Schedule`. Compose
+sequential stages inside a single compiled `.so` via multi-stage `@kernel` /
+`LIRSchedule` / `LIRKernelCall`. When calling external C or Fortran libraries
+(`dgemm_`, LAPACK, external `.so`, or `AOTExternalCModule`), declare a typed
+`@loopty.foreign` contract (`LIRForeignCall`):
+
+```python
+import loopty
+from loopty import Arr, Fin, LIRSchedule, Real, dims, kernel
+
+B, m, k, n = dims("B m k n")
+
+@loopty.foreign(
+    symbol="dgemm_",
+    library="openblas",
+    abi="fortran",
+    reads=("a", "b"),
+    in_out=("c",),
+    thread_safe=True,
+)
+def dgemm(
+    transa: str,
+    transb: str,
+    m_: "i32",
+    n_: "i32",
+    k_: "i32",
+    alpha: Real,
+    a: Arr[Fin[m], Fin[k], Real, "F"],
+    lda: "i32",
+    b: Arr[Fin[k], Fin[n], Real, "F"],
+    ldb: "i32",
+    beta: Real,
+    c: Arr[Fin[m], Fin[n], Real, "F"],
+    ldc: "i32",
+) -> None: ...
+
+# Compose batch orchestration and typed FFI into one compiled .so (no ctypes / ThreadPoolExecutor):
+@kernel(non_polyhedral=True)
+def batched_dgemm(
+    A: Arr[Fin[B], Fin[m], Fin[k], Real],
+    W: Arr[Fin[B], Fin[k], Fin[n], Real],
+    C: Arr[Fin[B], Fin[m], Fin[n], Real],
+):
+    for b in Fin[B]:
+        dgemm("N", "N", m, n, k, 1.0, A[b], m, W[b], k, 0.0, C[b], m)
+
+compiled = LIRSchedule(batched_dgemm).parallelize_disjoint("b").compile(openmp=True)
+```
+
+`@loopty.foreign` checks buffer shapes, symbolic dimensions, C/Fortran
+contiguity, and aliasing in compiled C99 entry checks, unlocks OpenMP
+parallelization (`thread_safe=True`) and loop-invariant hoisting (`pure=True`)
+in `LIRSchedule`, and records honest `"external-ffi-unverified"` provenance.
+And if Loopty ever forces you to splinter or clone a natural mathematical
+kernel because of a missing compiler primitive, treat it as an upstream DevEx
+defect rather than normalizing the workaround downstream.
 
 ---
 

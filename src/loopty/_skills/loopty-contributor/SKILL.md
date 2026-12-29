@@ -4,12 +4,13 @@ description: >-
   Turn downstream Loopty friction into high-signal upstream bug reports,
   minimal reproducers, or checked Loopty PRs via the reflect -> isolate ->
   decide -> implement -> verify -> PR loop. Use whenever a user or coding agent
-  using Loopty hits an unexpected NonPolyhedralError or ISL refusal
-  (IllegalCast, FusionError, IllegalStreaming, StaleRegionError,
-  PrecisionBudgetError), a performance cliff or high Python call/launch
-  overhead, a backend codegen/bounds/readback/soundness bug, an awkward
-  workaround or private import (loopty._*), or a repeated pattern forcing raw C
-  glue (AOTExternalCModule / ctypes).
+  using Loopty hits engineering-imposed kernel-boundary splintering or cloning,
+  an unexpected NonPolyhedralError or ISL refusal (IllegalCast, FusionError,
+  IllegalStreaming, StaleRegionError, PrecisionBudgetError), a performance
+  cliff or high Python call/launch overhead, a backend codegen/bounds/readback/
+  soundness bug, an awkward workaround or private import (loopty._*), or a
+  repeated pattern forcing raw C/ctypes glue (AOTExternalCModule / ctypes /
+  ThreadPoolExecutor).
 ---
 
 # Loopty Contributor Playbook
@@ -20,6 +21,7 @@ Turn downstream friction into permanent compiler improvements instead of local w
 
 Activate this skill immediately when using Loopty in a downstream codebase and you hit any of:
 
+- **Engineering-imposed kernel-boundary splintering**: Loopty forces you to split 1 natural mathematical operation into tiny `<= 20 LOC` `zero`/`copy`/`pack`/`unpack`/`scale` splinter kernels, duplicate a kernel for `_cpu`/`_gpu`/`_tiled`/`_tail`/`_batch`/`_even`/`_odd`/`_fp16`/`_box_scale`, drop to `ctypes.CDLL` / `ThreadPoolExecutor` (instead of `@loopty.foreign` + `LIRSchedule`), or bail into `AOTExternalCModule` for a domain-agnostic pattern (e.g., `Const[...]` specialization, automatic `tile(tail=...)`, `batch`/`vmap`, epilogue/view fusion, `local_scratch`, short-circuit `if`, `Real|Complex` LIR). **Do not normalize this clutter downstream — treat it as a Loopty DevEx defect.**
 - **Unexpected refusal**: `NonPolyhedralError`, `IllegalCast`, `FusionError`, `IllegalStreaming`, `StaleRegionError`, `PrecisionBudgetError`, or an unexplained `UndecidedFact` on valid math.
 - **Soundness or codegen bug**: wrong numerical results vs. native NumPy, out-of-bounds access, aliasing/lifetime leak, C99/GPU/Wasm compile failure, or `verify_readback="strict"` mismatch.
 - **Performance cliff**: high per-call Python/dispatch overhead, missed vectorization/tiling/fusion, cold-compile explosion from micro-kernel fragmentation, or unexpected register spills.
@@ -29,16 +31,17 @@ Activate this skill immediately when using Loopty in a downstream codebase and y
 
 ## Step 1 — Friction Triage & "Does This Belong in Loopty?" Decision Gate
 
-Before editing code or filing an issue, verify the gap is not already covered by an existing Loopty feature (`loopty skill`, `Schedule` presets, `.bind()` / `.replace()` for hot calls, `LIRSchedule` region passes, or `loopty.derive`). Then classify the friction strictly:
+Before editing code or filing an issue, verify the gap is not already covered by an existing Loopty feature (`loopty skill`, `Schedule` presets, `.bind()` / `.replace()` for hot calls, `LIRSchedule` region passes, `@loopty.foreign` / `LIRForeignCall` for external C/Fortran libraries, or `loopty.derive`). Then classify the friction strictly:
 
 | Friction Category | Examples | Decision | Action |
 | --- | --- | --- | --- |
-| **Soundness, codegen, bounds, or readback bug** | Wrong compiled output vs. NumPy, missed alias/bounds check, `LIRTarget` or `CallPlan` crash, false `read_back` rejection | **Always fix upstream in Loopty first** | Never work around downstream, never swallow `IllegalCast`/`UndecidedFact`, never disable `verify_readback`. |
-| **Missing general compiler primitive** | Reusable loop/LIR transform, tag, intrinsic, `LIRSchedule` pass, generic `Real`/`Complex` lowering, `CallPlan`/`loopty.aot` capability | **Belongs in Loopty** (if domain-agnostic & clean) | Implement as a checked primitive over `@kernel` / `Schedule` / `loopty.aot` with explicit obligations (`0 refuted`). |
+| **Engineering-imposed kernel-boundary splintering** | Forced to split 1 mathematical operator into `<= 20 LOC` `pack`/`zero`/`copy`/`scale` splinter kernels, clone `_cpu`/`_gpu`/`_tiled`/`_tail`/`_batch`/`_even`/`_odd`/`_fp16`/`_box_scale` variants, drop to `ctypes.CDLL` / `ThreadPoolExecutor`, or bail into `AOTExternalCModule` for a domain-agnostic pattern (`Const[...]` specialization, `tile(tail=...)`, `batch`/`vmap`, epilogue/view fusion, `local_scratch`, short-circuit `if`, `Real\|Complex` LIR) | **Top-priority Loopty DevEx defect** | **Do not normalize the clutter downstream.** Extract a `< 40`-line minimal reproducer and file or contribute the missing upstream primitive so the natural boundary stays intact. |
+| **Soundness, codegen, bounds, or readback bug** | Wrong compiled output vs. NumPy, missed alias/bounds check, `LIRTarget`, `LIRForeignCall`, or `CallPlan` crash, false `read_back` rejection | **Always fix upstream in Loopty first** | Never work around downstream, never swallow `IllegalCast`/`UndecidedFact`, never disable `verify_readback`. |
+| **Missing general compiler primitive** | Reusable loop/LIR transform, tag, intrinsic, `LIRSchedule` pass, generic `Real`/`Complex` lowering, `@loopty.foreign`/`CallPlan`/`loopty.aot` capability | **Belongs in Loopty** (if domain-agnostic & clean) | Implement as a checked primitive over `@kernel` / `Schedule` / `loopty.aot` with explicit obligations (`0 refuted`). |
 | **Domain-specific algorithm or physics** | Application PDE/FMM/BIE/ML model logic, custom pointer trees, problem-specific heuristics | **Stays downstream** | Keep Loopty small and sharp. Extract *only* the domain-agnostic compiler primitive if one is genuinely missing. |
 | **Symbolic math, rewrite, or proof-obligation gap** | Algebraic/cancellation identity, E-graph rule, interval/float-format/conditioning enclosure, error-budget certificate, Lean 4 proof | **Escalate to `lanky`** (`xywei/lanky`) | Facts and mathematical proofs belong in `lanky`; loop transforms and lowering belong in `loopty`. (`lanky` never imports `loopty`.) |
 
-**Hard stop rule:** Do not add domain physics, unverified C-string templates, or heuristic band-aids to Loopty. If an invariant resists, pause and open a crisp issue/RFC instead of bypassing the checker.
+**Hard stop rule:** Do not add domain physics, unverified C-string templates, or heuristic band-aids to Loopty — and do not accept splintered micro-kernels or target-cloned copies downstream when a domain-agnostic compiler primitive is missing. If an invariant resists, pause and open a crisp issue/RFC instead of bypassing the checker.
 
 ---
 
@@ -88,22 +91,22 @@ Locate the exact layer before writing code. Do not guess based on pre-`v0.19` la
 ### Compilation & Dispatch Layers
 
 ```text
-@kernel (polyhedral default)                 @kernel(non_polyhedral=True)
-   │                                            │
-   ▼                                            ▼
-Term (loopty.ir.term)                        LIR (loopty.ir.lir: LIRWhile, LIRKernelCall,
-   │                                              CSR/ragged, dynamic LIRIf, LIRAlloc)
-   ▼                                            │
-Schedule (ISL / IslOracle / Lean L2)            ▼
-   │                                         LIRSchedule (loopty.ir.lir_schedule:
-   ▼                                           stage_gather, fission, chunk_ragged,
-loopy (hard dep — ALL affine pieces)           hoist_invariant, parallelize_disjoint)
-   │                                            │
-   ▼                                            ▼
-LIRTarget(loopy.CTarget)                     loopy_outline -> affine islands via loopy
-   │  (src/loopty/backends/lir_target/)        + whole-stage LIRKernelCall inner contracts
-   ▼                                            │
-   └────────────────────┬───────────────────────┘
+@kernel (polyhedral default)                 @kernel(non_polyhedral=True)       @loopty.foreign (ir/foreign.py)
+   │                                            │                                  │
+   ▼                                            ▼                                  ▼
+Term (loopty.ir.term)                        LIR (loopty.ir.lir: LIRWhile,      ForeignFunc contract
+   │                                           LIRKernelCall, LIRForeignCall,      │ (reads/writes/in_out,
+   ▼                                           CSR/ragged, LIRIf, LIRAlloc)        │  C/F layout, thread_safe)
+Schedule (ISL / IslOracle / Lean L2)            │                                  │
+   │                                            ▼                                  │
+   ▼                                         LIRSchedule (loopty.ir.lir_schedule:  │
+loopy (hard dep — ALL affine pieces)           stage_gather, fission, chunk_ragged,│
+   │                                           hoist_invariant, parallelize_disjoint)
+   ▼                                            │                                  │
+LIRTarget(loopy.CTarget)                     loopy_outline -> affine islands       │
+   │  (src/loopty/backends/lir_target/)        + whole-stage inner contracts       │
+   ▼                                            ▼                                  ▼
+   └────────────────────┬───────────────────────┴── backends/foreign_ffi.py ───────┘
                         ▼
    Disk-cached C99 (c_cache) + L3 C99 readback (verify_readback="strict")
    + Unified CallPlan / BoundCallPlan (.bind() / .replace() + compiled entry checks)
@@ -113,13 +116,13 @@ LIRTarget(loopy.CTarget)                     loopy_outline -> affine islands via
 ### Hard Invariants (Enforced in CI)
 
 1. **Strict downward import DAG** (`tests/test_import_layering.py` & `tests/test_package_boundary.py`):
-   - `ir (L0) <- verify (L1) <- schedule / derive (L2) <- backends (L3) <- pipeline / perf / migrate / runtime / stdlib / methods / cli (L4)`.
+   - `ir (L0, incl. ir/foreign.py) <- verify (L1) <- schedule / derive (L2) <- backends (L3, incl. backends/foreign_ffi.py) <- pipeline / perf / migrate / runtime / stdlib / methods / cli (L4)`.
    - **Zero new upward edges** (eager or function-local) — never append to `LEGACY_UPWARD_EDGES`.
-   - **Zero `loopy` imports** inside `ir/lir*`, `ir/traits.py`, `ir/visitor.py`, or `verify/c_readback*`.
+   - **Zero `loopy` imports** inside `ir/lir*`, `ir/foreign.py`, `ir/traits.py`, `ir/visitor.py`, or `verify/c_readback*`.
    - `loopty.stdlib` may import **only public** (non-underscore) core symbols.
    - `import loopty` and `loopty.skill_path()` stay lazy with zero heavy runtime imports (`numpy`, `loopy`, `islpy`, `lanky`, `pyopencl`).
 2. **Monolith cap** (`tests/test_monolith_ratchet.py`):
-   - Keep every new module and every file in decomposed subpackages **strictly `< 1,500 LOC`**, and never increase `MAX_REMAINING_LARGE_FILES`.
+   - **`0` monoliths remain** (`MAX_REMAINING_LARGE_FILES = 0`): keep every module across `src/loopty/` strictly **`< 1,500 LOC`**.
 3. **Honest evidence labels (never blanket "verified")**:
    - **Lean-proved**: machine-checked in Lean 4 for all symbolic sizes.
    - **ISL-decided**: symbolically decided by ISL (bijections, dependences, affine bounds).
@@ -127,6 +130,7 @@ LIRTarget(loopy.CTarget)                     loopy_outline -> affine islands via
    - **Lanky-contract**: backed by a non-refuted `lanky` `Fact`/`Claim`/`Theorem` (`DisjointWriteContract`).
    - **readback-checked**: emitted C99 independently parsed by L3 readback and matched to `Term`/`Schedule`/`LIRKernel`.
    - **numerically tested**: executed on concrete inputs against native NumPy within an explicit tolerance.
+   - **external-ffi-unverified** / **external-c-unverified**: invokes an external C/Fortran symbol via `@loopty.foreign` (`LIRForeignCall`) or bundles external C via `AOTExternalCModule` (entry shapes/layouts/aliasing checked; foreign body itself is unverified).
    - **waived** / **0 refuted**: explicit recorded `waive_reason`, or zero refuted obligations under `IslOracle()`.
 
 ---
