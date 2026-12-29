@@ -366,7 +366,7 @@ class _CompileAndBridgeMixin:
         emit_callee_defs: bool = True,
     ) -> str:
         """Emit standalone pure-LIR C99 source (zero ``loopy``)."""
-        return emit_c(
+        c_src = emit_c(
             self._kernel,
             openmp=openmp,
             simd=simd,
@@ -375,6 +375,11 @@ class _CompileAndBridgeMixin:
             callees=self._callees,
             emit_callee_defs=emit_callee_defs,
         )
+        if getattr(self, "_ftz_enabled", False):
+            from loopty.ir.lir._ftz_c import wrap_c_ftz_daz
+
+            c_src = wrap_c_ftz_daz(c_src, entry_name=self._kernel.name)
+        return c_src
 
     # -----------------------------------------------------------------------
     # Multi-Stage Arena Plan, Stage Fusion & Unified AOT Build

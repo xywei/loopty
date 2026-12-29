@@ -108,6 +108,8 @@ class NativeCKernel(_NativeCInvocationMixin):
         #: The facts the kernel rests on that are not proved, and those a waiver
         #: accepted (:mod:`loopty.verify.decided`); ``None`` where nobody asked.
         self.basis: Basis | None = None
+        #: Evidence provenance labels (e.g. ``('fp_relaxed',)`` when FTZ is enabled).
+        self.evidence: tuple[str, ...] = ()
         #: What ``LOOPTY_CROSS_CHECK=1`` runs before the first call.
         self._before_first: Callable[[], None] | None = None
         #: What this process built it from; ``None`` for a kernel that was kept.

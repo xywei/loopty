@@ -37,6 +37,8 @@ TARGET_LAYERS: dict[str, int] = {
     "runtime": 4,
     "stdlib": 4,
     "methods": 4,
+    "linalg": 4,
+    "special": 4,
     "cli": 4,
 }
 

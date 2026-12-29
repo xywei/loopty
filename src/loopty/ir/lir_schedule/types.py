@@ -40,6 +40,7 @@ EVIDENCE_LABELS: frozenset[str] = frozenset(
         "readback-checked",
         "numerically tested",
         "external-ffi-unverified",
+        "fp_relaxed",
         "waived",
     }
 )

@@ -100,6 +100,9 @@ class _ExprLoweringMixin:
                     return LIRConst(val, F64)
                 if isinstance(val, complex):
                     return LIRConst(val, C128)
+                dim_name = getattr(val, "name", None)
+                if isinstance(dim_name, str) and dim_name in self.vars_scope:
+                    return LIRVar(dim_name, self.vars_scope[dim_name])
             raise ValueError(f"Undefined variable {node.id!r} in @kernel")
 
         if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
@@ -320,12 +323,15 @@ class _ExprLoweringMixin:
             self.vars_scope[res_var] = ret_dt
             return LIRVar(res_var, ret_dt)
 
-        # 3. Builtin / math / numpy intrinsics.
+        # 3. Builtin / math / numpy / CSR intrinsics.
         fname: str | None = None
         if isinstance(node.func, ast.Name):
             fname = node.func.id
         elif isinstance(node.func, ast.Attribute):
             fname = node.func.attr
+
+        if fname == "csr_find":
+            return self._lower_csr_find_call(node, pre)
 
         args = [self._lower_expr(a, pre) for a in node.args]
 

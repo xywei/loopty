@@ -22,6 +22,8 @@ PACKAGE_LAYERS: dict[str, int] = {
     "migrate": 6,
     "stdlib": 6,
     "methods": 7,
+    "linalg": 7,
+    "special": 7,
 }
 
 #: Minimal allowed top-level Python files at ``src/loopty/`` root.
@@ -154,6 +156,10 @@ def test_import_direction() -> None:
             forbidden.add("loopty.stdlib")
         if top != "methods":
             forbidden.add("loopty.methods")
+        if top != "linalg":
+            forbidden.add("loopty.linalg")
+        if top != "special":
+            forbidden.add("loopty.special")
         if not rel_posix.startswith("perf/tools/"):
             forbidden.add("loopty.perf.tools")
         if top != "migrate" and rel_posix != "cli.py":

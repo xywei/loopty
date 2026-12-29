@@ -15,6 +15,7 @@ from loopty.ir.lir import (
     AddressSpace,
     LIRAffineRegion,
     LIRAlloc,
+    LIRBinary,
     LIRBreak,
     LIRConst,
     LIRContinue,
@@ -232,21 +233,24 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
                 if callee is not None:
                     # Any buffer passed to a mutable param of callee is written.
                     callee_written = self._callee_written_params(callee)
-                    callee_sig = inspect.signature(callee.fn)
-                    param_names = list(callee_sig.parameters.keys())
+                    if isinstance(callee, LIRKernel):
+                        param_names = [p.name for p in callee.params]
+                    else:
+                        callee_sig = inspect.signature(callee.fn)
+                        param_names = list(callee_sig.parameters.keys())
                     for pos, arg in enumerate(node.args):
                         if (
-                            isinstance(arg, ast.Name)
-                            and pos < len(param_names)
+                            pos < len(param_names)
                             and param_names[pos] in callee_written
                         ):
-                            written.add(arg.id)
+                            bnm = self._extract_buffer_arg_name(arg)
+                            if bnm is not None:
+                                written.add(bnm)
                     for kw in node.keywords:
-                        if (
-                            kw.arg in callee_written
-                            and isinstance(kw.value, ast.Name)
-                        ):
-                            written.add(kw.value.id)
+                        if kw.arg in callee_written:
+                            bnm = self._extract_buffer_arg_name(kw.value)
+                            if bnm is not None:
+                                written.add(bnm)
                 else:
                     ffunc = self._resolve_foreign_func(node.func)
                     if ffunc is not None:
@@ -270,6 +274,8 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
         return written
 
     def _callee_written_params(self, callee: Any) -> set[str]:
+        if isinstance(callee, LIRKernel):
+            return {p.name for p in callee.params if p.is_buffer and not p.readonly}
         parsed = _get_func_ast_and_anchors(callee)
         if parsed is None:
             return set(getattr(callee, "arg_types", {}).keys())
@@ -379,6 +385,8 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
             if base is not None:
                 obj = getattr(base, func_expr.attr, None)
         if obj is not None and type(obj).__name__ == "Kernel" and hasattr(obj, "fn"):
+            return obj
+        if isinstance(obj, LIRKernel):
             return obj
         return None
 
@@ -684,7 +692,7 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
             ]
 
         if isinstance(stmt, ast.For):
-            return [self._lower_for(stmt)]
+            return self._lower_for(stmt)
 
         if isinstance(stmt, ast.While):
             return [self._lower_while(stmt)]
@@ -728,13 +736,265 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
             f"{type(stmt).__name__} (line {getattr(stmt, 'lineno', '?')})"
         )
 
-    def _lower_for(self, stmt: ast.For) -> LIRFor:
+    def _lower_csr_find_call(
+        self, node: ast.Call, pre: list[LIRStmt]
+    ) -> LIRExpr:
+        """Lower ``csr_find(...)`` into typed LIR binary-search statements."""
+        from loopty.ir.csr import emit_csr_find_stmts
+
+        if len(node.args) != 4:
+            raise ValueError(
+                f"csr_find expects 4 arguments (indptr, indices, row, col) or "
+                f"(indices, row_start, row_end, col), got {len(node.args)}"
+            )
+        a0, a1, a2, a3 = node.args
+        is_form1 = (
+            isinstance(a0, ast.Name)
+            and a0.id in self.bufs_scope
+            and isinstance(a1, ast.Name)
+            and a1.id in self.bufs_scope
+        )
+        if is_form1:
+            assert isinstance(a0, ast.Name) and isinstance(a1, ast.Name)
+            indptr_meta = self.bufs_scope[a0.id]
+            idx_meta = self.bufs_scope[a1.id]
+            row_e = self._coerce_int(self._lower_expr(a2, pre))
+            col_e = self._coerce_int(self._lower_expr(a3, pre))
+            r_start = self._coerce_int(
+                LIRLoad(a0.id, (row_e,), indptr_meta.dtype, indptr_meta.address_space)
+            )
+            r_end = self._coerce_int(
+                LIRLoad(
+                    a0.id,
+                    (LIRBinary("+", row_e, LIRConst(1, I64), I64),),
+                    indptr_meta.dtype,
+                    indptr_meta.address_space,
+                )
+            )
+            idx_name = a1.id
+        elif isinstance(a0, ast.Name) and a0.id in self.bufs_scope:
+            idx_meta = self.bufs_scope[a0.id]
+            r_start = self._coerce_int(self._lower_expr(a1, pre))
+            r_end = self._coerce_int(self._lower_expr(a2, pre))
+            col_e = self._coerce_int(self._lower_expr(a3, pre))
+            idx_name = a0.id
+        else:
+            raise ValueError(
+                "csr_find requires CSR buffer parameter(s) as first argument(s)"
+            )
+
+        res_var = self._fresh("csr_found")
+        prefix = self._fresh("csr_bs")
+        stmts = emit_csr_find_stmts(
+            indices_buf=idx_name,
+            indices_dtype=idx_meta.dtype,
+            row_start=r_start,
+            row_end=r_end,
+            target_col=col_e,
+            result_var=res_var,
+            prefix=prefix,
+            indices_space=idx_meta.address_space,
+        )
+        pre.extend(stmts)
+        self.vars_scope[res_var] = I64
+        self.scalar_allocs.add(res_var)
+        return LIRVar(res_var, I64)
+
+    def _is_csr_segment_call(self, expr: ast.AST) -> ast.Call | None:
+        if not isinstance(expr, ast.Call):
+            return None
+        if isinstance(expr.func, ast.Name) and expr.func.id == "csr_segment_for":
+            return expr
+        if isinstance(expr.func, ast.Attribute) and expr.func.attr == "csr_segment_for":
+            return expr
+        return None
+
+    def _csr_bounds_for_pair(
+        self, indptr_node: ast.AST, row_node: ast.AST, pre: list[LIRStmt]
+    ) -> tuple[LIRExpr, LIRExpr]:
+        if (
+            not isinstance(indptr_node, ast.Name)
+            or indptr_node.id not in self.bufs_scope
+        ):
+            raise ValueError(
+                "csr_segment_for expects a CSR indptr buffer name, got "
+                f"{ast.dump(indptr_node)}"
+            )
+        bmeta = self.bufs_scope[indptr_node.id]
+        row_e = self._coerce_int(self._lower_expr(row_node, pre))
+        start_e = self._coerce_int(
+            LIRLoad(indptr_node.id, (row_e,), bmeta.dtype, bmeta.address_space)
+        )
+        stop_e = self._coerce_int(
+            LIRLoad(
+                indptr_node.id,
+                (LIRBinary("+", row_e, LIRConst(1, I64), I64),),
+                bmeta.dtype,
+                bmeta.address_space,
+            )
+        )
+        return start_e, stop_e
+
+    def _lower_for(self, stmt: ast.For) -> list[LIRStmt]:
+        pre: list[LIRStmt] = []
+
+        # Support `for local_k, p in enumerate(csr_segment_for(indptr, row)):`
+        if (
+            isinstance(stmt.iter, ast.Call)
+            and isinstance(stmt.iter.func, ast.Name)
+            and stmt.iter.func.id == "enumerate"
+            and len(stmt.iter.args) == 1
+            and self._is_csr_segment_call(stmt.iter.args[0]) is not None
+        ):
+            csr_call = self._is_csr_segment_call(stmt.iter.args[0])
+            assert csr_call is not None
+            if (
+                not isinstance(stmt.target, ast.Tuple)
+                or len(stmt.target.elts) != 2
+                or not all(isinstance(e, ast.Name) for e in stmt.target.elts)
+            ):
+                raise ValueError(
+                    "enumerate(csr_segment_for(...)) requires `local_idx, p` target "
+                    f"(line {stmt.lineno})"
+                )
+            if len(csr_call.args) != 2:
+                raise ValueError(
+                    "enumerate(csr_segment_for(...)) supports 1D "
+                    "csr_segment_for(indptr, row)"
+                )
+            local_var = stmt.target.elts[0].id  # type: ignore[union-attr]
+            flat_var = stmt.target.elts[1].id  # type: ignore[union-attr]
+            start_e, stop_e = self._csr_bounds_for_pair(
+                csr_call.args[0], csr_call.args[1], pre
+            )
+            saved_vars = dict(self.vars_scope)
+            saved_allocs = set(self.scalar_allocs)
+            saved_bufs = dict(self.bufs_scope)
+            start_let = self._fresh("seg_start")
+            self.vars_scope[start_let] = I64
+            self.vars_scope[flat_var] = I64
+            self.vars_scope[local_var] = I64
+            try:
+                inner_body = self._lower_block(stmt.body, top_level=False)
+            finally:
+                self.vars_scope = saved_vars
+                self.scalar_allocs = saved_allocs
+                self.bufs_scope = saved_bufs
+            let_local = LIRLet(
+                local_var,
+                LIRBinary("-", LIRVar(flat_var, I64), LIRVar(start_let, I64), I64),
+                I64,
+            )
+            return [
+                *pre,
+                LIRLet(start_let, start_e, I64),
+                LIRFor(
+                    var=flat_var,
+                    start=LIRVar(start_let, I64),
+                    stop=stop_e,
+                    step=LIRConst(1, I64),
+                    body=(let_local, *inner_body),
+                ),
+            ]
+
+        # Support `for p in csr_segment_for(indptr, row):`
+        # and 2D `for p, q in csr_segment_for(indptr, ri, rj):`
+        # or `for p, q in csr_segment_for(r_indptr, ri, c_indptr, rj):`
+        csr_call = self._is_csr_segment_call(stmt.iter)
+        if csr_call is not None:
+            if len(csr_call.args) == 2:
+                if not isinstance(stmt.target, ast.Name):
+                    raise ValueError(
+                        "1D csr_segment_for expects single loop variable "
+                        f"(line {stmt.lineno})"
+                    )
+                var = stmt.target.id
+                start_e, stop_e = self._csr_bounds_for_pair(
+                    csr_call.args[0], csr_call.args[1], pre
+                )
+                saved_vars = dict(self.vars_scope)
+                saved_allocs = set(self.scalar_allocs)
+                saved_bufs = dict(self.bufs_scope)
+                self.vars_scope[var] = I64
+                try:
+                    body = self._lower_block(stmt.body, top_level=False)
+                finally:
+                    self.vars_scope = saved_vars
+                    self.scalar_allocs = saved_allocs
+                    self.bufs_scope = saved_bufs
+                return [
+                    *pre,
+                    LIRFor(
+                        var=var,
+                        start=start_e,
+                        stop=stop_e,
+                        step=LIRConst(1, I64),
+                        body=body,
+                    ),
+                ]
+            if len(csr_call.args) in (3, 4):
+                if (
+                    not isinstance(stmt.target, ast.Tuple)
+                    or len(stmt.target.elts) != 2
+                    or not all(isinstance(e, ast.Name) for e in stmt.target.elts)
+                ):
+                    raise ValueError(
+                        "2D csr_segment_for expects `(p, q)` target tuple "
+                        f"(line {stmt.lineno})"
+                    )
+                var_p = stmt.target.elts[0].id  # type: ignore[union-attr]
+                var_q = stmt.target.elts[1].id  # type: ignore[union-attr]
+                if len(csr_call.args) == 3:
+                    s0, e0 = self._csr_bounds_for_pair(
+                        csr_call.args[0], csr_call.args[1], pre
+                    )
+                    s1, e1 = self._csr_bounds_for_pair(
+                        csr_call.args[0], csr_call.args[2], pre
+                    )
+                else:
+                    s0, e0 = self._csr_bounds_for_pair(
+                        csr_call.args[0], csr_call.args[1], pre
+                    )
+                    s1, e1 = self._csr_bounds_for_pair(
+                        csr_call.args[2], csr_call.args[3], pre
+                    )
+                saved_vars = dict(self.vars_scope)
+                saved_allocs = set(self.scalar_allocs)
+                saved_bufs = dict(self.bufs_scope)
+                self.vars_scope[var_p] = I64
+                self.vars_scope[var_q] = I64
+                try:
+                    body = self._lower_block(stmt.body, top_level=False)
+                finally:
+                    self.vars_scope = saved_vars
+                    self.scalar_allocs = saved_allocs
+                    self.bufs_scope = saved_bufs
+                inner = LIRFor(
+                    var=var_q,
+                    start=s1,
+                    stop=e1,
+                    step=LIRConst(1, I64),
+                    body=body,
+                )
+                return [
+                    *pre,
+                    LIRFor(
+                        var=var_p,
+                        start=s0,
+                        stop=e0,
+                        step=LIRConst(1, I64),
+                        body=(inner,),
+                    ),
+                ]
+            raise ValueError(
+                f"csr_segment_for expects 2, 3, or 4 args, got {len(csr_call.args)}"
+            )
+
         if not isinstance(stmt.target, ast.Name):
             raise ValueError(
                 f"Expected simple loop variable in for-loop (line {stmt.lineno})"
             )
         var = stmt.target.id
-        pre: list[LIRStmt] = []
         start, stop, step = self._parse_for_bounds(stmt.iter, pre)
         if pre:
             raise ValueError(
@@ -750,7 +1010,7 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
             self.vars_scope = saved_vars
             self.scalar_allocs = saved_allocs
             self.bufs_scope = saved_bufs
-        return LIRFor(var=var, start=start, stop=stop, step=step, body=body)
+        return [LIRFor(var=var, start=start, stop=stop, step=step, body=body)]
 
     def _parse_for_bounds(
         self, iter_expr: ast.AST, pre: list[LIRStmt]

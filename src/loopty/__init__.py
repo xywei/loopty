@@ -165,6 +165,8 @@ _COMPAT_EXPORTS: dict[str, str] = {
     "RegionLineageEdge": "loopty.ir.region_lineage",
     "RegionNotFoundError": "loopty.ir.region_lineage",
     "StaleRegionError": "loopty.ir.region_lineage",
+    "csr_find": "loopty.ir.csr",
+    "csr_segment_for": "loopty.ir.csr",
     "lift_region_to_schedule": "loopty.ir.lir_schedule",
     "local": "loopty.ir.arr",
     "region": "loopty.ir.anchors",
@@ -332,6 +334,14 @@ def __getattr__(name: str) -> _TypingAny:
         mod = importlib.import_module("loopty.methods")
         globals()[name] = mod
         return mod
+    if name == "linalg":
+        mod = importlib.import_module("loopty.linalg")
+        globals()[name] = mod
+        return mod
+    if name == "special":
+        mod = importlib.import_module("loopty.special")
+        globals()[name] = mod
+        return mod
     exported = _ALIASES.get(name, name)
     module = _EXPORTS.get(exported)
     if module is None:
@@ -349,7 +359,9 @@ def __getattr__(name: str) -> _TypingAny:
 
 
 def __dir__() -> list[str]:
-    return sorted({*globals(), *_EXPORTS, *_ALIASES, "aot", "methods"})
+    return sorted(
+        {*globals(), *_EXPORTS, *_ALIASES, "aot", "linalg", "methods", "special"}
+    )
 
 
 class _LazyModule:
@@ -568,6 +580,8 @@ if TYPE_CHECKING:
     )
     from loopty.ir.arr import local as local
     from loopty.ir.contract import resolve_sizes as resolve_sizes
+    from loopty.ir.csr import csr_find as csr_find
+    from loopty.ir.csr import csr_segment_for as csr_segment_for
     from loopty.ir.domain import Sigma, Where, declare_domain, domain_product
     from loopty.ir.foreign import ForeignFunc, foreign
     from loopty.ir.handles import scope

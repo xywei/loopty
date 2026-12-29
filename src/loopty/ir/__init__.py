@@ -13,6 +13,7 @@ _SUBMODULES = frozenset(
         "calls",
         "compose",
         "contract",
+        "csr",
         "description",
         "dim_generic",
         "domain",
@@ -61,6 +62,8 @@ _EXPORTS: dict[str, str] = {
     "RegionLineageEdge": "loopty.ir.region_lineage",
     "RegionNotFoundError": "loopty.ir.region_lineage",
     "StaleRegionError": "loopty.ir.region_lineage",
+    "csr_find": "loopty.ir.csr",
+    "csr_segment_for": "loopty.ir.csr",
     "lift_region_to_schedule": "loopty.ir.lir_schedule",
     "region": "loopty.ir.anchors",
 }

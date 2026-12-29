@@ -128,6 +128,8 @@ class Schedule(
         )
         inst._preset_report = lir_schedule.preset
         inst._waivers = {}
+        inst._ftz_mode = getattr(lir_schedule, "_ftz_mode", "off")
+        inst._ftz_enabled = bool(getattr(lir_schedule, "_ftz_enabled", False))
         return inst
 
     def __init__(
@@ -174,6 +176,8 @@ class Schedule(
                 )
                 self._preset_report = kernel._preset_report
                 self._waivers = dict(kernel._waivers)
+                self._ftz_mode = getattr(kernel, "_ftz_mode", "off")
+                self._ftz_enabled = bool(getattr(kernel, "_ftz_enabled", False))
                 return
             self._start_from(kernel, target, sizes)
             if strict_soundness is not None:
@@ -259,6 +263,8 @@ class Schedule(
         self._region_lineage: Any = None
         self._source = kernel
         self._waivers: dict[str, str] = {}
+        self._ftz_mode: str = "off"
+        self._ftz_enabled: bool = False
         self._strict_soundness: bool | None = (
             None if strict_soundness is None else bool(strict_soundness)
         )
@@ -554,6 +560,8 @@ class Schedule(
             out = out.example(**schedule._examples)
         out._waivers = dict(getattr(schedule, "_waivers", ()))
         out._strict_soundness = getattr(schedule, "_strict_soundness", None)
+        out._ftz_mode = getattr(schedule, "_ftz_mode", "off")
+        out._ftz_enabled = bool(getattr(schedule, "_ftz_enabled", False))
         self.__dict__.update(out.__dict__)
 
     @property
@@ -665,4 +673,63 @@ class Schedule(
     def sizes(self) -> dict[str, int]:
         """The size hint given at construction."""
         return dict(self._sizes)
+
+    @property
+    def ftz_mode(self) -> str:
+        """Configured MXCSR FTZ+DAZ mode (``'on'``, ``'off'``, or ``'auto'``)."""
+        if getattr(self, "_lir_schedule", None) is not None:
+            return self._lir_schedule.ftz_mode
+        return str(self.__dict__.get("_ftz_mode", "off"))
+
+    @property
+    def ftz_enabled(self) -> bool:
+        """Whether scoped MXCSR FTZ+DAZ lowering is active on this schedule."""
+        if getattr(self, "_lir_schedule", None) is not None:
+            return bool(self._lir_schedule.ftz_enabled)
+        return bool(self.__dict__.get("_ftz_enabled", False))
+
+    def with_ftz(
+        self,
+        mode: str = "on",
+        *,
+        float_cert: Any = None,
+    ) -> Schedule:
+        """Enable or disable opt-in scoped x86 MXCSR FTZ+DAZ subnormal flushing.
+
+        Parameters
+        ----------
+        mode:
+            ``'on'`` (force scoped MXCSR FTZ+DAZ with guaranteed restore),
+            ``'off'`` (strict IEEE subnormals, default), or ``'auto'``
+            (enables automatically on narrow floats such as ``float32`` /
+            ``complex64`` or when ``float_cert`` reports subnormal risk).
+        float_cert:
+            Optional ``lanky`` ``FloatFormatCert`` guiding ``mode='auto'``.
+
+        When active, compiled C99 artifacts save and restore MXCSR around the
+        kernel body and tag their evidence provenance with ``'fp_relaxed'``.
+        """
+        from loopty.ir.lir._ftz_c import normalize_ftz_mode, resolve_ftz_enabled
+
+        if getattr(self, "_lir_schedule", None) is not None:
+            nxt_lir = self._lir_schedule.with_ftz(mode, float_cert=float_cert)
+            return Schedule._from_lir_schedule(
+                nxt_lir,
+                source=self._source,
+                target=self._target,
+                strict_soundness=self._strict_soundness,
+            )
+
+        norm = normalize_ftz_mode(mode)
+        dtypes: list[Any] = []
+        term_obj = self.__dict__.get("_term")
+        if term_obj is not None:
+            for _pname, ptyp in getattr(term_obj, "params", ()):
+                dt = getattr(ptyp, "dtype", ptyp)
+                dtypes.append(dt)
+        enabled = resolve_ftz_enabled(norm, dtypes, float_cert=float_cert)
+        other = self._clone()
+        other._ftz_mode = norm
+        other._ftz_enabled = enabled
+        return other
 

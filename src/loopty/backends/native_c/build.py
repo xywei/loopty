@@ -307,6 +307,11 @@ def _unit_of(
         c_source = emit_c(lir_kernel, openmp=openmp)
     else:
         c_source = pkg._emit_schedule_c_source(sched, strided=strided)
+    ftz_enabled = bool(getattr(sched, "ftz_enabled", False))
+    if ftz_enabled:
+        from loopty.ir.lir._ftz_c import wrap_c_ftz_daz
+
+        c_source = wrap_c_ftz_daz(c_source)
     name, c_params = pkg.parse_c_entrypoint(c_source)
     flags = pkg._resolve_compile_flags(
         sched,
@@ -362,6 +367,7 @@ def _unit_of(
                     else "generic"
                 ),
                 "backend": backend,
+                "ftz": ftz_enabled,
             },
         ),
         entry_check_artifact=ec_artifact,
@@ -577,6 +583,8 @@ def _handle(
         entry_check_artifact=unit.entry_check_artifact,
     )
     made.basis = basis_of(sched)
+    if getattr(sched, "ftz_enabled", False):
+        made.evidence = (*made.evidence, "fp_relaxed")
     made._unit = unit
     if cross_check_asked():
         from loopty.backends.cross_check import InUse, at_first_call

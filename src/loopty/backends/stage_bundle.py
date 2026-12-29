@@ -506,6 +506,10 @@ class StageBundle:
                     restrict=self._restrict,
                     shared_helpers=shared_helpers,
                 )
+                if entry.ftz_enabled:
+                    from loopty.ir.lir._ftz_c import wrap_c_ftz_daz
+
+                    knl_c = wrap_c_ftz_daz(knl_c, entry_name=entry.lir_kernel.name)
                 body_sections.append(
                     f"/* --- Stage: {entry.export_name} --- */\n{knl_c}"
                 )
