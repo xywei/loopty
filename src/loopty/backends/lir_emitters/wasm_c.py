@@ -10,10 +10,17 @@ import math
 from collections.abc import Sequence
 
 from loopty.backends.lir_emitters.common import (
+    WASM_STACK_ALLOC_CUMULATIVE_LIMIT_BYTES as WASM_STACK_ALLOC_CUMULATIVE_LIMIT_BYTES,
+)
+from loopty.backends.lir_emitters.common import (
+    WASM_STACK_ALLOC_LIMIT_BYTES as WASM_STACK_ALLOC_LIMIT_BYTES,
+)
+from loopty.backends.lir_emitters.common import (
     _can_negate_const,
     _const_int_value,
     _require_valid_lir,
     _SplitComplexMixin,
+    _validate_wasm_c_buffer_alloc,
 )
 from loopty.ir.lir import (
     F32,
@@ -132,6 +139,7 @@ class _WasmCEmitter(_SplitComplexMixin):
         self.scalar_dtypes: dict[str, LIRType] = {}
         self.helpers: set[str] = set()
         self.emitted_simd128 = False
+        self._stack_alloc_bytes = 0
         self._ctmp_counter = 0
 
         for p in kernel.params:
@@ -555,12 +563,19 @@ class _WasmCEmitter(_SplitComplexMixin):
         for stmt in stmts:
             if isinstance(stmt, LIRAlloc):
                 if stmt.is_buffer:
+                    static_total, self._stack_alloc_bytes = (
+                        _validate_wasm_c_buffer_alloc(
+                            self.kernel.name,
+                            stmt,
+                            self._stack_alloc_bytes,
+                        )
+                    )
                     self.buffer_shapes[stmt.name] = stmt.shape
                     self.buffer_dtypes[stmt.name] = stmt.dtype
                     is_cpx = stmt.dtype.is_complex
-                    total = " * ".join(f"({self._emit_expr(s)})" for s in stmt.shape)
-                    decl_total = f"2LL * ({total})" if is_cpx else total
-                    out.append(f"{pad}{stmt.dtype.c_type} {stmt.name}[{decl_total}];")
+                    decl_n = 2 * static_total if is_cpx else static_total
+                    total_expr = f"{static_total}LL"
+                    out.append(f"{pad}{stmt.dtype.c_type} {stmt.name}[{decl_n}];")
                     if stmt.init is not None:
                         iv = f"__init_{stmt.name}"
                         if is_cpx:
@@ -569,7 +584,7 @@ class _WasmCEmitter(_SplitComplexMixin):
                             out.extend(ipre)
                             out.append(
                                 f"{pad}for (int64_t {iv} = 0LL; "
-                                f"{iv} < ({total}); ++{iv}) {{"
+                                f"{iv} < ({total_expr}); ++{iv}) {{"
                             )
                             out.append(f"{pad}    {stmt.name}[2LL * {iv}] = {ire};")
                             out.append(
@@ -582,7 +597,7 @@ class _WasmCEmitter(_SplitComplexMixin):
                             out.extend(ipre)
                             out.append(
                                 f"{pad}for (int64_t {iv} = 0LL; "
-                                f"{iv} < ({total}); ++{iv}) {{"
+                                f"{iv} < ({total_expr}); ++{iv}) {{"
                             )
                             out.append(f"{pad}    {stmt.name}[{iv}] = {init_c};")
                             out.append(f"{pad}}}")

@@ -287,6 +287,226 @@ def _static_shape_product(shape: Sequence[LIRExpr]) -> int | None:
     return prod
 
 
+#: Maximum per-thread byte budget for compile-time-constant ``PRIVATE``
+#: ``LIRAlloc`` buffers in GPU emitters (:func:`emit_cuda`, :func:`emit_opencl`).
+#: Dynamic-extent ``PRIVATE`` allocations and static allocations exceeding this
+#: budget are rejected with :class:`LIRCapabilityError` because CUDA C++ and
+#: OpenCL C forbid dynamic VLAs in private/register memory and oversized
+#: per-thread arrays cause catastrophic local-memory spills.
+GPU_PRIVATE_STACK_LIMIT_BYTES: int = 16 * 1024  # 16 KiB
+
+#: Maximum byte size of a single compile-time-constant ``LIRAlloc`` buffer kept
+#: on the freestanding WebAssembly stack in :func:`emit_wasm_c`.
+WASM_STACK_ALLOC_LIMIT_BYTES: int = 4 * 1024  # 4 KiB
+
+#: Cumulative byte budget for compile-time-constant ``LIRAlloc`` buffers kept
+#: on the freestanding WebAssembly stack within a single kernel (default WASM
+#: stacks are typically 64 KiB and freestanding WASM has no libc ``malloc``).
+WASM_STACK_ALLOC_CUMULATIVE_LIMIT_BYTES: int = 16 * 1024  # 16 KiB
+
+
+def _find_nonpositive_static_dim(shape: Sequence[LIRExpr]) -> int | None:
+    """Return the first non-positive compile-time integer extent, if any."""
+    for dim in shape:
+        val = _const_int_value(dim)
+        if val is not None and val <= 0:
+            return val
+    return None
+
+
+def _validate_gpu_shared_alloc(
+    kernel_name: str, target: str, stmt: LIRAlloc
+) -> int | None:
+    """Validate a ``SHARED`` buffer ``LIRAlloc`` for CUDA/OpenCL emission.
+
+    Returns the positive compile-time element count for static shared arrays,
+    or ``None`` for dynamic shared memory. Rejects non-positive compile-time
+    extents with :class:`LIRCapabilityError`.
+    """
+    bad_dim = _find_nonpositive_static_dim(stmt.shape)
+    if bad_dim is not None:
+        raise LIRCapabilityError(
+            kernel_name,
+            target,
+            [
+                f"SHARED buffer LIRAlloc {stmt.name!r} has non-positive "
+                f"compile-time extent {bad_dim}; buffer extents must be "
+                "strictly positive"
+            ],
+        )
+    return _static_shape_product(stmt.shape)
+
+
+def _validate_gpu_private_alloc(
+    kernel_name: str,
+    target: str,
+    stmt: LIRAlloc,
+    used_bytes: int,
+) -> tuple[int, int]:
+    """Validate a non-``SHARED`` buffer ``LIRAlloc`` for CUDA/OpenCL emission.
+
+    Returns ``(static_total, updated_used_bytes)`` when ``stmt`` is a valid
+    compile-time-constant ``PRIVATE`` array within
+    :data:`GPU_PRIVATE_STACK_LIMIT_BYTES`, or raises
+    :class:`LIRCapabilityError`.
+    """
+    if stmt.address_space is AddressSpace.GLOBAL:
+        raise LIRCapabilityError(
+            kernel_name,
+            target,
+            [
+                f"buffer LIRAlloc {stmt.name!r} in GLOBAL address space cannot "
+                f"be allocated inside a {target} kernel; pass an explicit "
+                "workspace/arena buffer as a kernel parameter instead"
+            ],
+        )
+
+    bad_dim = _find_nonpositive_static_dim(stmt.shape)
+    if bad_dim is not None:
+        raise LIRCapabilityError(
+            kernel_name,
+            target,
+            [
+                f"PRIVATE buffer LIRAlloc {stmt.name!r} has non-positive "
+                f"compile-time extent {bad_dim}; {target} private arrays "
+                "require strictly positive compile-time constant extents"
+            ],
+        )
+
+    static_total = _static_shape_product(stmt.shape)
+    if static_total is None:
+        raise LIRCapabilityError(
+            kernel_name,
+            target,
+            [
+                f"PRIVATE buffer LIRAlloc {stmt.name!r} has dynamic extent(s), "
+                f"which are forbidden in {target} private/register memory "
+                "(no C99 VLAs); specialize the dimension with Const[...], "
+                "allocate in AddressSpace.SHARED, or pass an explicit "
+                "workspace/arena buffer parameter"
+            ],
+        )
+
+    nbytes = static_total * stmt.dtype.byte_width
+    if nbytes > GPU_PRIVATE_STACK_LIMIT_BYTES:
+        raise LIRCapabilityError(
+            kernel_name,
+            target,
+            [
+                f"PRIVATE buffer LIRAlloc {stmt.name!r} requires {nbytes} bytes "
+                f"({static_total} x {stmt.dtype.scalar}), exceeding the "
+                f"{GPU_PRIVATE_STACK_LIMIT_BYTES}-byte per-thread GPU private "
+                "stack limit; specialize to a smaller tile with Const[...], "
+                "move to AddressSpace.SHARED, or pass an explicit "
+                "workspace/arena buffer parameter"
+            ],
+        )
+
+    new_used = used_bytes + nbytes
+    if new_used > GPU_PRIVATE_STACK_LIMIT_BYTES:
+        raise LIRCapabilityError(
+            kernel_name,
+            target,
+            [
+                f"cumulative PRIVATE buffer LIRAlloc storage reaches "
+                f"{new_used} bytes with {stmt.name!r} ({nbytes} bytes), "
+                f"exceeding the {GPU_PRIVATE_STACK_LIMIT_BYTES}-byte per-thread "
+                "GPU private stack limit; move buffers to AddressSpace.SHARED "
+                "or pass an explicit workspace/arena buffer parameter"
+            ],
+        )
+    return static_total, new_used
+
+
+def _validate_wasm_c_buffer_alloc(
+    kernel_name: str,
+    stmt: LIRAlloc,
+    used_bytes: int,
+) -> tuple[int, int]:
+    """Validate a buffer ``LIRAlloc`` for freestanding WASM C emission.
+
+    Small compile-time-constant buffers (<= :data:`WASM_STACK_ALLOC_LIMIT_BYTES`
+    and within :data:`WASM_STACK_ALLOC_CUMULATIVE_LIMIT_BYTES`) stay on the
+    WASM stack. Dynamic-extent or oversized buffers raise
+    :class:`LIRCapabilityError` rather than emitting unbounded C99 VLAs that
+    overflow the tiny freestanding WASM stack.
+    """
+    if stmt.address_space is AddressSpace.SHARED:
+        raise LIRCapabilityError(
+            kernel_name,
+            "wasm",
+            [
+                f"buffer LIRAlloc {stmt.name!r} uses SHARED address space, "
+                "which is unsupported on target 'wasm'"
+            ],
+        )
+    if stmt.address_space is AddressSpace.GLOBAL:
+        raise LIRCapabilityError(
+            kernel_name,
+            "wasm",
+            [
+                f"buffer LIRAlloc {stmt.name!r} in GLOBAL address space cannot "
+                "be allocated inside freestanding WASM C; pass a pre-allocated "
+                "linear-memory workspace / arena_plan() buffer parameter"
+            ],
+        )
+
+    bad_dim = _find_nonpositive_static_dim(stmt.shape)
+    if bad_dim is not None:
+        raise LIRCapabilityError(
+            kernel_name,
+            "wasm",
+            [
+                f"buffer LIRAlloc {stmt.name!r} has non-positive compile-time "
+                f"extent {bad_dim}; freestanding WASM C stack arrays require "
+                "strictly positive compile-time constant extents"
+            ],
+        )
+
+    static_total = _static_shape_product(stmt.shape)
+    if static_total is None:
+        raise LIRCapabilityError(
+            kernel_name,
+            "wasm",
+            [
+                f"buffer LIRAlloc {stmt.name!r} has dynamic extent(s), which "
+                "cannot safely be stack-allocated as a C99 VLA in freestanding "
+                "WASM (default ~64 KiB stack, no libc malloc); specialize with "
+                "Const[...] or pass a pre-allocated linear-memory workspace / "
+                "arena_plan() buffer parameter"
+            ],
+        )
+
+    nbytes = static_total * stmt.dtype.byte_width
+    if nbytes > WASM_STACK_ALLOC_LIMIT_BYTES:
+        raise LIRCapabilityError(
+            kernel_name,
+            "wasm",
+            [
+                f"buffer LIRAlloc {stmt.name!r} requires {nbytes} bytes "
+                f"({static_total} x {stmt.dtype.scalar}), exceeding the "
+                f"{WASM_STACK_ALLOC_LIMIT_BYTES}-byte freestanding WASM stack "
+                "limit; pass a pre-allocated linear-memory workspace / "
+                "arena_plan() buffer parameter"
+            ],
+        )
+
+    new_used = used_bytes + nbytes
+    if new_used > WASM_STACK_ALLOC_CUMULATIVE_LIMIT_BYTES:
+        raise LIRCapabilityError(
+            kernel_name,
+            "wasm",
+            [
+                f"cumulative stack LIRAlloc storage reaches {new_used} bytes "
+                f"with {stmt.name!r} ({nbytes} bytes), exceeding the "
+                f"{WASM_STACK_ALLOC_CUMULATIVE_LIMIT_BYTES}-byte freestanding "
+                "WASM stack budget; pass a pre-allocated linear-memory "
+                "workspace / arena_plan() buffer parameter"
+            ],
+        )
+    return static_total, new_used
+
+
 def _format_float_literal(val: float, *, f32: bool) -> str:
     if math.isnan(val):
         return "((float)NAN)" if f32 else "((double)NAN)"

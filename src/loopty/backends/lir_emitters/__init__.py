@@ -36,6 +36,9 @@ from dataclasses import dataclass as dataclass
 from typing import Any as Any
 
 from loopty.backends.lir_emitters.common import (
+    GPU_PRIVATE_STACK_LIMIT_BYTES,
+    WASM_STACK_ALLOC_CUMULATIVE_LIMIT_BYTES,
+    WASM_STACK_ALLOC_LIMIT_BYTES,
     KernelFeatures,
     LIRCapabilityError,
     LIRVerificationError,
@@ -232,6 +235,9 @@ from loopty.ir.lir import (
 )
 
 __all__ = [
+    "GPU_PRIVATE_STACK_LIMIT_BYTES",
+    "WASM_STACK_ALLOC_CUMULATIVE_LIMIT_BYTES",
+    "WASM_STACK_ALLOC_LIMIT_BYTES",
     "KernelFeatures",
     "LIRCapabilityError",
     "LIRTargetAdapter",

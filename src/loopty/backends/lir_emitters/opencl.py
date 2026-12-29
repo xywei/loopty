@@ -9,13 +9,17 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from loopty.backends.lir_emitters.common import (
+    GPU_PRIVATE_STACK_LIMIT_BYTES as GPU_PRIVATE_STACK_LIMIT_BYTES,
+)
+from loopty.backends.lir_emitters.common import (
     KernelFeatures,
     _can_negate_const,
     _const_int_value,
     _format_float_literal,
     _require_valid_lir,
     _SplitComplexMixin,
-    _static_shape_product,
+    _validate_gpu_private_alloc,
+    _validate_gpu_shared_alloc,
     analyze_kernel_features,
 )
 from loopty.ir.lir import (
@@ -128,6 +132,7 @@ class _OpenCLEmitter(_SplitComplexMixin):
         self.helpers: set[str] = set()
         self.dynamic_local_params: list[tuple[str, LIRType]] = []
         self._seen_dynamic_locals: set[str] = set()
+        self._private_alloc_bytes = 0
         self._ctmp_counter = 0
 
         for p in kernel.params:
@@ -343,10 +348,12 @@ class _OpenCLEmitter(_SplitComplexMixin):
                 if stmt.is_buffer:
                     self.buffer_shapes[stmt.name] = stmt.shape
                     self.buffer_dtypes[stmt.name] = stmt.dtype
-                    static_total = _static_shape_product(stmt.shape)
                     ty_c = self._ocl_type(stmt.dtype)
                     is_cpx = stmt.dtype.is_complex
                     if stmt.address_space is AddressSpace.SHARED:
+                        static_total = _validate_gpu_shared_alloc(
+                            self.kernel.name, "opencl", stmt
+                        )
                         if static_total is not None:
                             decl_n = 2 * static_total if is_cpx else static_total
                             out.append(
@@ -396,17 +403,17 @@ class _OpenCLEmitter(_SplitComplexMixin):
                                 out.append(f"{pad}}}")
                                 out.append(f"{pad}barrier(CLK_LOCAL_MEM_FENCE);")
                     else:
-                        if static_total is None:
-                            total_str = " * ".join(
-                                f"({self._emit_expr(s)})" for s in stmt.shape
+                        static_total, self._private_alloc_bytes = (
+                            _validate_gpu_private_alloc(
+                                self.kernel.name,
+                                "opencl",
+                                stmt,
+                                self._private_alloc_bytes,
                             )
-                            decl_str = f"2L * ({total_str})" if is_cpx else total_str
-                            out.append(f"{pad}{ty_c} {stmt.name}[{decl_str}];")
-                            total_expr = total_str
-                        else:
-                            decl_n = 2 * static_total if is_cpx else static_total
-                            out.append(f"{pad}{ty_c} {stmt.name}[{decl_n}];")
-                            total_expr = f"{static_total}L"
+                        )
+                        decl_n = 2 * static_total if is_cpx else static_total
+                        out.append(f"{pad}{ty_c} {stmt.name}[{decl_n}];")
+                        total_expr = f"{static_total}L"
                         if stmt.init is not None:
                             iv = f"__init_{stmt.name}"
                             if is_cpx:
