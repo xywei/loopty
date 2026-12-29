@@ -18,6 +18,7 @@ from loopty.ir.lir.nodes import (
     LIRConst,
     LIRExpr,
     LIRFor,
+    LIRForeignCall,
     LIRIf,
     LIRKernel,
     LIRKernelCall,
@@ -119,6 +120,7 @@ class _CEmitter:
         self.helpers: set[str] = set()
         self._while_counter = 0
         self._ctmp_counter = 0
+        self._dlopen_vars: dict[tuple[str, str], str] = {}
         for p in kernel.params:
             if p.is_buffer:
                 self.buffer_shapes[p.name] = p.shape
@@ -153,6 +155,23 @@ class _CEmitter:
         return f"{ret_c} {knl.name}({param_str})"
 
     def emit(self) -> str:
+        from loopty.ir.lir._foreign_c import (
+            collect_foreign_calls,
+            emit_foreign_preamble,
+        )
+
+        all_foreign_calls = collect_foreign_calls(
+            self.kernel, self.callees if self.emit_callee_defs else ()
+        )
+        foreign_specs = tuple(fc.spec for fc in all_foreign_calls)
+        (
+            ffi_includes,
+            ffi_decl_lines,
+            dlopen_vars,
+            ffi_resolver_name,
+        ) = emit_foreign_preamble(foreign_specs)
+        self._dlopen_vars = dlopen_vars
+
         callee_blocks: list[list[str]] = []
         for callee in self.callees:
             if self.emit_callee_defs:
@@ -163,6 +182,7 @@ class _CEmitter:
                     unroll_pragmas=self.unroll_pragmas,
                     restrict=self.restrict,
                 )
+                sub._dlopen_vars = dlopen_vars
                 sub_body: list[str] = []
                 sub._emit_block(callee.body, sub_body, indent=1, in_parallel=False)
                 if callee.return_type is not None and (
@@ -177,6 +197,8 @@ class _CEmitter:
                 callee_blocks.append([f"extern {self._format_signature(callee)};", ""])
 
         body_lines: list[str] = []
+        if ffi_resolver_name is not None:
+            body_lines.append(f"    {ffi_resolver_name}();")
         self._emit_block(self.kernel.body, body_lines, indent=1, in_parallel=False)
         if self.kernel.return_type is not None and (
             "__return__" in self.scalar_dtypes
@@ -191,6 +213,7 @@ class _CEmitter:
             "#include <stdbool.h>",
             "#include <stdint.h>",
             "#include <stdlib.h>",
+            *ffi_includes,
             "",
         ]
 
@@ -235,6 +258,9 @@ class _CEmitter:
                     "",
                 ]
             )
+
+        if ffi_decl_lines:
+            lines.extend(ffi_decl_lines)
 
         for block in callee_blocks:
             lines.extend(block)
@@ -1082,6 +1108,44 @@ class _CEmitter:
                         f"{pad}const {stmt.result_dtype.c_type} {stmt.result} = "
                         f"{stmt.callee}({args_c});"
                     )
+
+            elif isinstance(stmt, LIRForeignCall):
+                from loopty.ir.lir._foreign_c import emit_foreign_call_stmt
+
+                fcall_pre: list[str] = []
+                f_args: list[str] = []
+                for fparam, a in zip(stmt.spec.params, stmt.args, strict=True):
+                    if isinstance(a, str):
+                        f_args.append(a)
+                    elif isinstance(a, LIRBufferSlice):
+                        f_args.append(self._emit_buffer_slice(a, fcall_pre, pad))
+                    elif isinstance(a, bytes):
+                        f_args.append(str(a[0]))
+                    elif fparam.is_char:
+                        f_args.append(self._emit_expr(a, fcall_pre, pad))
+                    elif a.dtype.is_complex:
+                        are, aim = self._emit_complex_expr(a, fcall_pre, pad)
+                        f_args.append(f"{are}, {aim}")
+                    else:
+                        f_args.append(self._emit_expr(a, fcall_pre, pad))
+                out.extend(fcall_pre)
+                res_is_alloc = (
+                    stmt.result is not None and stmt.result in self.scalar_allocs
+                )
+                if stmt.result is not None and not res_is_alloc:
+                    rdt = stmt.result_dtype or stmt.spec.return_type
+                    assert rdt is not None
+                    self.scalar_dtypes[stmt.result] = rdt
+                out.extend(
+                    emit_foreign_call_stmt(
+                        stmt,
+                        f_args,
+                        dlopen_vars=self._dlopen_vars,
+                        pad=pad,
+                        fresh_tmp=self._fresh_ctmp,
+                        result_is_alloc=res_is_alloc,
+                    )
+                )
 
             elif isinstance(stmt, LIRAffineRegion):
                 if stmt.anchor_kind == "label":

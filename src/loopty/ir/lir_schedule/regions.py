@@ -19,6 +19,7 @@ from loopty.ir.lir import (
     LIRCast,
     LIRExpr,
     LIRFor,
+    LIRForeignCall,
     LIRIf,
     LIRKernel,
     LIRKernelCall,
@@ -327,6 +328,10 @@ def _discover_regions(
             elif isinstance(s, LIRKernelCall) and s.result is not None:
                 if s.result_dtype is not None:
                     lvars[s.result] = s.result_dtype
+            elif isinstance(s, LIRForeignCall) and s.result is not None:
+                rdt = s.result_dtype or s.spec.return_type
+                if rdt is not None:
+                    lvars[s.result] = rdt
 
         for idx, stmt in enumerate(block):
             int_vars = {k for k, v in lvars.items() if v.is_int}
@@ -532,7 +537,9 @@ def _can_lift_region_stmts(stmts: Sequence[LIRStmt]) -> bool:
 
     def _check(block: Sequence[LIRStmt]) -> bool:
         for s in block:
-            if isinstance(s, (LIRWhile, LIRKernelCall, LIRAtomic, LIRBarrier)):
+            if isinstance(
+                s, (LIRWhile, LIRKernelCall, LIRForeignCall, LIRAtomic, LIRBarrier)
+            ):
                 return False
             if isinstance(s, LIRFor):
                 step = _eval_const_int(s.step)

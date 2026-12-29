@@ -12,8 +12,10 @@ from loopty.ir.lir import (
     AddressSpace,
     LIRAffineRegion,
     LIRAlloc,
+    LIRBufferSlice,
     LIRConst,
     LIRExpr,
+    LIRForeignCall,
     LIRKernel,
     LIRKernelCall,
     LIRStmt,
@@ -41,6 +43,119 @@ class _CallLoweringMixin:
         def _lower_expr(self, node: ast.AST, pre: list[LIRStmt]) -> LIRExpr: ...
         def _coerce_int(self, expr: LIRExpr) -> LIRExpr: ...
         def _coerce_to(self, expr: LIRExpr, target: LIRType) -> LIRExpr: ...
+
+    # -------------------------------------------------------------------
+    # Foreign FFI Call Lowering (@loopty.foreign -> LIRForeignCall)
+    # -------------------------------------------------------------------
+
+    def _lower_foreign_buffer_arg(
+        self,
+        node: ast.AST,
+        pre: list[LIRStmt],
+        fname: str,
+        pname: str,
+    ) -> str | LIRBufferSlice:
+        if isinstance(node, ast.Name) and node.id in self.bufs_scope:
+            return node.id
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
+            bname = node.value.id
+            if bname not in self.bufs_scope:
+                raise ValueError(
+                    f"Foreign call {fname!r} buffer arg {pname!r} references "
+                    f"undefined buffer {bname!r}"
+                )
+            sl = node.slice
+            elts = sl.elts if isinstance(sl, ast.Tuple) else [sl]
+            leading: list[LIRExpr] = []
+            saw_slice = False
+            for elt in elts:
+                if isinstance(elt, ast.Slice):
+                    if (
+                        elt.lower is not None
+                        or elt.upper is not None
+                        or elt.step is not None
+                    ):
+                        raise ValueError(
+                            f"Foreign call {fname!r} buffer arg {pname!r}: only "
+                            "full trailing `:` slices are supported"
+                        )
+                    saw_slice = True
+                else:
+                    if saw_slice:
+                        raise ValueError(
+                            f"Foreign call {fname!r} buffer arg {pname!r}: "
+                            "non-contiguous slice after `:` is not supported"
+                        )
+                    leading.append(self._coerce_int(self._lower_expr(elt, pre)))
+            return LIRBufferSlice(buffer=bname, indices=tuple(leading))
+        raise ValueError(
+            f"Foreign call {fname!r} buffer parameter {pname!r} requires a buffer "
+            f"name or leading-axis slice, got {ast.dump(node)}"
+        )
+
+    def _bind_foreign_args(
+        self,
+        ffunc: Any,
+        call_node: ast.Call,
+        pre: list[LIRStmt],
+    ) -> tuple[LIRExpr | str | bytes | LIRBufferSlice, ...]:
+        param_names = [p.name for p in ffunc.params]
+        bound_ast: dict[str, ast.AST] = {}
+        for pos, arg in enumerate(call_node.args):
+            if pos < len(param_names):
+                bound_ast[param_names[pos]] = arg
+        for kw in call_node.keywords:
+            if kw.arg is not None:
+                bound_ast[kw.arg] = kw.value
+
+        out_args: list[LIRExpr | str | bytes | LIRBufferSlice] = []
+        for fparam in ffunc.params:
+            if fparam.name not in bound_ast:
+                raise ValueError(
+                    f"Foreign call {ffunc.name!r} missing required argument "
+                    f"{fparam.name!r}"
+                )
+            anode = bound_ast[fparam.name]
+            if fparam.is_buffer:
+                out_args.append(
+                    self._lower_foreign_buffer_arg(anode, pre, ffunc.name, fparam.name)
+                )
+            elif fparam.is_char:
+                if (
+                    isinstance(anode, ast.Constant)
+                    and isinstance(anode.value, str)
+                    and len(anode.value) == 1
+                ):
+                    out_args.append(anode.value.encode("ascii"))
+                elif (
+                    isinstance(anode, ast.Constant)
+                    and isinstance(anode.value, bytes)
+                    and len(anode.value) == 1
+                ):
+                    out_args.append(anode.value)
+                else:
+                    out_args.append(self._coerce_int(self._lower_expr(anode, pre)))
+            else:
+                val = self._lower_expr(anode, pre)
+                out_args.append(self._coerce_to(val, fparam.dtype))
+        return tuple(out_args)
+
+    def _lower_foreign_call_stmt(
+        self,
+        ffunc: Any,
+        call_node: ast.Call,
+        *,
+        result: str | None = None,
+    ) -> list[LIRStmt]:
+        pre: list[LIRStmt] = []
+        fargs = self._bind_foreign_args(ffunc, call_node, pre)
+        stmt = LIRForeignCall(
+            spec=ffunc,
+            args=fargs,
+            result=result,
+            result_dtype=ffunc.return_type if result is not None else None,
+        )
+        return [*pre, stmt]
 
     # -------------------------------------------------------------------
     # Sub-@kernel Call Lowering

@@ -21,6 +21,7 @@ from loopty.ir.lir.nodes import (
     LIRConst,
     LIRExpr,
     LIRFor,
+    LIRForeignCall,
     LIRIf,
     LIRKernel,
     LIRKernelCall,
@@ -314,7 +315,9 @@ def _all_inner_loops_small_tile(stmts: Sequence[LIRStmt]) -> bool:
         elif isinstance(s, LIRAffineRegion):
             if not _all_inner_loops_small_tile(s.body):
                 return False
-        elif isinstance(s, (LIRWhile, LIRKernelCall, LIRBarrier, LIRAtomic)):
+        elif isinstance(
+            s, (LIRWhile, LIRKernelCall, LIRForeignCall, LIRBarrier, LIRAtomic)
+        ):
             return False
     return True
 

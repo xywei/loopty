@@ -145,11 +145,17 @@ class LIRParam:
     shape: tuple[LIRExpr, ...] = ()
     address_space: AddressSpace = AddressSpace.GLOBAL
     readonly: bool = False
+    layout: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "dtype", _coerce_lir_type(self.dtype))
         coerced = tuple(_coerce_index_expr(s) for s in self.shape)
         object.__setattr__(self, "shape", coerced)
+        if self.layout is not None and self.layout not in ("C", "F", "any"):
+            raise ValueError(
+                f"LIRParam {self.name!r}: layout must be 'C', 'F', 'any', or None, "
+                f"got {self.layout!r}"
+            )
 
     @property
     def is_buffer(self) -> bool:
@@ -334,6 +340,94 @@ LIRCallStmt = LIRKernelCall
 
 
 @dataclass(frozen=True)
+class LIRForeignCall:
+    """Statement-level call to a typed external C/Fortran :class:`ForeignFunc`.
+
+    Carries the full declarative :class:`~loopty.ir.foreign.ForeignFunc` contract
+    alongside bound caller arguments and explicit caller-level ``reads``,
+    ``writes``, ``thread_safe``, and ``pure`` metadata so ``verify_lir``,
+    ``emit_c``, and ``LIRSchedule`` can reason across FFI boundaries soundly.
+    """
+
+    spec: object
+    args: tuple[LIRExpr | str | bytes | LIRBufferSlice, ...] = ()
+    result: str | None = None
+    result_dtype: LIRType | None = None
+    reads: tuple[str, ...] = ()
+    writes: tuple[str, ...] = ()
+    thread_safe: bool | None = None
+    pure: bool | None = None
+
+    def __post_init__(self) -> None:
+        from loopty.ir.foreign import ForeignFunc
+
+        if not isinstance(self.spec, ForeignFunc):
+            raise TypeError(
+                f"LIRForeignCall.spec must be a ForeignFunc, "
+                f"got {type(self.spec).__name__}"
+            )
+        coerced_args: list[LIRExpr | str | bytes | LIRBufferSlice] = []
+        for idx, arg in enumerate(self.args):
+            if isinstance(arg, int) and not isinstance(arg, bool):
+                if idx < len(self.spec.params) and not self.spec.params[idx].is_buffer:
+                    pdt = self.spec.params[idx].dtype
+                    coerced_args.append(LIRConst(arg, pdt if pdt.is_int else I64))
+                else:
+                    coerced_args.append(LIRConst(arg, I64))
+            else:
+                coerced_args.append(arg)
+        args_t = tuple(coerced_args)
+        object.__setattr__(self, "args", args_t)
+
+        if self.result_dtype is not None:
+            object.__setattr__(
+                self, "result_dtype", _coerce_lir_type(self.result_dtype)
+            )
+        elif self.result is not None and self.spec.return_type is not None:
+            object.__setattr__(self, "result_dtype", self.spec.return_type)
+
+        if self.thread_safe is None:
+            object.__setattr__(self, "thread_safe", bool(self.spec.thread_safe))
+        else:
+            object.__setattr__(self, "thread_safe", bool(self.thread_safe))
+
+        if self.pure is None:
+            object.__setattr__(self, "pure", bool(self.spec.pure))
+        else:
+            object.__setattr__(self, "pure", bool(self.pure))
+
+        # Derive actual caller buffer read/write footprints from bound args if omitted.
+        if not self.reads and not self.writes and len(args_t) == len(self.spec.params):
+            r_bufs: list[str] = []
+            w_bufs: list[str] = []
+            for param, arg in zip(self.spec.params, args_t, strict=True):
+                if not param.is_buffer:
+                    continue
+                bname: str | None = None
+                if isinstance(arg, str):
+                    bname = arg
+                elif isinstance(arg, LIRBufferSlice):
+                    bname = arg.buffer
+                if bname is not None:
+                    if param.is_read and bname not in r_bufs:
+                        r_bufs.append(bname)
+                    if param.is_written and bname not in w_bufs:
+                        w_bufs.append(bname)
+            object.__setattr__(self, "reads", tuple(r_bufs))
+            object.__setattr__(self, "writes", tuple(w_bufs))
+        else:
+            object.__setattr__(self, "reads", tuple(str(r) for r in self.reads))
+            object.__setattr__(self, "writes", tuple(str(w) for w in self.writes))
+
+    @property
+    def evidence(self) -> str:
+        from loopty.ir.foreign import ForeignFunc
+
+        assert isinstance(self.spec, ForeignFunc)
+        return self.spec.evidence
+
+
+@dataclass(frozen=True)
 class LIRAffineRegion:
     """Explicitly marked affine or anchored sub-region within an :class:`LIRKernel`.
 
@@ -382,6 +476,7 @@ LIRStmt = (
     | LIRIf
     | LIRBarrier
     | LIRKernelCall
+    | LIRForeignCall
     | LIRAffineRegion
     | LIRReturn
 )
@@ -408,7 +503,9 @@ class LIRKernel:
 def _contains_loop_or_sync(stmts: Sequence[LIRStmt]) -> bool:
     """Return True if ``stmts`` contains a nested loop, call, barrier, or atomic."""
     for s in stmts:
-        if isinstance(s, (LIRFor, LIRWhile, LIRKernelCall, LIRBarrier, LIRAtomic)):
+        if isinstance(
+            s, (LIRFor, LIRWhile, LIRKernelCall, LIRForeignCall, LIRBarrier, LIRAtomic)
+        ):
             return True
         if isinstance(s, LIRAffineRegion) and _contains_loop_or_sync(s.body):
             return True

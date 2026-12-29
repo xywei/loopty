@@ -16,6 +16,7 @@ from loopty.ir.lir import (
     LIRAffineRegion,
     LIRAtomic,
     LIRExpr,
+    LIRForeignCall,
     LIRKernel,
     LIRKernelCall,
     LIRLoad,
@@ -38,6 +39,7 @@ EVIDENCE_LABELS: frozenset[str] = frozenset(
         "Lean-proved",
         "readback-checked",
         "numerically tested",
+        "external-ffi-unverified",
         "waived",
     }
 )
@@ -340,11 +342,26 @@ class CompiledLIRKernel:
         c_source: str,
         lib_path: Path,
         tmpdir: tempfile.TemporaryDirectory[str],
+        *,
+        evidence: Sequence[str] = (),
     ) -> None:
         self.kernel = kernel
         self.c_source = c_source
         self.lib_path = lib_path
         self._tmpdir = tmpdir
+        from loopty.ir.foreign import FOREIGN_EVIDENCE_LABEL
+        from loopty.ir.lir._foreign_c import has_foreign_calls
+
+        ev_list = list(dict.fromkeys(evidence))
+        if has_foreign_calls(kernel):
+            ev_list = [
+                e for e in ev_list if e not in ("ISL-decided", "Lean-proved")
+            ]
+            if FOREIGN_EVIDENCE_LABEL not in ev_list:
+                ev_list.append(FOREIGN_EVIDENCE_LABEL)
+        elif not ev_list:
+            ev_list.append("structural-checked")
+        self.evidence: tuple[str, ...] = tuple(ev_list)
         self._lib = ctypes.CDLL(str(lib_path))
         self._fn = getattr(self._lib, kernel.name)
         argtypes: list[Any] = []
@@ -405,13 +422,32 @@ class CompiledLIRKernel:
             ct = _LIR_SCALAR_TO_CTYPES[p.dtype.scalar]
             if p.is_buffer:
                 expected_dtype = np.dtype(_LIR_SCALAR_TO_NUMPY_NAME[p.dtype.scalar])
-                arr = np.ascontiguousarray(val, dtype=expected_dtype)
-                if arr is not val and isinstance(val, np.ndarray) and not p.readonly:
-                    raise TypeError(
-                        f"Mutable buffer argument {p.name!r} must be C-contiguous "
-                        f"with dtype {expected_dtype}, got dtype={val.dtype} "
-                        f"c_contiguous={val.flags['C_CONTIGUOUS']}"
-                    )
+                if p.layout == "F":
+                    arr = np.asfortranarray(val, dtype=expected_dtype)
+                    if (
+                        arr is not val
+                        and isinstance(val, np.ndarray)
+                        and not p.readonly
+                    ):
+                        f_ok = val.flags["F_CONTIGUOUS"]
+                        raise TypeError(
+                            f"Mutable Fortran-layout buffer argument {p.name!r} must "
+                            f"be F-contiguous with dtype {expected_dtype}, got "
+                            f"dtype={val.dtype} f_contiguous={f_ok}"
+                        )
+                else:
+                    arr = np.ascontiguousarray(val, dtype=expected_dtype)
+                    if (
+                        arr is not val
+                        and isinstance(val, np.ndarray)
+                        and not p.readonly
+                    ):
+                        c_ok = val.flags["C_CONTIGUOUS"]
+                        raise TypeError(
+                            f"Mutable buffer argument {p.name!r} must be C-contiguous "
+                            f"with dtype {expected_dtype}, got dtype={val.dtype} "
+                            f"c_contiguous={c_ok}"
+                        )
                 keepalive.append(arr)
                 call_vals.append(arr.ctypes.data_as(ctypes.POINTER(ct)))
                 if not p.readonly:
@@ -477,4 +513,9 @@ class _BlockEffects:
     has_barrier: bool
     has_while: bool
     loop_vars: list[str]
+    foreign_calls: list[LIRForeignCall] = None  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.foreign_calls is None:
+            self.foreign_calls = []
 

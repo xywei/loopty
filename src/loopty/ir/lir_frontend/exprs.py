@@ -19,6 +19,7 @@ from loopty.ir.lir import (
     LIRCast,
     LIRConst,
     LIRExpr,
+    LIRForeignCall,
     LIRKernel,
     LIRKernelCall,
     LIRLoad,
@@ -283,6 +284,28 @@ class _ExprLoweringMixin:
                 LIRKernelCall(
                     callee=lowered.kernel.name,
                     args=call_args,
+                    result=res_var,
+                    result_dtype=ret_dt,
+                )
+            )
+            self.vars_scope[res_var] = ret_dt
+            return LIRVar(res_var, ret_dt)
+
+        # 2b. Scalar-returning `@loopty.foreign` call.
+        ffunc = self._resolve_foreign_func(node.func)
+        if ffunc is not None:
+            if ffunc.return_type is None:
+                raise ValueError(
+                    f"Foreign function {ffunc.name!r} has void return type and "
+                    "cannot be used inside an expression"
+                )
+            fargs = self._bind_foreign_args(ffunc, node, pre)
+            res_var = self._fresh(f"ffi_{ffunc.name}")
+            ret_dt = ffunc.return_type
+            pre.append(
+                LIRForeignCall(
+                    spec=ffunc,
+                    args=fargs,
                     result=res_var,
                     result_dtype=ret_dt,
                 )
