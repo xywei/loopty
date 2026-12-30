@@ -662,6 +662,7 @@ class StageBundle:
                     evidence=entry.evidence,
                     callees=entry.callees,
                     bounds_checker=entry.bounds_checker,
+                    call_gate=entry.call_gate,
                 )
                 if entry.size_hints:
                     handle._size_hints = dict(entry.size_hints)

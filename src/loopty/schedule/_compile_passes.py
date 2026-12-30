@@ -13,7 +13,6 @@ from loopty.schedule.helpers import (
     UnbuildableSchedule,
     _joined,
     _refuse_compiled_fallback_if_options_dropped,
-    _replaying,
     _unbuildable_fix_hint,
     _validate_compile_overrides,
 )
@@ -652,24 +651,20 @@ class _ScheduleCompileMixin:
                 prefer_inner=plan.prefer_inner,
                 fallback=plan.fallback,
             )
+            self._transfer_soundness_to(out)
             if self._examples is not None:
                 out = out.example(**self._examples)
-            out._waivers = dict(getattr(self, "_waivers", ()))
-            out._strict_soundness = getattr(self, "_strict_soundness", None)
             return out
-        out = type(self)(
+        return self._rebuild(
             specialized_source,
             target=self._target,
             sizes=dict(self._sizes),
-            strict_soundness=getattr(self, "_strict_soundness", None),
-            _layouts=dict(self._layouts) if self._layouts else None,
+            layouts=dict(self._layouts) if self._layouts else None,
+            replay_steps=self._steps,
+            replay_at=self._steps_at,
+            preserve_made_at=True,
+            preserve_examples=True,
         )
-        out._made_at = self._made_at
-        out = _replaying(out, self._steps, self._steps_at)
-        out._waivers = dict(getattr(self, "_waivers", ()))
-        if self._examples is not None:
-            out = out.example(**self._examples)
-        return out
 
     def __getitem__(self, item: Any) -> Schedule:
         """Positional ``DType`` specialization: ``sched[np.complex128]``."""
@@ -832,13 +827,11 @@ class _ScheduleCompileMixin:
         """The same transformations, checked again against another target."""
         if target == self._target:
             return self
-        if getattr(self, "_lir_schedule", None) is not None:
-            origin = getattr(self, "_origin_schedule", None)
-            return type(self)._from_lir_schedule(
-                self._lir_schedule, source=self._source, target=target,
-                strict_soundness=self._strict_soundness,
-                origin_schedule=origin, waivers=self._waivers,
-            )
+        if (
+            getattr(self, "_lir_schedule", None) is not None
+            or getattr(self, "_pipeline", None) is not None
+        ):
+            return self._derive(target=target)
         if self._workgroup_plan is not None:
             plan = self._workgroup_plan
             base_ret = plan.base.retarget(target)
@@ -849,17 +842,19 @@ class _ScheduleCompileMixin:
                 prefer_inner=plan.prefer_inner,
                 fallback=plan.fallback,
             )
-        else:
-            out = type(self)(self._first_source, target=target, sizes=dict(self._sizes))
-            out._made_at = self._made_at
-            out = _replaying(out, self._steps, self._steps_at)
-        out._waivers = dict(getattr(self, "_waivers", ()))
-        out._strict_soundness = getattr(self, "_strict_soundness", None)
-        out._ftz_mode = getattr(self, "_ftz_mode", "off")
-        out._ftz_enabled = bool(getattr(self, "_ftz_enabled", False))
-        if self._examples is not None:
-            out = out.example(**self._examples)
-        return out
+            self._transfer_soundness_to(out)
+            if self._examples is not None:
+                out = out.example(**self._examples)
+            return out
+        return self._rebuild(
+            self._first_source,
+            target=target,
+            sizes=dict(self._sizes),
+            replay_steps=self._steps,
+            replay_at=self._steps_at,
+            preserve_made_at=True,
+            preserve_examples=True,
+        )
 
     def prove_value(self, /, **inputs: Any) -> Any:
         """The right value of the scheduled kernel on small inputs, proved by Lean.

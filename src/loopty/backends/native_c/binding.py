@@ -413,12 +413,18 @@ class BoundNativeCKernel:
         self._keepalive = keepalive
         self._plan_bound = plan_bound
         self._bound_kwargs = dict(bound_kwargs) if bound_kwargs is not None else None
+        call_gate = getattr(kernel, "_call_gate", None)
+        fast_allowed = (
+            call_gate.fast_dispatch_allowed
+            if call_gate is not None
+            else (getattr(kernel, "_bounds_checker", None) is None)
+        )
         self._fast_bound_call = (
             plan_bound._fast_bound_call
             if (
                 plan_bound is not None
                 and not plan_bound._has_value_checks
-                and getattr(kernel, "_bounds_checker", None) is None
+                and fast_allowed
             )
             else None
         )
@@ -448,8 +454,12 @@ class BoundNativeCKernel:
         )
 
     def __call__(self, **overrides: Any) -> None:
-        bounds_checker = getattr(self._kernel, "_bounds_checker", None)
-        if bounds_checker is not None and self._bound_kwargs is not None:
+        call_gate = getattr(self._kernel, "_call_gate", None)
+        if (
+            call_gate is not None
+            and call_gate.has_runtime_bounds_check
+            and self._bound_kwargs is not None
+        ):
             merged_kw = (
                 {**self._bound_kwargs, **overrides} if overrides else self._bound_kwargs
             )
@@ -457,7 +467,7 @@ class BoundNativeCKernel:
             from loopty.ir.contract import resolve_sizes
 
             sizes_map = resolve_sizes(self._kernel._term_params, supplied)
-            bounds_checker.check(supplied, sizes_map)
+            call_gate.check_runtime_bounds(supplied, sizes_map)
         if not overrides:
             fast = self._fast_bound_call
             if fast is not None:

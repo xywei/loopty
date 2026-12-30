@@ -122,15 +122,13 @@ def kernel_of(cls: Any, term: Term, **more: Any) -> Any:
 
 def scheduled(schedule: Schedule, kernel: Any) -> Schedule:
     """A schedule of ``kernel``, made from the kernel ``schedule`` is for."""
-    from loopty.schedule import Schedule as ScheduleCls
-
     _checked(kernel.term)
-    out = ScheduleCls(
+    out = schedule._rebuild(
         kernel,
         target=schedule.__dict__.get("_raw_target", schedule._target),
         sizes=dict(schedule._sizes),
-        _layouts=dict(schedule._layouts),
-        _parent_source=schedule._source,
+        layouts=dict(schedule._layouts),
+        parent_source=schedule._source,
     )
     out._split_complex_meta = schedule._split_complex_meta
     out._storage_metas = schedule._storage_metas
@@ -151,13 +149,13 @@ def rescheduled(
 
     _checked(term)
     state = schedule.__dict__
-    out = type(schedule)(
+    out = schedule._rebuild(
         schedule._source,
         target=state.get("_raw_target", schedule._target) if target is None else target,
         sizes=dict(schedule._sizes),
-        _layouts=dict(schedule._layouts),
-        _term=term,
-        _names_from=state.get("_names_from") if names_from is None else names_from,
+        layouts=dict(schedule._layouts),
+        term=term,
+        names_from=state.get("_names_from") if names_from is None else names_from,
     )
     out._first_source = schedule._first_source
     out._source_steps = schedule._source_steps
@@ -185,19 +183,20 @@ def rescheduled(
 
 def _ensure_loopy_base(schedule: Schedule, skip: int) -> Schedule:
     """Build the eager-``loopy`` base schedule for :meth:`Schedule._ensure_loopy`."""
-    return type(schedule)(
+    return schedule._rebuild(
         schedule._source if skip else schedule._first_source,
         target=schedule._raw_target,
         sizes=dict(schedule._sizes),
-        _layouts=dict(schedule._layouts) or None,
-        _term=(
+        layouts=dict(schedule._layouts) or None,
+        term=(
             schedule._term
             if skip
             else (None if schedule._term is schedule._traced else schedule._term)
         ),
-        _names_from=getattr(schedule, "_names_from", None),
-        _parent_source=getattr(schedule, "_parent_source", None),
-        _force_loopy=True,
+        names_from=getattr(schedule, "_names_from", None),
+        parent_source=getattr(schedule, "_parent_source", None),
+        force_loopy=True,
+        preserve_assumptions=False,
     )
 
 

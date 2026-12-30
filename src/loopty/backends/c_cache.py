@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from loopty.backends._atomic_io import file_lock
+from loopty.backends._checked_call_gate import CheckedCallGate
 from loopty.backends._lir_call_plan import _build_term_contract, _CachedCKernelMixin
 
 __all__ = [
@@ -836,6 +837,7 @@ class CachedLIRCKernel(_CachedCKernelMixin):
         preset: Any = None,
         callees: tuple[Any, ...] = (),
         bounds_checker: Any = None,
+        call_gate: CheckedCallGate | None = None,
     ) -> None:
         self.name = name
         self.lir_kernel = lir_kernel
@@ -863,7 +865,16 @@ class CachedLIRCKernel(_CachedCKernelMixin):
         self._size_conditions = tuple(size_conditions)
         self._const_values = dict(const_values or {})
         self._entry_check_artifact = entry_check_artifact
-        self._bounds_checker = bounds_checker
+        self._call_gate = (
+            call_gate
+            if call_gate is not None
+            else CheckedCallGate.for_compiled_kernel(
+                name,
+                size_conditions=self._size_conditions,
+                bounds_checker=bounds_checker,
+            )
+        )
+        self._bounds_checker = self._call_gate.bounds_checker
         self.call_count: int = 0
 
         # Configure ctypes argtypes & restype from LIR params.
@@ -937,15 +948,7 @@ class CachedLIRCKernel(_CachedCKernelMixin):
             buf_c_arg_positions=tuple(buf_c_arg_positions),
             max_layout_entries=max_layout_entries,
         )
-        self._fast_try_call = (
-            self._call_plan._fast_plan.try_call
-            if (
-                self._call_plan._fast_plan is not None
-                and not self._call_plan._has_once_value_checks
-                and self._bounds_checker is None
-            )
-            else None
-        )
+        self._fast_try_call = self._call_gate.fast_try_call_for(self._call_plan)
         self._single_written = (
             self._written_user_positions[0]
             if len(self._written_user_positions) == 1
@@ -985,6 +988,7 @@ class CachedLIRCKernel(_CachedCKernelMixin):
             preset=self.preset,
             callees=self.callees,
             bounds_checker=self._bounds_checker,
+            call_gate=self._call_gate,
         )
         size_hints = getattr(self, "_size_hints", None)
         if size_hints:

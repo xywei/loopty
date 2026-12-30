@@ -99,7 +99,14 @@ class NativeCKernel(_NativeCInvocationMixin):
         self._c_fn = c_fn
         self._contract = contract
         self._check_contract = bool(check_contract)
-        self._bounds_checker = bounds_checker
+        from loopty.backends._checked_call_gate import CheckedCallGate
+
+        self._call_gate = CheckedCallGate.for_compiled_kernel(
+            self.name,
+            size_conditions=self._size_conditions,
+            bounds_checker=bounds_checker,
+        )
+        self._bounds_checker = self._call_gate.bounds_checker
         self._scratch_pool = (
             scratch_pool if scratch_pool is not None else HostScratchPool()
         )
@@ -370,15 +377,7 @@ class NativeCKernel(_NativeCInvocationMixin):
             buf_c_arg_positions=self._buf_c_arg_positions,
             max_layout_entries=self._max_layout_entries,
         )
-        self._fast_try_call = (
-            self._call_plan._fast_plan.try_call
-            if (
-                self._call_plan._fast_plan is not None
-                and not self._call_plan._has_once_value_checks
-                and self._bounds_checker is None
-            )
-            else None
-        )
+        self._fast_try_call = self._call_gate.fast_try_call_for(self._call_plan)
         # Most-recent LayoutEntry reference (updated on every hit/miss).
         self._last_shape_plan: Any = None
 
@@ -386,6 +385,11 @@ class NativeCKernel(_NativeCInvocationMixin):
     def call_plan(self) -> Any:
         """Shared :class:`~loopty.backends.call_plan.CallPlan` for this kernel."""
         return self._call_plan
+
+    @property
+    def call_gate(self) -> Any:
+        """Shared :class:`~loopty.backends._checked_call_gate.CheckedCallGate`."""
+        return self._call_gate
 
     @property
     def entry_check_c_source(self) -> str:
@@ -783,7 +787,9 @@ class NativeCKernel(_NativeCInvocationMixin):
             bound_buffers,
             tuple(keepalive),
             plan_bound=plan_bound,
-            bound_kwargs=dict(merged) if self._bounds_checker is not None else None,
+            bound_kwargs=(
+                dict(merged) if self._call_gate.has_runtime_bounds_check else None
+            ),
         )
 
     def __call__(self, *args: Any, **kwargs: Any) -> None:

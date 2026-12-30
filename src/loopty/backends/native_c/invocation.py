@@ -425,20 +425,15 @@ class _NativeCInvocationMixin:
                 stated_shapes(self._term_params, supplied, self._const_values)
             shape_checks(self._term_params, supplied, sizes_map)
 
-            if self._size_conditions:
+            if self._call_gate.size_conditions:
                 from loopty.ir.contract import resolve_sizes
-                from loopty.ir.size_conditions import check_size_conditions
 
                 cond_sizes = dict(resolve_sizes(self._term_params, kwargs))
                 cond_sizes.update(sizes_map)
-                check_size_conditions(
-                    self.name,
-                    self._size_conditions,
-                    cond_sizes,
-                )
+                self._call_gate.check_size_conditions(cond_sizes)
 
-        if self._bounds_checker is not None and not for_bind:
-            self._bounds_checker.check(self._supplied(kwargs), sizes_map)
+        if self._call_gate.has_runtime_bounds_check and not for_bind:
+            self._call_gate.check_runtime_bounds(self._supplied(kwargs), sizes_map)
 
         c_args: list[Any] = []
         keepalive: list[Any] = []

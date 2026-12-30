@@ -18,7 +18,6 @@ from loopty.schedule.helpers import (
     _REPLAYED_AT,
     _call_text,
     _called_at,
-    _replaying,
 )
 from loopty.schedule.space import (
     _time_map,
@@ -401,19 +400,21 @@ class _ScheduleScratchpadMixin:
                     "ragged array is stored one way"
                 )
         layouts = {**self._layouts, **dict.fromkeys(arrays, "packed")}
-        out = type(self)(
+        out = self._rebuild(
             self._first_source,
             target=self._target,
-            sizes=self._sizes,
-            _layouts=layouts,
+            sizes=dict(self._sizes),
+            layouts=layouts,
+            replay_steps=self._steps,
+            replay_at=self._steps_at,
+            preserve_made_at=True,
         )
-        out._made_at = self._made_at
-        out = _replaying(out, self._steps, self._steps_at)
-        out = out._clone()
+        out = out._derive(
+            examples=None if self._examples is None else dict(self._examples),
+        )
         out._steps = (*out._steps, ("pack", tuple(handles), {}))
         out._steps_at = (*out._steps_at, _called_at())
         out._history = (*out._history, text)
-        out._examples = None if self._examples is None else dict(self._examples)
         return out
 
 

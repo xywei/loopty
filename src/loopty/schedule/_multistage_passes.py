@@ -220,12 +220,7 @@ class _ScheduleMultistageMixin:
         )
 
     def _wrap_internal_pipeline(self, pipe: Any) -> Any:
-        return type(self)._from_internal_pipeline(
-            pipe,
-            source=getattr(self, "_source", None),
-            target=getattr(self, "_target", "c"),
-            strict_soundness=getattr(self, "_strict_soundness", None),
-        )
+        return self._derive(pipeline=pipe)
 
     # -----------------------------------------------------------------------
     # Multi-Stage Inspection Properties
