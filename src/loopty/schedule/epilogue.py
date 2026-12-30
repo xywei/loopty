@@ -22,7 +22,7 @@ from loopty.ir.expr import SUBSCRIPT_TYPES, VAR_TYPES
 from loopty.ir.specialize import normalize_dtype
 from loopty.ir.term import ArrType, Reduction, Stmt, Term
 from loopty.schedule import rewrites
-from loopty.schedule.batch_lift import TermKernel, _rebuild_expr_children
+from loopty.schedule.batch_lift import _rebuild_expr_children
 from loopty.schedule.helpers import IllegalCast, _called_at, _replaying
 
 if TYPE_CHECKING:
@@ -303,17 +303,8 @@ def _discharge_and_wrap(
         raise IllegalCast(f"{text} produced refuted ISL obligation(s): {details}")
 
     rewrites.derived(new_term, schedule._term, text, assumed=assumed)
-    origin_qual = getattr(
-        schedule._source,
-        "qualname",
-        getattr(schedule._source, "__name__", schedule._term.name),
-    )
-    new_kernel = TermKernel(
-        new_term,
-        origin=schedule._source,
-        qualname=f"{origin_qual}.{step_name}",
-        where=getattr(schedule._source, "where", new_term.where),
-        module=getattr(schedule._source, "module", ""),
+    new_kernel = rewrites.made_kernel(
+        new_term, schedule._source, suffix=step_name
     )
 
     skip = max(

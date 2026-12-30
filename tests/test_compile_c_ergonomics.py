@@ -400,6 +400,7 @@ def test_linear_extent_variants_and_chained_inference(cache: Path) -> None:
         tail: Arr[Fin[n - K], Real],
         out: Arr[Fin[K], Real],
     ) -> None:
+        require(n >= K + 1)
         for k in Fin[K]:
             out[k] = x[k] + tail[0]
 

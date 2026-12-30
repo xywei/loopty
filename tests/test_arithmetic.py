@@ -868,7 +868,7 @@ def test_a_signed_overflow_wraps_round_as_numpy_wraps_it():
 @kernel
 def guarded_squares(
     x: Arr[Fin[n], Real],  # noqa: F821
-    k: Fin[m],  # noqa: F821
+    k: Fin[2**30],  # noqa: F821
     y: Arr[Fin[n], Real],  # noqa: F821
     z: Arr[Fin[n], Real],  # noqa: F821
     w: Arr[Fin[n], Real],  # noqa: F821

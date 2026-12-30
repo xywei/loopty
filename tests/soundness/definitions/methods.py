@@ -7,6 +7,7 @@ import numpy as np
 from loopty import Rows
 from loopty.methods import (
     fft,
+    flash_attention,
     krylov,
     linalg,
     ml,
@@ -368,3 +369,101 @@ def quadrature_kernels() -> None:
             quadrature.weighted_quadrature, f=f, weights=got_w, out=np.zeros(3)
         )["out"]
         close(got_val, f @ got_w)
+
+
+@defines(
+    "flash_attention.flash_attention_dense",
+    "flash_attention.flash_attention_causal",
+    "flash_attention.fa_wmma_qk_tile",
+    "flash_attention.fa_wmma_pv_tile",
+    "flash_attention.flash_attention_pipelined_bh",
+)
+def flash_attention_kernels() -> None:
+    rng = np.random.default_rng(73)
+    B, H, N, D = 1, 2, 6, 4
+    q = rng.normal(size=(B, H, N, D))
+    k = rng.normal(size=(B, H, N, D))
+    v = rng.normal(size=(B, H, N, D))
+    scale = float(D**-0.5)
+
+    # Independent plain NumPy scaled dot-product attention definitions.
+    scores = np.einsum("bhid,bhjd->bhij", q, k) * scale
+    scores_dense = scores - np.max(scores, axis=-1, keepdims=True)
+    probs_dense = np.exp(scores_dense)
+    probs_dense = probs_dense / np.sum(probs_dense, axis=-1, keepdims=True)
+    want_dense = np.einsum("bhij,bhjd->bhid", probs_dense, v)
+
+    causal_mask = np.triu(np.ones((N, N), dtype=bool), k=1)
+    scores_causal = np.where(causal_mask, -np.inf, scores)
+    scores_causal = scores_causal - np.max(scores_causal, axis=-1, keepdims=True)
+    probs_causal = np.where(causal_mask, 0.0, np.exp(scores_causal))
+    probs_causal = probs_causal / np.sum(probs_causal, axis=-1, keepdims=True)
+    want_causal = np.einsum("bhij,bhjd->bhid", probs_causal, v)
+
+    got_dense = run(
+        flash_attention.make_flash_attention_dense_kernel("float64"),
+        interpreted=False,
+        q=q,
+        k=k,
+        v=v,
+        scale=scale,
+        o=np.zeros_like(q),
+    )["o"]
+    close(got_dense, want_dense, 1e-11)
+
+    got_causal = run(
+        flash_attention.make_flash_attention_causal_kernel("float64"),
+        interpreted=False,
+        q=q,
+        k=k,
+        v=v,
+        scale=scale,
+        o=np.zeros_like(q),
+    )["o"]
+    close(got_causal, want_causal, 1e-11)
+
+    # WMMA tile GEMM kernels (FP32 inputs/outputs).
+    q_tile = rng.normal(size=(4, 4)).astype(np.float32)
+    k_t_tile = rng.normal(size=(4, 4)).astype(np.float32)
+    got_qk = run(
+        flash_attention.make_wmma_qk_tile_kernel("float32"),
+        interpreted=False,
+        q_tile=q_tile,
+        k_t_tile=k_t_tile,
+        s_tile=np.zeros((4, 4), dtype=np.float32),
+    )["s_tile"]
+    close(got_qk, q_tile @ k_t_tile, 1e-5)
+
+    p_tile = rng.normal(size=(4, 4)).astype(np.float32)
+    v_tile = rng.normal(size=(4, 4)).astype(np.float32)
+    got_pv = run(
+        flash_attention.make_wmma_pv_tile_kernel("float32"),
+        interpreted=False,
+        p_tile=p_tile,
+        v_tile=v_tile,
+        o_tile=np.zeros((4, 4), dtype=np.float32),
+    )["o_tile"]
+    close(got_pv, p_tile @ v_tile, 1e-5)
+
+    # Batched non-polyhedral LIR FlashAttention-2 kernel (dense & causal).
+    knl_pipe = flash_attention.make_flash_attention_pipelined_kernel("float64")
+    q_bh = np.ascontiguousarray(q.reshape(B * H, N, D))
+    k_bh = np.ascontiguousarray(k.reshape(B * H, N, D))
+    v_bh = np.ascontiguousarray(v.reshape(B * H, N, D))
+    for is_causal, want in ((0, want_dense), (1, want_causal)):
+        got_pipe = run(
+            knl_pipe,
+            interpreted=False,
+            n_bh=B * H,
+            n_seq=N,
+            d_head=D,
+            br=4,
+            bc=4,
+            is_causal=is_causal,
+            q=q_bh,
+            k=k_bh,
+            v=v_bh,
+            scale=scale,
+            o=np.zeros_like(q_bh),
+        )["o"]
+        close(got_pipe, want.reshape(B * H, N, D), 1e-11)

@@ -50,6 +50,39 @@ def _extract_c_helpers_and_body(
             ):
                 i += 3
                 continue
+        if stripped == "#ifndef LOOPTY_HEAP_ALLOC_HELPERS_DEFINED":
+            # Extract guarded heap-alloc helpers once per TU cleanly.
+            i += 1
+            if (
+                i < n
+                and lines[i].strip() == "#define LOOPTY_HEAP_ALLOC_HELPERS_DEFINED"
+            ):
+                i += 1
+            while i < n and lines[i].strip() != "#endif":
+                h_stripped = lines[i].strip()
+                h_matched: str | None = None
+                if h_stripped.startswith("static inline "):
+                    for hname in _KNOWN_HELPER_NAMES:
+                        if f"{hname}(" in h_stripped:
+                            h_matched = hname
+                            break
+                if h_matched is not None:
+                    block = [lines[i]]
+                    seen_brace = "{" in lines[i]
+                    depth = lines[i].count("{") - lines[i].count("}")
+                    i += 1
+                    while i < n and (not seen_brace or depth > 0):
+                        block.append(lines[i])
+                        if "{" in lines[i]:
+                            seen_brace = True
+                        depth += lines[i].count("{") - lines[i].count("}")
+                        i += 1
+                    helpers[h_matched] = "\n".join(block)
+                    continue
+                i += 1
+            if i < n and lines[i].strip() == "#endif":
+                i += 1
+            continue
         matched_helper: str | None = None
         if stripped.startswith("static inline "):
             for hname in _KNOWN_HELPER_NAMES:
@@ -58,10 +91,13 @@ def _extract_c_helpers_and_body(
                     break
         if matched_helper is not None:
             block = [lines[i]]
+            seen_brace = "{" in lines[i]
             depth = lines[i].count("{") - lines[i].count("}")
             i += 1
-            while i < n and depth > 0:
+            while i < n and (not seen_brace or depth > 0):
                 block.append(lines[i])
+                if "{" in lines[i]:
+                    seen_brace = True
                 depth += lines[i].count("{") - lines[i].count("}")
                 i += 1
             helpers[matched_helper] = "\n".join(block)
@@ -361,10 +397,24 @@ def _emit_bundle_c_source(
             ]
         )
 
+    _heap_helper_names = (
+        "loopty_dim_to_size",
+        "loopty_checked_mul_size",
+        "loopty_heap_alloc",
+    )
     for hname in _KNOWN_HELPER_NAMES:
-        if hname in all_helpers:
+        if hname in all_helpers and hname not in _heap_helper_names:
             lines.append(all_helpers[hname])
             lines.append("")
+    present_heap_helpers = [h for h in _heap_helper_names if h in all_helpers]
+    if present_heap_helpers:
+        lines.append("#ifndef LOOPTY_HEAP_ALLOC_HELPERS_DEFINED")
+        lines.append("#define LOOPTY_HEAP_ALLOC_HELPERS_DEFINED")
+        for hname in present_heap_helpers:
+            lines.append(all_helpers[hname])
+            lines.append("")
+        lines.append("#endif")
+        lines.append("")
 
     for mod in inline_external_modules:
         lines.append(
@@ -477,10 +527,24 @@ def _emit_bundle_wasm_c(
             ]
         )
 
+    _heap_helper_names = (
+        "loopty_dim_to_size",
+        "loopty_checked_mul_size",
+        "loopty_heap_alloc",
+    )
     for hname in _KNOWN_HELPER_NAMES:
-        if hname in all_helpers:
+        if hname in all_helpers and hname not in _heap_helper_names:
             lines.append(all_helpers[hname])
             lines.append("")
+    present_heap_helpers = [h for h in _heap_helper_names if h in all_helpers]
+    if present_heap_helpers:
+        lines.append("#ifndef LOOPTY_HEAP_ALLOC_HELPERS_DEFINED")
+        lines.append("#define LOOPTY_HEAP_ALLOC_HELPERS_DEFINED")
+        for hname in present_heap_helpers:
+            lines.append(all_helpers[hname])
+            lines.append("")
+        lines.append("#endif")
+        lines.append("")
 
     for mod in external_modules:
         lines.append(

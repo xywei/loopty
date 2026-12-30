@@ -181,8 +181,10 @@ class _CallLoweringMixin:
             self.callees[callee.name] = callee
             return LIRLoweredKernel(kernel=callee)
 
-        # Polyhedral @kernel callees (using reduce_sum, Where, etc.) lower
-        # cleanly through Term -> lower_term_to_lir!
+        # Void/out-parameter polyhedral @kernel callees (using reduce_sum, Where,
+        # etc.) lower cleanly through Term -> lower_term_to_lir. Scalar- or
+        # array-returning callees (term.result is not None) must lower via
+        # lower_kernel_ast_to_lir so their return_type is preserved.
         if (
             out_param is None
             and not getattr(callee, "non_polyhedral", False)
@@ -191,9 +193,11 @@ class _CallLoweringMixin:
             try:
                 from loopty.ir.lir import lower_term_to_lir
 
-                lir_knl = lower_term_to_lir(callee.term)
-                self.callees[lir_knl.name] = lir_knl
-                return LIRLoweredKernel(kernel=lir_knl)
+                callee_term = callee.term
+                if callee_term.result is None:
+                    lir_knl = lower_term_to_lir(callee_term)
+                    self.callees[lir_knl.name] = lir_knl
+                    return LIRLoweredKernel(kernel=lir_knl)
             except Exception:  # noqa: BLE001
                 pass
 

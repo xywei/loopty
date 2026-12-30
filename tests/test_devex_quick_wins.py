@@ -91,7 +91,7 @@ def spmv_csr(
 
 
 @kernel
-def relabel_unconstrained(idx: Arr[n, Fin[m]], out: Arr[n, Real]):
+def relabel_unconstrained(idx: Arr[n, Fin[2**32]], out: Arr[n, Real]):
     for i in out.dom:
         out[i] = 1.0 * idx[i]
 

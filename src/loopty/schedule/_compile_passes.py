@@ -67,6 +67,8 @@ class _ScheduleCompileMixin:
             strict(eff_strict) if eff_strict is not None else contextlib.nullcontext()
         )
         with strict_ctx:
+            if getattr(self, "_lir_schedule", None) is not None and self._target == "c":
+                return self._lir_schedule.compile(target="c")
             if self._target == "wasm":
                 raise NotImplementedError(
                     f"{self._handles.name} is scheduled for WebAssembly, and "
@@ -430,6 +432,8 @@ class _ScheduleCompileMixin:
 
     def _resolve_c_ozaki_lowering(self) -> Any:
         """Lazily detect verified Ozaki INT8-VNNI FP64 GEMM lowering if eligible."""
+        if "_term" not in self.__dict__ or self.__dict__.get("_lir_schedule"):
+            return None
         if self.__dict__.get("_disable_ozaki_vnni", False):
             return None
         if self.__dict__.get("_step_texts"):

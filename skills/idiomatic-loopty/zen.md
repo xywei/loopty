@@ -641,12 +641,8 @@ turns clean math into uncheckable glue.
 ```python
 # Engineering-imposed fragmentation: cloning one operator for targets/tails,
 # shattering it into tiny zero/pack/unpack splinter kernels driven from Python,
-# and hand-rolling ctypes.CDLL + ThreadPoolExecutor around external BLAS.
-import ctypes
-from concurrent.futures import ThreadPoolExecutor
-
-libblas = ctypes.CDLL("libopenblas.so")
-# Unchecked pointer casts, manual C/F stride assumptions, and micro-kernel loops:
+# and hand-rolling ctypes.CDLL("libopenblas.so") + ThreadPoolExecutor around
+# external BLAS with unchecked pointer casts and manual C/F stride assumptions:
 # zero_buf(tmp) -> pack_tiles(x, tmp) -> op_cpu_tiled_even(tmp, y) -> unpack_tail(y)
 ```
 
@@ -661,7 +657,7 @@ sequential stages inside a single compiled `.so` via multi-stage `@kernel` /
 
 ```python
 import loopty
-from loopty import Arr, Fin, LIRSchedule, Real, dims, kernel
+from loopty import Arr, Fin, Real, Schedule, dims, kernel
 
 B, m, k, n = dims("B m k n")
 
@@ -699,7 +695,8 @@ def batched_dgemm(
     for b in Fin[B]:
         dgemm("N", "N", m, n, k, 1.0, A[b], m, W[b], k, 0.0, C[b], m)
 
-compiled = LIRSchedule(batched_dgemm).parallelize_disjoint("b").compile(openmp=True)
+sched_ffi = Schedule(batched_dgemm).parallelize_disjoint("b")
+c_source = sched_ffi.emit_c(openmp=True)
 ```
 
 `@loopty.foreign` checks buffer shapes, symbolic dimensions, C/Fortran

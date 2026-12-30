@@ -103,7 +103,7 @@ def poly_gather(
 
 @kernel
 def relabel_wide(
-    idx: Arr[Fin[n], Fin[m]],  # noqa: F821
+    idx: Arr[Fin[n], Fin[2**48]],  # noqa: F821
     out: Arr[Fin[n], Real],  # noqa: F821
 ):
     """Unconstrained ``m``: verifies 64-bit values >= 2**31 survive intact."""

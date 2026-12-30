@@ -99,6 +99,9 @@ _KNOWN_HELPER_NAMES: tuple[str, ...] = (
     "loopty_mod_i64",
     "loopty_min_i64",
     "loopty_max_i64",
+    "loopty_dim_to_size",
+    "loopty_checked_mul_size",
+    "loopty_heap_alloc",
 )
 
 
