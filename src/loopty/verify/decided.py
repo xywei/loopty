@@ -44,6 +44,8 @@ __all__ = [
     "basis_of",
     "check_basis",
     "known_facts",
+    "refuse_refuted_basis",
+    "refuse_refuted_waiver",
     "require_decided",
     "strict",
     "strict_mode",
@@ -464,11 +466,23 @@ def basis_of(obj: Any, *, checked_by_calls: bool = False) -> Basis:
         )
     from loopty.ir.term import Term
 
+    origin_sched = getattr(obj, "_origin_schedule", None)
     term = obj if isinstance(obj, Term) else getattr(obj, "term", None)
+    if term is None and origin_sched is not None:
+        term = getattr(origin_sched, "_term", None)
     if term is None:
         term = obj.trace()
     assumed = getattr(obj, "_assumptions", None) or ()
-    sched_waivers = getattr(obj, "_waivers", None) or None
+    if not assumed and origin_sched is not None:
+        assumed = getattr(origin_sched, "_assumptions", None) or ()
+    origin_waivers = (
+        getattr(origin_sched, "_waivers", None) if origin_sched is not None else None
+    )
+    own_waivers = getattr(obj, "_waivers", None) or None
+    if origin_waivers and own_waivers:
+        sched_waivers: Mapping[str, str] | None = {**origin_waivers, **own_waivers}
+    else:
+        sched_waivers = own_waivers or origin_waivers or None
     try:
         facts = known_facts(term, tuple(assumed))
     except Exception as exc:  # noqa: BLE001 - said as an undecided fact
@@ -502,12 +516,18 @@ def _basis(
         waivers.update(extra_waivers)
         sched_waivers = tuple(sorted(extra_waivers.items()))
     unproved = tuple(require_decided(unproved))
+    # Refuted facts carry a proved counterexample and can never be waived.
+    open_facts: list[DecidedFact] = []
+    waived_facts: list[tuple[DecidedFact, str]] = []
+    for fact in unproved:
+        if fact.id in waivers and fact.outcome is not Outcome.REFUTED:
+            waived_facts.append((fact, waivers[fact.id]))
+        else:
+            open_facts.append(fact)
     return Basis(
         name=name,
-        open=tuple(fact for fact in unproved if fact.id not in waivers),
-        waived=tuple(
-            (fact, waivers[fact.id]) for fact in unproved if fact.id in waivers
-        ),
+        open=tuple(open_facts),
+        waived=tuple(waived_facts),
         schedule_waivers=sched_waivers,
     )
 
@@ -564,10 +584,79 @@ _NOT_THE_CALLER = (
 
 
 def _what_to_do(fact: DecidedFact) -> str:
+    if fact.outcome is Outcome.REFUTED:
+        return (
+            "Fix the kernel or constrain sizes with .assume(...) so that isl "
+            "can prove it (a refuted fact cannot be waived)"
+        )
     return (
         "Change the kernel so that isl can decide it, or accept it by name: "
         f"with waive({fact.id!r}, reason=...)"
     )
+
+
+def refuse_refuted_basis(basis: Basis, *, context: str = "C compilation") -> None:
+    """Raise ``ValueError`` if ``basis`` contains any refuted fact."""
+    refuted = [
+        f
+        for f in (*basis.open, *(wf for wf, _reason in basis.waived))
+        if f.outcome is Outcome.REFUTED
+    ]
+    if refuted:
+        first = refuted[0]
+        kind_note = (
+            "out-of-bounds array access" if first.kind == "in-bounds" else first.kind
+        )
+        raise ValueError(
+            f"Refused {context} for {basis.name!r}: {kind_note} "
+            f"({first.statement}; {first.id})"
+        )
+
+
+def refuse_refuted_waiver(obj: Any, name: str) -> None:
+    """Raise ``ValueError`` if ``name`` identifies a refuted fact on ``obj``."""
+    from loopty.ir.term import Term
+
+    for f in getattr(obj, "_facts", ()) or ():
+        if (
+            getattr(f, "id", None) == name
+            and getattr(f, "status", None) is Status.REFUTED
+        ):
+            raise ValueError(
+                f"waive({name!r}) cannot waive a refuted fact ({f.statement}). "
+                "Waivers only accept undecided facts; fix the kernel or constrain "
+                "sizes with .assume(...) so the obligation holds."
+            )
+
+    origin_sched = getattr(obj, "_origin_schedule", None)
+    term = obj if isinstance(obj, Term) else getattr(obj, "_term", None)
+    if term is None and origin_sched is not None:
+        term = getattr(origin_sched, "_term", None)
+    if term is None:
+        src = getattr(obj, "_source", None)
+        if isinstance(src, Term):
+            term = src
+        elif src is not None:
+            term = getattr(src, "_term", None)
+    if not isinstance(term, Term):
+        return
+    assumed = tuple(getattr(obj, "_assumptions", None) or ())
+    if not assumed and origin_sched is not None:
+        assumed = tuple(getattr(origin_sched, "_assumptions", None) or ())
+    try:
+        facts = known_facts(term, assumed)
+    except Exception:  # noqa: BLE001
+        return
+    for fact in facts:
+        if fact.id == name and fact.outcome is Outcome.REFUTED:
+            reason = str(fact.provenance.get("reason") or "")
+            detail = f": {reason}" if reason else ""
+            raise ValueError(
+                f"waive({name!r}) cannot waive a refuted fact "
+                f"({fact.statement}{detail}). Waivers only accept undecided "
+                "facts; fix the kernel or constrain sizes with .assume(...) "
+                "so the access is in bounds."
+            )
 
 
 def check_basis(

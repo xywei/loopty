@@ -189,13 +189,26 @@ class _ScheduleCompileMixin:
             queue = target_or_queue
 
         if getattr(self, "_lir_schedule", None) is not None:
-            return self._lir_schedule.compile(
-                target=target or "c",
-                openmp=bool(openmp) if openmp is not None else False,
-                extra_cflags=extra_flags,
-                cache=cache,
+            from loopty.backends.lir_lower import compile_lir_backed_schedule
+
+            return compile_lir_backed_schedule(
+                self,
+                target=target,
                 preset=preset,
-                **preset_overrides,
+                cache=cache,
+                backend=backend,
+                openmp=openmp,
+                native=native,
+                opt_level=opt_level,
+                extra_flags=extra_flags,
+                explicit_cc=explicit_cc,
+                certify=certify,
+                verify_readback=verify_readback,
+                static_inputs=static_inputs,
+                checking_once=checking_once,
+                auto_check_once=auto_check_once,
+                strict_soundness=strict_soundness,
+                preset_overrides=preset_overrides,
             )
 
         sched: Any = self
@@ -256,57 +269,23 @@ class _ScheduleCompileMixin:
 
         # 1. AOT library bundle presets (`aot_native` / `aot_wasm`).
         if eff_backend == "aot" or target in ("aot_native", "aot_wasm"):
-            import tempfile
-            from pathlib import Path
+            from loopty.backends.lir_lower import build_schedule_aot
 
-            from loopty.backends.aot import AOTKernelSpec, build_library
-
-            aot_target = hints.get("aot_target") or (
-                "wasm" if target == "aot_wasm" else "native"
-            )
-            builder_target = "wasm" if aot_target == "wasm" else "c"
-            lib_name = (
-                preset_overrides.get("lib_name")
-                or hints.get("lib_name")
-                or sched._term.name
-            )
-            out_dir = preset_overrides.get("output_dir") or hints.get("output_dir")
-            if out_dir is None:
-                out_dir = Path(tempfile.mkdtemp(prefix=f"loopty_aot_{lib_name}_"))
-            arena_bytes = (
-                preset_overrides.get("arena_bytes")
-                if "arena_bytes" in preset_overrides
-                else hints.get("arena_bytes")
-            )
-            ext_mods = (
-                preset_overrides.get("external_modules")
-                or hints.get("external_modules")
-                or ()
-            )
-            spec = AOTKernelSpec(
-                source=sched,
-                name=sched._term.name,
-                strict_soundness=eff_strict,
-                certify=eff_certify,
+            return build_schedule_aot(
+                sched,
+                kernel_name=sched._term.name,
+                target=target,
+                hints=hints,
+                overrides=preset_overrides,
+                openmp=eff_openmp,
+                native=native,
+                opt_level=opt_level,
+                extra_flags=extra_flags,
+                explicit_cc=explicit_cc,
                 verify_readback=eff_readback,
+                certify=eff_certify,
+                strict_soundness=eff_strict,
             )
-            build_kw: dict[str, Any] = {
-                "name": lib_name,
-                "target": builder_target,
-                "openmp": False if builder_target == "wasm" else eff_openmp,
-                "march_native": True if native is None else bool(native),
-                "opt_level": opt_level,
-                "extra_flags": extra_flags,
-                "explicit_cc": explicit_cc,
-                "verify_readback": eff_readback,
-                "certify": eff_certify,
-                "strict_soundness": eff_strict,
-            }
-            if arena_bytes is not None:
-                build_kw["arena_bytes"] = int(arena_bytes)
-            if ext_mods:
-                build_kw["external_modules"] = ext_mods
-            return build_library([spec], out_dir, **build_kw)
 
         # 2. GPU targets / presets (`gpu_opencl` / `gpu_cuda` -> lazy LoopyBackend).
         if sched._target in _GPU_TARGETS:
@@ -524,11 +503,27 @@ class _ScheduleCompileMixin:
             )
         import contextlib
 
-        from loopty.verify.decided import check_basis, strict
+        from loopty.verify.decided import check_basis, refuse_refuted_basis, strict
 
         if backend not in ("loopy", "lir"):
             raise ValueError(
                 f"compile_c(backend={backend!r}): expected 'loopy' or 'lir'"
+            )
+
+        if getattr(self, "_lir_schedule", None) is not None:
+            from loopty.backends.lir_lower import compile_lir_backed_schedule
+
+            return compile_lir_backed_schedule(
+                self,
+                target="c",
+                cache=True,
+                backend="lir" if backend == "lir" else None,
+                openmp=openmp,
+                native=native,
+                opt_level=opt_level,
+                extra_flags=extra_flags,
+                explicit_cc=explicit_cc,
+                strict_soundness=strict_soundness,
             )
 
         eff_strict = (
@@ -546,6 +541,7 @@ class _ScheduleCompileMixin:
                     from loopty.backends.c_isa_simd import compile_c_ozaki_fp64_gemm
 
                     basis = check_basis(self, checked_by_calls=False)
+                    refuse_refuted_basis(basis, context="C compilation")
                     ozaki = compile_c_ozaki_fp64_gemm(
                         lowering=c_ozaki,
                         native=True if native is None else bool(native),

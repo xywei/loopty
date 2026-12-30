@@ -653,11 +653,12 @@ def execute_lir_kernel(
 ) -> dict[str, Any]:
     """Execute a cached C kernel (LIR or Loopy) through its shared :class:`CallPlan`."""
     plan: CallPlan = kernel._call_plan
+    bounds_checker = getattr(kernel, "_bounds_checker", None)
 
     # 1. C Py_buffer fast path (known layout, ~3-4 us for 10 arrays!)
-    if fast_rc is None:
+    if fast_rc is None and bounds_checker is None:
         fast_rc = plan.try_fast_call(args, kwargs)
-    if fast_rc >= 0:
+    if fast_rc is not None and fast_rc >= 0:
         return _extract_outputs_from_args(kernel, args, kwargs)
 
     bound = kernel._bind_args(args, kwargs)
@@ -667,7 +668,7 @@ def execute_lir_kernel(
     )
 
     # Handle compiled entry-check failure from fast path (fail-closed!)
-    if fast_rc <= FAST_DISPATCH_EC_BASE:
+    if fast_rc is not None and fast_rc <= FAST_DISPATCH_EC_BASE:
         ec_code = -(fast_rc - FAST_DISPATCH_EC_BASE)
         buf_list = [unwrapped.get(nm) for nm in plan.buffer_names]
         handle_entry_check_failure(
@@ -777,6 +778,9 @@ def execute_lir_kernel(
                     kernel._written_names,
                 )
                 plan._record_value_check_runs()
+
+        if bounds_checker is not None:
+            bounds_checker.check(supplied, entry.sizes)
 
         # Assemble C args from cached scalars + fresh buffer pointers
         from loopty.backends.c_cache import _dummy_ptr
@@ -892,6 +896,19 @@ def execute_lir_kernel(
         )
         plan.register_fast_layout(new_entry, buf_arrays, key_scalar_vals, dummy_ptrs)
 
+    if bounds_checker is not None:
+        src_map = (
+            bound
+            if getattr(kernel, "_contract_uses_bound", False)
+            else contract_supplied
+        )
+        supplied_miss = {
+            pname: src_map[pname]
+            for pname in kernel._term_params
+            if pname in src_map
+        }
+        bounds_checker.check(supplied_miss, sizes)
+
     kernel._c_fn(*c_args)
     return outputs
 
@@ -970,7 +987,7 @@ def bind_lir_kernel(
 
     once_tokens = _once_tokens_for(kernel._contract, unwrapped)
 
-    return BoundCallPlan(
+    bound_plan = BoundCallPlan(
         kernel=kernel,
         call_plan=plan,
         lib=kernel._shared.lib,
@@ -991,3 +1008,24 @@ def bind_lir_kernel(
         slow_validator=_slow_validator,
         once_tokens=once_tokens,
     )
+    bounds_checker = getattr(kernel, "_bounds_checker", None)
+    if bounds_checker is not None:
+        from loopty.backends._runtime_bounds import CheckedBoundCallPlan
+
+        src_map = (
+            bound
+            if getattr(kernel, "_contract_uses_bound", False)
+            else contract_supplied
+        )
+        return CheckedBoundCallPlan(
+            bound_plan,
+            bounds_checker,
+            term_params=kernel._term_params,
+            bound_supplied={
+                pname: src_map[pname]
+                for pname in kernel._term_params
+                if pname in src_map
+            },
+            sizes=dict(sizes),
+        )
+    return bound_plan

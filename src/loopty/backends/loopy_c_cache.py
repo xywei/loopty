@@ -161,6 +161,7 @@ class CachedLoopyCKernel(_CachedCKernelMixin):
         readback_report: Any = None,
         plain_readback_report: Any = None,
         preset: Any = None,
+        bounds_checker: Any = None,
     ) -> None:
         self.name = name
         self.c_source = c_source
@@ -190,6 +191,7 @@ class CachedLoopyCKernel(_CachedCKernelMixin):
         self._const_values = dict(const_values or {})
         self._entry_check_artifact = entry_check_artifact
         self._max_layout_entries = int(max_layout_entries)
+        self._bounds_checker = bounds_checker
         self.call_count: int = 0
         self._c_param_names = frozenset(p.name for p in self._c_params)
         self._allowed_kw_names = (
@@ -278,6 +280,7 @@ class CachedLoopyCKernel(_CachedCKernelMixin):
             if (
                 self._call_plan._fast_plan is not None
                 and not self._call_plan._has_once_value_checks
+                and self._bounds_checker is None
             )
             else None
         )
@@ -321,6 +324,7 @@ class CachedLoopyCKernel(_CachedCKernelMixin):
             readback_report=self.readback_report,
             plain_readback_report=self.plain_readback_report,
             preset=self.preset,
+            bounds_checker=self._bounds_checker,
         )
 
     def _run_slow_validation(
@@ -645,7 +649,13 @@ def compile_loopy_c_cached(
     from loopty.backends.lower import allows_contraction
     from loopty.backends.native_c import _called, parse_c_entrypoint
     from loopty.ir.term import ArrType
-    from loopty.verify.decided import UndecidedBuild, basis_of, check_basis, strict
+    from loopty.verify.decided import (
+        UndecidedBuild,
+        basis_of,
+        check_basis,
+        refuse_refuted_basis,
+        strict,
+    )
     from loopty.verify.isl_reading import declining
     from loopty.verify.proof_gate import proof_gate
     from loopty.verify.refusal import naming_the_fix
@@ -730,6 +740,7 @@ def compile_loopy_c_cached(
                     readback_report=art["readback_report"],
                     plain_readback_report=art["plain_readback_report"],
                     preset=preset_record,
+                    bounds_checker=art.get("bounds_checker"),
                 )
 
     strict_ctx = (
@@ -751,6 +762,7 @@ def compile_loopy_c_cached(
                     strict_soundness=strict_soundness,
                 )
             except UndecidedBuild as exc:
+                refuse_refuted_basis(exc.basis, context="C compilation")
                 if not basis_of(schedule, checked_by_calls=True).open:
                     raise LoopyCCacheFallbackNeeded(
                         "runtime-checked in-bounds facts require Compiled runtime"
@@ -758,18 +770,7 @@ def compile_loopy_c_cached(
                 raise
             from lanky.ledger import Status
 
-            refuted_open = [f for f in basis.open if f.status is Status.REFUTED]
-            if refuted_open:
-                first = refuted_open[0]
-                kind_note = (
-                    "out-of-bounds array access"
-                    if first.kind == "in-bounds"
-                    else first.kind
-                )
-                raise ValueError(
-                    f"Refused C compilation for {basis.name!r}: {kind_note} "
-                    f"({first.statement}; {first.id})"
-                )
+            refuse_refuted_basis(basis, context="C compilation")
 
             raw_traced = getattr(schedule, "_traced", None)
             from loopty.ir.term import Term
@@ -882,6 +883,10 @@ def compile_loopy_c_cached(
         fp_contract=fp_contract,
     )
 
+    from loopty.backends._runtime_bounds import build_runtime_bounds_checker
+
+    bounds_checker = build_runtime_bounds_checker(schedule, basis)
+
     if artifact_key is not None:
         with _LOOPY_ARTIFACT_LOCK:
             _LOOPY_ARTIFACT_CACHE[artifact_key] = (
@@ -900,6 +905,7 @@ def compile_loopy_c_cached(
                     "readback_report": readback_report,
                     "plain_readback_report": plain_readback_report,
                     "fp_contract": fp_contract,
+                    "bounds_checker": bounds_checker,
                 },
             )
             _LOOPY_ARTIFACT_CACHE.move_to_end(artifact_key)
@@ -926,4 +932,5 @@ def compile_loopy_c_cached(
         readback_report=readback_report,
         plain_readback_report=plain_readback_report,
         preset=preset_record,
+        bounds_checker=bounds_checker,
     )
