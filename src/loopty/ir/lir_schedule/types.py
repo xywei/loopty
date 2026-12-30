@@ -23,6 +23,7 @@ from loopty.ir.lir import (
     LIRStmt,
     LIRStore,
     LIRType,
+    LIRVar,
 )
 from loopty.ir.region_lineage import (
     AFFINE_STATUS,
@@ -90,6 +91,111 @@ class LIRLiftError(ValueError):
 # ---------------------------------------------------------------------------
 
 
+_DISJOINT_KEYWORD_RE = re.compile(
+    r"\b(?:injective|bijective|disjoint|partition|permutation|nodup|pairwise)\b",
+    re.IGNORECASE,
+)
+_APP_EXPR_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\s*(?:\[|\()")
+_CURRIED_APP_INEQ_RE = re.compile(
+    r"\b([A-Za-z_][A-Za-z0-9_]*)\s+[A-Za-z_][A-Za-z0-9_]*\s*(?:!=|≠)\s*\1\s+[A-Za-z_][A-Za-z0-9_]*"
+)
+_IDENT_TOKEN_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
+
+
+def _split_sequent(stmt: str) -> tuple[set[str], str]:
+    """Split a Lanky sequent ``ctx |- goal`` into ``(context_binders, goal)``."""
+    for sep in ("|-", "⊢"):
+        if sep in stmt:
+            ctx, goal = stmt.split(sep, 1)
+            binders = set(re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*:", ctx))
+            return binders, goal.strip()
+    return set(), stmt.strip()
+
+
+def _statement_expresses_disjoint_writes(witness: Any) -> bool:
+    """Return True iff ``witness`` actually states a disjoint-write / injectivity claim.
+
+    Prevents unrelated proved theorems (e.g. ``n + 1 > n``) from being stamped
+    as ``"Lean-proved"`` or ``"ISL-decided"`` witnesses for disjoint writes.
+    """
+    stmt = str(getattr(witness, "statement", "") or "").strip()
+    if not stmt:
+        return False
+    ctx_binders, goal = _split_sequent(stmt)
+    if not goal:
+        return False
+    for m in _DISJOINT_KEYWORD_RE.finditer(goal):
+        if m.group(0) not in ctx_binders:
+            return True
+    ineq_count = goal.count("!=") + goal.count("≠")
+    if ineq_count >= 2 and (
+        _APP_EXPR_RE.search(goal) or _CURRIED_APP_INEQ_RE.search(goal)
+    ):
+        return True
+    return False
+
+
+def collect_index_symbols(expr: LIRExpr, loop_var: str) -> set[str]:
+    """Collect indirect buffer names and non-loop symbols referenced in an index."""
+    from dataclasses import fields, is_dataclass
+
+    syms: set[str] = set()
+    stack: list[Any] = [expr]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, LIRLoad):
+            syms.add(cur.buffer)
+            stack.extend(cur.indices)
+        elif isinstance(cur, LIRVar):
+            if cur.name != loop_var:
+                syms.add(cur.name)
+        elif isinstance(cur, (tuple, list)):
+            stack.extend(cur)
+        elif is_dataclass(cur):
+            for f in fields(cur):
+                val = getattr(cur, f.name)
+                if isinstance(val, (tuple, list)) or is_dataclass(val):
+                    stack.append(val)
+    return syms
+
+
+def verify_contract_witness_for_loop(
+    contract: DisjointWriteContract,
+    loop_var: str,
+    unproved_buffers: Mapping[str, str],
+    unproved_index_symbols: Mapping[str, set[str]],
+    *,
+    context: str,
+) -> None:
+    """Verify that a certified contract witness actually matches the loop's writes.
+
+    For ``"Lean-proved"`` / ``"ISL-decided"`` contracts, refuses any witness
+    whose proved statement does not express a disjoint-write obligation or does
+    not reference every unproved buffer (or one of its indirect index symbols).
+    """
+    if contract.evidence not in ("Lean-proved", "ISL-decided"):
+        return
+    if contract.witness is None or not _statement_expresses_disjoint_writes(
+        contract.witness
+    ):
+        raise LIRTransformError(
+            f"{context}: contract claims {contract.evidence!r} without a witness "
+            "stating a disjoint-write/injectivity obligation"
+        )
+    witness_stmt = str(getattr(contract.witness, "statement", "") or "").strip()
+    _ctx_binders, witness_goal = _split_sequent(witness_stmt)
+    witness_idents = set(_IDENT_TOKEN_RE.findall(witness_goal))
+    for buf in sorted(unproved_buffers):
+        expected = {buf} | set(unproved_index_symbols.get(buf, ()))
+        if not (witness_idents & expected):
+            raise LIRTransformError(
+                f"{context}: {contract.evidence!r} witness ({witness_stmt!r}) "
+                f"does not match the disjoint-write obligation for buffer "
+                f"{buf!r} across loop {loop_var!r} (expected witness to "
+                f"reference one of {sorted(expected)})"
+            )
+
+
 def _infer_witness_evidence(witness: Any) -> str:
     """Validate an optional witness (e.g. lanky Fact/Claim/Theorem) and classify it."""
     if witness is None:
@@ -105,12 +211,14 @@ def _infer_witness_evidence(witness: Any) -> str:
         )
     if status_name in ("CERTIFIED", "PROVED") or status_val in ("certified", "proved"):
         decided_by = str(getattr(witness, "decided_by", "") or "").lower()
-        if "lean" in decided_by or status_name == "CERTIFIED":
+        if ("lean" in decided_by or status_name == "CERTIFIED") and (
+            _statement_expresses_disjoint_writes(witness)
+        ):
             return "Lean-proved"
         return "Lanky-contract"
     if status_name == "DECIDED" or status_val == "decided":
         decided_by = str(getattr(witness, "decided_by", "") or "").lower()
-        if "isl" in decided_by:
+        if "isl" in decided_by and _statement_expresses_disjoint_writes(witness):
             return "ISL-decided"
         return "Lanky-contract"
     return "Lanky-contract"
@@ -150,6 +258,15 @@ class DisjointWriteContract:
             if self.evidence == "Lanky-contract":
                 object.__setattr__(self, "evidence", inferred)
         if self.evidence == "Lean-proved" and inferred != "Lean-proved":
+            if self.witness is not None and not _statement_expresses_disjoint_writes(
+                self.witness
+            ):
+                w_stmt = getattr(self.witness, "statement", repr(self.witness))
+                raise LIRTransformError(
+                    "DisjointWriteContract cannot claim evidence='Lean-proved': "
+                    f"witness statement ({w_stmt!r}) does not express a "
+                    "disjoint-write/injectivity obligation"
+                )
             raise LIRTransformError(
                 "DisjointWriteContract cannot claim evidence='Lean-proved' "
                 "without a certified Lean witness (pass a certified lanky.Fact "
@@ -159,6 +276,15 @@ class DisjointWriteContract:
             "ISL-decided",
             "Lean-proved",
         ):
+            if self.witness is not None and not _statement_expresses_disjoint_writes(
+                self.witness
+            ):
+                w_stmt = getattr(self.witness, "statement", repr(self.witness))
+                raise LIRTransformError(
+                    "DisjointWriteContract cannot claim evidence='ISL-decided': "
+                    f"witness statement ({w_stmt!r}) does not express a "
+                    "disjoint-write/injectivity obligation"
+                )
             raise LIRTransformError(
                 "DisjointWriteContract cannot claim evidence='ISL-decided' "
                 "without an ISL-decided witness (use evidence='Lanky-contract')"

@@ -162,6 +162,11 @@ class Claim:
         sized = [
             Comparison(Var(name), ">=", 0) for name in scalars if name in self.sizes
         ]
+        if self.term is not None:
+            scalar_set = frozenset(scalars)
+            for ext_expr, _ext_text, fnames in flow.extent_constraints(self.term):
+                if fnames <= scalar_set:
+                    sized.append(Comparison(ext_expr, ">=", 0))
         # each hypothesis once, conjunct by conjunct, ``x >= 0`` and ``0 <= x``
         # as one, and a size's non-negativity left out of the goal, where a
         # cell set repeats it

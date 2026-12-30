@@ -41,7 +41,13 @@ from .analysis import (
     _replace_slice_at_path,
     _resolve_single_loop,
 )
-from .types import DisjointWriteContract, LIRTransformError, LIRTransformRecord
+from .types import (
+    DisjointWriteContract,
+    LIRTransformError,
+    LIRTransformRecord,
+    collect_index_symbols,
+    verify_contract_witness_for_loop,
+)
 
 
 def _foreign_call_arg_deps(
@@ -663,6 +669,37 @@ class _ParallelAndMultilayerMixin:
                         f"{list(contract.buffers)} but leaves unproved write(s) on "
                         f"{sorted(uncovered)}"
                     )
+            unproved_index_syms: dict[str, set[str]] = {
+                b: set() for b in unproved_buffers
+            }
+            for st in eff.stores:
+                if st.buffer in unproved_index_syms:
+                    for ix in st.indices:
+                        unproved_index_syms[st.buffer].update(
+                            collect_index_symbols(ix, iv)
+                        )
+            for fc in eff.foreign_calls:
+                for fparam, arg in zip(fc.spec.params, fc.args, strict=False):
+                    if not fparam.is_buffer or not fparam.is_written:
+                        continue
+                    if isinstance(arg, LIRBufferSlice) and (
+                        arg.buffer in unproved_index_syms
+                    ):
+                        for ix in arg.indices:
+                            unproved_index_syms[arg.buffer].update(
+                                collect_index_symbols(ix, iv)
+                            )
+                        if arg.offset is not None:
+                            unproved_index_syms[arg.buffer].update(
+                                collect_index_symbols(arg.offset, iv)
+                            )
+            verify_contract_witness_for_loop(
+                contract,
+                iv,
+                unproved_buffers,
+                unproved_index_syms,
+                context=f"parallelize_disjoint({loop!r})",
+            )
             evidence = contract.evidence
             used_contract = contract
             details = f"parallelized {iv!r} under contract: {contract.statement}"

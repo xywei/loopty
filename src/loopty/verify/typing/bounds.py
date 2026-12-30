@@ -406,8 +406,12 @@ def in_bounds_facts(
                             part = reached.union(part).coalesce()
                         reached = part
                     reached, cells = _align_both(reached, described)
-                    reached = flow.assume_sizes(reached, sizes)
-                    cells = flow.assume_sizes(cells, sizes)
+                    reached = flow.assume_extents(
+                        flow.assume_sizes(reached, sizes), term
+                    )
+                    cells = flow.assume_extents(
+                        flow.assume_sizes(cells, sizes), term
+                    )
             except Exception as exc:  # noqa: BLE001 - an unstatable rule is ASSUMED
                 facts.append(
                     Fact(
@@ -709,8 +713,8 @@ def _mixed_fact(
         relation = flow.access_relation(inames, domain, kept)
         described = flow.cell_set(virtual, kept, reflections=term.reflections)
         reached, cells = _align_both(relation.range(), described)
-        reached = flow.assume_sizes(reached, sizes)
-        cells = flow.assume_sizes(cells, sizes)
+        reached = flow.assume_extents(flow.assume_sizes(reached, sizes), term)
+        cells = flow.assume_extents(flow.assume_sizes(cells, sizes), term)
     except Exception:  # noqa: BLE001 - left to the rules after this one
         return None
     reason = ", ".join(said for _axis, _bound, said in typed)
@@ -863,8 +867,8 @@ def _offset_fact(
         )
         described = flow.cell_set(arrtype, place_indices, reflections=term.reflections)
         reached, cells = _align_both(relation.range(), described)
-        reached = flow.assume_sizes(reached, sizes)
-        cells = flow.assume_sizes(cells, sizes)
+        reached = flow.assume_extents(flow.assume_sizes(reached, sizes), term)
+        cells = flow.assume_extents(flow.assume_sizes(cells, sizes), term)
         if not reached.is_bounded():
             return None
         known = {

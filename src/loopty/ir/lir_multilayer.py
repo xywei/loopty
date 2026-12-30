@@ -292,6 +292,11 @@ def apply_schedule_dynamic(
             f"(write-disjoint on {sorted(proved_axis)})"
         )
     elif contract is not None:
+        from loopty.ir.lir_schedule.types import (
+            collect_index_symbols,
+            verify_contract_witness_for_loop,
+        )
+
         if not isinstance(contract, DisjointWriteContract):
             raise LIRTransformError(
                 f"schedule_dynamic({target_label!r}): contract must be a "
@@ -309,6 +314,20 @@ def apply_schedule_dynamic(
                     f"schedule_dynamic({target_label!r}): contract covers "
                     f"{list(contract.buffers)} but leaves unproved {sorted(uncovered)}"
                 )
+        unproved_index_syms: dict[str, set[str]] = {b: set() for b in unproved}
+        for st in eff.stores:
+            if st.buffer in unproved_index_syms:
+                for ix in st.indices:
+                    unproved_index_syms[st.buffer].update(
+                        collect_index_symbols(ix, iv)
+                    )
+        verify_contract_witness_for_loop(
+            contract,
+            iv,
+            unproved,
+            unproved_index_syms,
+            context=f"schedule_dynamic({target_label!r})",
+        )
         evidence, used_contract = contract.evidence, contract
         details = (
             f"scheduled {iv!r} with policy={policy!r}{chunk_txt} under contract: "

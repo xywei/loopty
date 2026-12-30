@@ -122,8 +122,8 @@ def _call_facts(
             described = flow.cell_set(virtual, prefix, reflections=term.reflections)
             reached, cells = _align_both(relation.range(), described)
             sizes = flow.size_names(term)
-            reached = flow.assume_sizes(reached, sizes)
-            cells = flow.assume_sizes(cells, sizes)
+            reached = flow.assume_extents(flow.assume_sizes(reached, sizes), term)
+            cells = flow.assume_extents(flow.assume_sizes(cells, sizes), term)
         except Exception as exc:  # noqa: BLE001 - an unstatable rule is ASSUMED
             why = _unasked(
                 exc,
