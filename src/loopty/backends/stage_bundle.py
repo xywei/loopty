@@ -625,7 +625,7 @@ class StageBundle:
                     isa_tag=shared.isa_tag,
                     load_time_ms=shared.load_time_ms,
                 )
-                handles[entry.export_name] = CachedLIRCKernel(
+                handle = CachedLIRCKernel(
                     name=entry.export_name,
                     lir_kernel=entry.lir_kernel,
                     c_source=full_c_source,
@@ -641,6 +641,11 @@ class StageBundle:
                     evidence=entry.evidence,
                     callees=entry.callees,
                 )
+                if entry.size_hints:
+                    handle._size_hints = dict(entry.size_hints)
+                if entry.ragged_offsets_map:
+                    handle._ragged_offsets_map = dict(entry.ragged_offsets_map)
+                handles[entry.export_name] = handle
             elif entry.kind == "foreign" and entry.foreign_spec is not None:
                 ck_name, call_name, bnames, snames, i64n, f64n = foreign_meta_by_name[
                     entry.export_name

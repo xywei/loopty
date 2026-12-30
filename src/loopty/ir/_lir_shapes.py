@@ -186,14 +186,110 @@ def _eval_ast_int(node: ast.AST, sizes: Mapping[str, int]) -> int | None:
     return None
 
 
+def _collect_lir_expr_vars(expr: Any) -> set[str]:
+    from loopty.ir.lir import LIRBinary, LIRCast, LIRSelect, LIRUnary, LIRVar
+
+    if isinstance(expr, LIRVar):
+        return {expr.name}
+    if isinstance(expr, LIRCast):
+        return _collect_lir_expr_vars(expr.expr)
+    if isinstance(expr, LIRUnary):
+        return _collect_lir_expr_vars(expr.operand)
+    if isinstance(expr, LIRBinary):
+        return _collect_lir_expr_vars(expr.left) | _collect_lir_expr_vars(expr.right)
+    if isinstance(expr, LIRSelect):
+        return (
+            _collect_lir_expr_vars(expr.cond)
+            | _collect_lir_expr_vars(expr.then_val)
+            | _collect_lir_expr_vars(expr.else_val)
+        )
+    if isinstance(expr, str):
+        text = expr.strip()
+        if not text:
+            return set()
+        try:
+            node = ast.parse(text, mode="eval").body
+        except SyntaxError:
+            return set()
+        return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+    return set()
+
+
+def _is_ragged_value(arr: Any) -> bool:
+    """Return True if ``arr`` is a ``Rows`` or ragged ``Arr`` wrapper."""
+    if getattr(arr, "is_ragged", False):
+        return True
+    cls = type(arr)
+    return cls.__name__ == "Rows" and hasattr(arr, "values") and hasattr(arr, "offsets")
+
+
+def _flat_ragged_values(arr: Any) -> Any:
+    """Return the underlying 1D flat values ndarray for ``Rows`` or ragged ``Arr``."""
+    if getattr(arr, "is_ragged", False):
+        raw = getattr(arr, "_values", None)
+        if raw is not None:
+            return raw
+    if hasattr(arr, "values") and hasattr(arr, "offsets"):
+        vals = arr.values
+        if vals is not None:
+            return vals
+    return arr
+
+
+def _solve_linear_axes_fixpoint(
+    lir_params: Sequence[Any],
+    bound: Mapping[str, Any],
+    sizes: dict[str, int],
+) -> None:
+    """Iteratively solve single-unknown linear axis expressions into ``sizes``."""
+    changed = True
+    while changed:
+        changed = False
+        for p in lir_params:
+            if not p.is_buffer or p.name not in bound:
+                continue
+            arr = bound[p.name]
+            if _is_ragged_value(arr):
+                continue
+            shape = getattr(arr, "shape", None)
+            if shape is None:
+                continue
+            for ax, dim_expr in enumerate(p.shape):
+                if ax >= len(shape):
+                    continue
+                unknown = _collect_lir_expr_vars(dim_expr) - set(sizes)
+                if len(unknown) != 1:
+                    continue
+                (sym,) = unknown
+                v0 = eval_lir_shape_expr(dim_expr, {**sizes, sym: 0})
+                v1 = eval_lir_shape_expr(dim_expr, {**sizes, sym: 1})
+                v2 = eval_lir_shape_expr(dim_expr, {**sizes, sym: 2})
+                if v0 is None or v1 is None or v2 is None:
+                    continue
+                slope = v1 - v0
+                if slope == 0 or (v2 - v1) != slope:
+                    continue
+                dim_val = int(shape[ax])
+                if (dim_val - v0) % slope != 0:
+                    continue
+                inferred = (dim_val - v0) // slope
+                sizes[sym] = inferred
+                changed = True
+
+
 def solve_lir_symbolic_sizes(
     lir_params: Sequence[Any],
     bound: Mapping[str, Any],
+    *,
+    size_hints: Mapping[str, int] | None = None,
 ) -> dict[str, int]:
     """Infer implicit symbolic integer size parameters from NumPy buffer shapes.
 
     Explicitly supplied scalar integer parameters always take precedence over
     buffer-inferred sizes so downstream shape validation catches mismatches.
+    Optional ``size_hints`` (e.g. from ``Schedule(..., sizes={'par': 0})``)
+    fill in any size parameters not uniquely determined by buffer shapes alone
+    and never override explicitly supplied or shape-inferred sizes.
     """
     from loopty.ir.lir import LIRBinary, LIRConst, LIRVar
 
@@ -212,6 +308,8 @@ def solve_lir_symbolic_sizes(
         if not p.is_buffer or p.name not in bound:
             continue
         arr = bound[p.name]
+        if _is_ragged_value(arr):
+            continue
         shape = getattr(arr, "shape", None)
         if shape is None:
             continue
@@ -231,6 +329,8 @@ def solve_lir_symbolic_sizes(
         if not p.is_buffer or p.name not in bound:
             continue
         arr = bound[p.name]
+        if _is_ragged_value(arr):
+            continue
         shape = getattr(arr, "shape", None)
         if shape is None:
             continue
@@ -260,6 +360,21 @@ def solve_lir_symbolic_sizes(
                         off = int(num_s)
                         inferred = dim_val - off if sign == "+" else dim_val + off
                         sizes.setdefault(sym, inferred)
+
+    # Pass 3: iterative elimination for multi-variable linear axes (e.g. `2*qo + par`).
+    _solve_linear_axes_fixpoint(lir_params, bound, sizes)
+
+    # Pass 4: fill remaining undetermined sizes from Schedule size hints, then
+    # re-run linear elimination so coupled sizes (e.g. `qo` from `qo + par`) solve.
+    if size_hints:
+        added_hint = False
+        for k, v in size_hints.items():
+            if k not in sizes and not isinstance(v, bool):
+                with contextlib.suppress(TypeError, ValueError):
+                    sizes[k] = int(v)
+                    added_hint = True
+        if added_hint:
+            _solve_linear_axes_fixpoint(lir_params, bound, sizes)
     return sizes
 
 
@@ -268,16 +383,35 @@ def validate_lir_buffer_shapes(
     lir_params: Sequence[Any],
     bound: Mapping[str, Any],
     sizes: Mapping[str, int],
+    *,
+    ragged_buffers: Sequence[str] | frozenset[str] | set[str] = (),
 ) -> None:
     """Validate every buffer parameter's ``ndim`` and per-axis extents before C call.
 
     Raises :class:`ValueError` on any rank mismatch, negative resolved extent,
     or axis length differing from the bound/inferred symbolic shape expression.
+    Ragged buffer parameters (``Rows`` / ragged ``Arr`` / names in
+    ``ragged_buffers``) are validated as 1D flat value storage while leaving
+    row-length and offset consistency to ``CallContract`` / ``ragged_arguments``.
     """
+    ragged_set = frozenset(ragged_buffers)
     for p in lir_params:
         if not p.is_buffer or p.name not in bound:
             continue
         arr = bound[p.name]
+        is_ragged = (p.name in ragged_set) or _is_ragged_value(arr)
+        if is_ragged:
+            flat_vals = _flat_ragged_values(arr)
+            shape = getattr(flat_vals, "shape", None)
+            if shape is None:
+                continue
+            if len(shape) != 1:
+                raise ValueError(
+                    f"{kernel_name}(): shape mismatch for ragged buffer {p.name!r}: "
+                    f"got {len(shape)} dimension(s) (shape {tuple(shape)}), "
+                    "expected 1"
+                )
+            continue
         shape = getattr(arr, "shape", None)
         if shape is None:
             continue

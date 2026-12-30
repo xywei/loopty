@@ -821,10 +821,15 @@ def compile_loopy_c_cached(
 
     entry_name, c_params = parse_c_entrypoint(c_source)
     user_param_set = set(term.param_names)
+    known_scalar_set = user_param_set | set(term.sizes)
     for cp in c_params:
         if cp.is_pointer and cp.name not in user_param_set:
             raise LoopyCCacheFallbackNeeded(
                 f"Promoted temporary buffer {cp.name!r} uses Compiled runtime"
+            )
+        if not cp.is_pointer and cp.name not in known_scalar_set:
+            raise LoopyCCacheFallbackNeeded(
+                f"Synthetic scalar parameter {cp.name!r} uses Compiled runtime"
             )
 
     readback_report: Any = None

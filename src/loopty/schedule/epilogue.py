@@ -124,6 +124,14 @@ def _arrspec_to_arrtype(spec: ArrSpec, term: Term, caller: str) -> ArrType:
     )
 
 
+def _is_axis_dtype_pair(spec: Any) -> bool:
+    """Return True for ``(axis_spec, dtype)`` pairs, False for 2-axis int tuples."""
+    if not (isinstance(spec, tuple) and len(spec) == 2):
+        return False
+    dt_raw = spec[1]
+    return not (isinstance(dt_raw, int) and not isinstance(dt_raw, bool))
+
+
 def _resolve_extra_param(
     pname: str,
     spec: Any,
@@ -146,7 +154,7 @@ def _resolve_extra_param(
                     f"{caller}: existing array {pname!r} has rank {etyp.ndim} != "
                     f"{ref_type.ndim}; pass an explicit axis specification"
                 )
-            if isinstance(spec, tuple) and len(spec) == 2:
+            if _is_axis_dtype_pair(spec):
                 return None, _normalize_axes(spec[0], ref_type.ndim, caller)
             return None, _normalize_axes(spec, ref_type.ndim, caller)
         return None, None
@@ -173,7 +181,7 @@ def _resolve_extra_param(
             f"{caller}: extra_params[{pname!r}] has shape {at.axes}, which cannot be "
             f"unambiguously matched to {ref_type.axes}; pass (axis, dtype) instead"
         )
-    if isinstance(spec, tuple) and len(spec) == 2:
+    if _is_axis_dtype_pair(spec):
         axis_spec, dt_raw = spec
         dt = normalize_dtype(dt_raw) if dt_raw is not None else default_dt
         axes = _normalize_axes(axis_spec, ref_type.ndim, caller)
@@ -285,15 +293,16 @@ def _discharge_and_wrap(
     provenance: Mapping[str, Any],
 ) -> Schedule:
     """Verify ISL obligations on ``new_term``, wrap as ``Schedule``, and replay."""
-    from loopty.verify.typing import decided_facts
+    from loopty.verify.typing import build_facts, decided_facts
 
-    facts = decided_facts(new_term)
+    assumed = tuple(getattr(schedule, "_assumptions", ()) or ())
+    facts = build_facts(new_term, assumed) if assumed else decided_facts(new_term)
     refuted = [f for f in facts if f.status is Status.REFUTED]
     if refuted:
         details = "; ".join(f"{f.id}: {f.statement}" for f in refuted)
         raise IllegalCast(f"{text} produced refuted ISL obligation(s): {details}")
 
-    rewrites.derived(new_term, schedule._term, text)
+    rewrites.derived(new_term, schedule._term, text, assumed=assumed)
     origin_qual = getattr(
         schedule._source,
         "qualname",
@@ -313,8 +322,23 @@ def _discharge_and_wrap(
     )
     replay_steps = schedule._steps[skip:]
     replay_at = schedule._steps_at[skip:]
+    prior_assumes = [
+        (st, at)
+        for st, at in zip(
+            schedule._steps[:skip], schedule._steps_at[:skip], strict=False
+        )
+        if st[0] == "assume"
+    ]
 
     out = rewrites.scheduled(schedule, new_kernel)
+    out._first_source = schedule._first_source
+    out._made_at = schedule._made_at
+    if prior_assumes:
+        out = _replaying(
+            out,
+            [st for st, _ in prior_assumes],
+            [at for _, at in prior_assumes],
+        )
     # Preserve loop handles from the source schedule (including batch axes
     # whose original entries may have been split into _Gone before replay).
     for binder in schedule._term.binders:
@@ -350,7 +374,17 @@ def _discharge_and_wrap(
     out._steps = (*schedule._steps[:skip], recipe)
     out._steps_at = (*schedule._steps_at[:skip], _called_at())
     out._term_steps = out._source_steps = len(out._steps)
-    out._facts = (*schedule._facts, fact)
+    # Exclude facts for steps that will be replayed below so replayed assumes
+    # do not duplicate assumption facts on `out._facts`.
+    replayed_assumption_ids = (
+        set(schedule._assumption_ids[len(prior_assumes) :])
+        if any(st[0] == "assume" for st in replay_steps)
+        else set()
+    )
+    kept_facts = tuple(
+        f for f in schedule._facts if f.id not in replayed_assumption_ids
+    )
+    out._facts = (*kept_facts, fact)
 
     if replay_steps:
         out = _replaying(out, replay_steps, replay_at)
