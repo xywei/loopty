@@ -180,6 +180,8 @@ def emit_c_helper_defs(helpers: set[str]) -> list[str]:
     if "heap_alloc" in helpers:
         lines.extend(
             [
+                "#ifndef LOOPTY_HEAP_ALLOC_HELPERS_DEFINED",
+                "#define LOOPTY_HEAP_ALLOC_HELPERS_DEFINED",
                 "static inline size_t loopty_dim_to_size(int64_t dim) {",
                 "    return dim > 0 ? (size_t)dim : (size_t)0;",
                 "}",
@@ -201,6 +203,7 @@ def emit_c_helper_defs(helpers: set[str]) -> list[str]:
                 "    }",
                 "    return ptr;",
                 "}",
+                "#endif",
                 "",
             ]
         )

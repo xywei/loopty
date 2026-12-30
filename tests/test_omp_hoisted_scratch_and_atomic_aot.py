@@ -863,3 +863,64 @@ def test_aot_failed_rebuild_preserves_existing_valid_artifacts(tmp_path: Path) -
     out = np.zeros_like(x)
     loaded["good_k"](x=x, out=out)
     assert np.allclose(out, 3.0 * x)
+
+
+def test_aot_build_library_multiple_dynamic_alloc_kernels_no_redef(
+    tmp_path: Path,
+) -> None:
+    """Bundling >=2 dynamic-scratch kernels in build_library compiles without redef."""
+    T, M = dims("T M")
+
+    @kernel
+    def dyn_kernel_a(
+        x: Arr[Fin[T], Fin[M], Real],
+        out: Arr[Fin[T], Fin[M], Real],
+    ) -> None:
+        for ta in Fin[T]:
+            buf = scratch(Fin[M], Real)
+            for m in Fin[M]:
+                buf[m] = x[ta, m] * 2.0
+            for m in Fin[M]:
+                out[ta, m] = buf[m] + buf[M - 1 - m]
+
+    @kernel
+    def dyn_kernel_b(
+        x: Arr[Fin[T], Fin[M], Real],
+        out: Arr[Fin[T], Fin[M], Real],
+    ) -> None:
+        for ta in Fin[T]:
+            buf = scratch(Fin[M], Real)
+            for m in Fin[M]:
+                buf[m] = x[ta, m] - 1.5
+            for m in Fin[M]:
+                out[ta, m] = buf[m] * buf[M - 1 - m]
+
+    art = build_library(
+        {
+            "dyn_a": Schedule(dyn_kernel_a, target="c").parallelize(dyn_kernel_a.ta),
+            "dyn_b": Schedule(dyn_kernel_b, target="c").parallelize(dyn_kernel_b.ta),
+        },
+        tmp_path / "multi_dyn_aot",
+        name="multi_dyn_lib",
+        openmp=True,
+        march_native=False,
+        build_shared=True,
+        build_static=False,
+    )
+    assert art.shared_lib_path is not None
+    assert art.source_path is not None
+    c_src = art.source_path.read_text(encoding="utf-8")
+    assert "#ifndef LOOPTY_HEAP_ALLOC_HELPERS_DEFINED" in c_src
+
+    lib = AOTLibrary.load(art.shared_lib_path, verify_sha256=True)
+    rng = np.random.default_rng(11)
+    x = rng.standard_normal((16, 32))
+    out_a = np.full_like(x, np.nan)
+    out_b = np.full_like(x, np.nan)
+    lib["dyn_a"](x=x, out=out_a)
+    lib["dyn_b"](x=x, out=out_b)
+    exp_a = 2.0 * x + 2.0 * x[:, ::-1]
+    exp_b = (x - 1.5) * (x[:, ::-1] - 1.5)
+    assert np.allclose(out_a, exp_a, atol=1e-13)
+    assert np.allclose(out_b, exp_b, atol=1e-13)
+
