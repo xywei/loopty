@@ -283,7 +283,7 @@ def _extract_fast_checks(
 class RuntimeBoundsChecker:
     """Validates undecided array subscript bounds at call time before C execution."""
 
-    __slots__ = ("_fast_checks", "_term", "_term_name", "_written")
+    __slots__ = ("_fast_checks", "_term", "_term_name", "_vec_plan", "_written")
 
     def __init__(
         self,
@@ -291,12 +291,14 @@ class RuntimeBoundsChecker:
         fast_checks: tuple[FastIndirectCheck, ...] | None,
         *,
         term_name: str | None = None,
+        vec_plan: Any | None = None,
     ) -> None:
         self._term = term
         self._term_name = (
             term_name if term_name is not None else getattr(term, "name", "kernel")
         )
         self._fast_checks = fast_checks
+        self._vec_plan = vec_plan
         self._written = (
             frozenset(stmt.assignee.array for stmt in term.stmts)
             if term is not None
@@ -375,6 +377,14 @@ class RuntimeBoundsChecker:
                         f"of bounds for axis {chk.axis} with size {bound}"
                     )
             return
+        if self._vec_plan is not None:
+            from loopty.backends._runtime_bounds_vec import NeedConcreteFallback
+
+            try:
+                self._vec_plan.check(supplied, sizes)
+                return
+            except NeedConcreteFallback:
+                pass
         self._check_concrete(supplied, sizes)
 
     def _check_concrete(
@@ -422,7 +432,12 @@ def build_runtime_bounds_checker(
         f for f in basis.open if getattr(f, "kind", None) == "in-bounds"
     )
     fast_checks = _extract_fast_checks(term, open_in_bounds)
-    return RuntimeBoundsChecker(term, fast_checks)
+    vec_plan = None
+    if fast_checks is None:
+        from loopty.backends._runtime_bounds_vec import extract_vectorized_checks
+
+        vec_plan = extract_vectorized_checks(term, open_in_bounds)
+    return RuntimeBoundsChecker(term, fast_checks, vec_plan=vec_plan)
 
 
 class CheckedBoundCallPlan:
