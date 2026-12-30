@@ -122,8 +122,10 @@ def _lir_uses_complex(kernel: LIRKernel) -> bool:
                     or _stmts_have_complex(st.else_body)
                 ):
                     return True
-            elif hasattr(st, "body") and _stmts_have_complex(st.body):
-                return True
+            else:
+                nested_body = getattr(st, "body", None)
+                if nested_body is not None and _stmts_have_complex(nested_body):
+                    return True
         return False
 
     return _stmts_have_complex(kernel.body)

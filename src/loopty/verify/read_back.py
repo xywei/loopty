@@ -45,11 +45,14 @@ from loopty.verify._read_back_helpers import (
     _example,
     _function_uses_float,
     _inside,
+    _int_minmax_operands,
     _narrows,
     _negated,
     _one_value,
     _parts,
+    _signed_abs_bittrick_arg,
     _typed,
+    _unwrap_wide_int_helper_cast,
     _used_names_in_function,
 )
 from loopty.verify.named import as_isl_set
@@ -459,7 +462,9 @@ class _Scheduled:
         for kind, op in _PAIRS:
             if isinstance(node, kind):
                 out = chain(op, (node.numerator, node.denominator))
-                if (op == "/") == (out.type in c.RANGES):
+                if op == "/" and out.type in c.RANGES:
+                    raise _NotTaken(f"{node} in {out.type}")
+                if op in ("//", "mod") and out.type not in (*c.RANGES, *_REAL):
                     raise _NotTaken(f"{node} in {out.type}")
                 return out
         if isinstance(node, LEFT_SHIFT_TYPES | RIGHT_SHIFT_TYPES):
@@ -547,6 +552,14 @@ class _Scheduled:
         called = node.function
         known = self.unit.callables_table.get(called.name)
         name = getattr(known, "name_in_target", None) or called.name
+        if (
+            len(args) == 2
+            and name.startswith(("lpy_min_", "lpy_max_"))
+            and (int_kind := name[len("lpy_min_") :]) in c.RANGES
+        ):
+            lhs, rhs = c.convert(args[0], int_kind), c.convert(args[1], int_kind)
+            cmp_op = "<" if name.startswith("lpy_min_") else ">"
+            return c.Choice(int_kind, c.binary(cmp_op, lhs, rhs), lhs, rhs)
         library = c.library(_CALLED.get(name, name))
         if library is None:
             raise _NotTaken(f"the function {name}")
@@ -1345,6 +1358,30 @@ class _Comparison:
                 return False
 
         a, b = _negated(a), _negated(b)
+        ua = _unwrap_wide_int_helper_cast(a)
+        ub = _unwrap_wide_int_helper_cast(b)
+        if ua is not None or ub is not None:
+            if same(ua if ua is not None else a, ub if ub is not None else b):
+                return True
+        if (
+            isinstance(a, c.Call)
+            and a.name == "abs"
+            and a.type == b.type
+            and (abs_arg := _signed_abs_bittrick_arg(b)) is not None
+            and same(a.args[0], abs_arg)
+        ):
+            return True
+        if (
+            (mm_a := _int_minmax_operands(a)) is not None
+            and (mm_b := _int_minmax_operands(b)) is not None
+            and a.type == b.type
+            and mm_a[0] == mm_b[0]
+            and (
+                (same(mm_a[1], mm_b[1]) and same(mm_a[2], mm_b[2]))
+                or (same(mm_a[1], mm_b[2]) and same(mm_a[2], mm_b[1]))
+            )
+        ):
+            return True
         if isinstance(b, c.Op) and b.op == "**" and self.power(a, b, same):
             return True
         if (

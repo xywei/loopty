@@ -420,7 +420,9 @@ static inline void *loopty_heap_alloc(size_t count, size_t elem_size) {
 }
 """
 
-_CANONICAL_HEAP_ALLOC_TOKENS: tuple[str, ...] = ()
+_CANONICAL_HEAP_ALLOC_TOKENS: tuple[str, ...] = tuple(
+    m.group() for m in _TOKEN_RE.finditer(_CANONICAL_HEAP_ALLOC_SOURCE)
+)
 
 _CANONICAL_HELPER_TOKENS.update(
     {
@@ -431,11 +433,6 @@ _CANONICAL_HELPER_TOKENS.update(
 
 
 def _canonical_heap_alloc_tokens() -> tuple[str, ...]:
-    global _CANONICAL_HEAP_ALLOC_TOKENS
-    if not _CANONICAL_HEAP_ALLOC_TOKENS:
-        _CANONICAL_HEAP_ALLOC_TOKENS = tuple(
-            m.group() for m in _TOKEN_RE.finditer(_CANONICAL_HEAP_ALLOC_SOURCE)
-        )
     return _CANONICAL_HEAP_ALLOC_TOKENS
 
 
