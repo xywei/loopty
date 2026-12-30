@@ -96,7 +96,11 @@ def detect_c_ozaki_fp64_gemm(
     if len(term.stmts) != 1:
         return None
     stmt = term.stmts[0]
-    if stmt.guard is not None or len(stmt.inames) not in (2, 3):
+    if (
+        getattr(stmt, "kind", "assign") != "assign"
+        or stmt.guard is not None
+        or len(stmt.inames) not in (2, 3)
+    ):
         return None
     if not isinstance(stmt.expr, Reduction):
         return None
@@ -324,6 +328,8 @@ def detect_c_ozaki_sliced_term(
     load_b = next((st for st in stmts if "_oz_load_b" in st.id), None)
     out_st = next((st for st in stmts if "_oz_out" in st.id), None)
     if load_a is None or load_b is None or out_st is None:
+        return None
+    if getattr(out_st, "kind", "assign") != "assign":
         return None
 
     params = dict(term.params)

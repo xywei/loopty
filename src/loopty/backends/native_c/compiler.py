@@ -134,6 +134,12 @@ class CParamSpec:
     dtype: Any
     is_pointer: bool
     is_const: bool
+    c_name: str = ""
+
+    @property
+    def c_ident(self) -> str:
+        """C99 identifier emitted in generated code (differs when sanitized)."""
+        return self.c_name or self.name
 
 
 def _ephemeral_build_dir() -> Path:
@@ -361,10 +367,9 @@ def _parse_c_param(raw: str) -> CParamSpec:
         left, right = text.rsplit("*", 1)
         rhs_tokens = [
             tok
-            for tok in right.replace("__restrict__", " ")
-            .replace("restrict", " ")
-            .split()
-            if tok and tok != "const"
+            for tok in right.split()
+            if tok
+            and tok not in ("const", "restrict", "__restrict__", "__restrict")
         ]
         if not rhs_tokens:
             raise ValueError(f"cannot parse C pointer parameter name from {raw!r}")
@@ -391,6 +396,23 @@ def _parse_c_param(raw: str) -> CParamSpec:
     )
 
 
+_C_ALIAS_COMMENT_RE = re.compile(r"(?m)^//\s*\(([^)\n]+)\)\s*$")
+_C_ALIAS_PAIR_RE = re.compile(
+    r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s+is\s+([^\s;]+)\s*$"
+)
+
+
+def _parse_c_name_aliases(c_source: str) -> dict[str, str]:
+    """Extract ``{c_name: logical_name}`` aliases emitted by SafeNames / LIR."""
+    aliases: dict[str, str] = {}
+    for match in _C_ALIAS_COMMENT_RE.finditer(c_source):
+        for part in match.group(1).split(";"):
+            pm = _C_ALIAS_PAIR_RE.match(part)
+            if pm is not None:
+                aliases[pm.group(1)] = pm.group(2)
+    return aliases
+
+
 def parse_c_entrypoint(c_source: str) -> tuple[str, tuple[CParamSpec, ...]]:
     """Extract the exported C99 entrypoint name and parameter specs from *c_source*."""
     matches = list(_C_ENTRY_RE.finditer(c_source))
@@ -403,8 +425,21 @@ def parse_c_entrypoint(c_source: str) -> tuple[str, tuple[CParamSpec, ...]]:
     param_blob = match.group(2).strip()
     if not param_blob or param_blob == "void":
         return func_name, ()
-    params = tuple(_parse_c_param(part) for part in param_blob.split(","))
-    return func_name, params
+    aliases = _parse_c_name_aliases(c_source[: match.start()])
+    parsed: list[CParamSpec] = []
+    for part in param_blob.split(","):
+        spec = _parse_c_param(part)
+        logical = aliases.get(spec.name)
+        if logical is not None and logical != spec.name:
+            spec = CParamSpec(
+                name=logical,
+                dtype=spec.dtype,
+                is_pointer=spec.is_pointer,
+                is_const=spec.is_const,
+                c_name=spec.name,
+            )
+        parsed.append(spec)
+    return func_name, tuple(parsed)
 
 
 def _dtype_to_c_decl(spec: CParamSpec) -> str:
@@ -426,10 +461,11 @@ def _dtype_to_c_decl(spec: CParamSpec) -> str:
         "bool": "bool",
     }
     base = name_map[spec.dtype.name]
+    c_ident = spec.c_ident
     if spec.is_pointer:
         qual = " const" if spec.is_const else ""
-        return f"{base}{qual} *__restrict__ {spec.name}"
-    return f"{base} const {spec.name}"
+        return f"{base}{qual} *__restrict__ {c_ident}"
+    return f"{base} const {c_ident}"
 
 
 def _build_complex_scalar_shim(
@@ -456,14 +492,15 @@ def _build_complex_scalar_shim(
     call_args: list[str] = []
 
     for p in c_params:
+        c_ident = p.c_ident
         if (not p.is_pointer) and p.dtype.kind == "c":
             is_f32 = p.dtype.name == "complex64"
             real_c = "float" if is_f32 else "double"
             cpx_c = "float _Complex" if is_f32 else "double _Complex"
             ctype = ctypes.c_float if is_f32 else ctypes.c_double
-            re_name = f"__loopty_re_{p.name}"
-            im_name = f"__loopty_im_{p.name}"
-            u_name = f"__loopty_u_{p.name}"
+            re_name = f"__loopty_re_{c_ident}"
+            im_name = f"__loopty_im_{c_ident}"
+            u_name = f"__loopty_u_{c_ident}"
             shim_params.append(f"{real_c} const {re_name}")
             shim_params.append(f"{real_c} const {im_name}")
             argtypes.extend((ctype, ctype))
@@ -475,11 +512,11 @@ def _build_complex_scalar_shim(
         elif p.is_pointer:
             shim_params.append(_dtype_to_c_decl(p))
             argtypes.append(ctypes.c_void_p)
-            call_args.append(p.name)
+            call_args.append(c_ident)
         else:
             shim_params.append(_dtype_to_c_decl(p))
             argtypes.append(_DTYPE_NAME_TO_CTYPES[p.dtype.name])
-            call_args.append(p.name)
+            call_args.append(c_ident)
 
     shim_code = (
         f"\nvoid {abi_name}({', '.join(shim_params)})\n{{\n"
