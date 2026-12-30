@@ -65,6 +65,8 @@ from loopty.ir.lir import (
 _OPENCL_SCALAR_TYPE: dict[str, str] = {
     "f32": "float",
     "f64": "double",
+    "i8": "char",
+    "i16": "short",
     "i32": "int",
     "i64": "long",
     "u8": "uchar",

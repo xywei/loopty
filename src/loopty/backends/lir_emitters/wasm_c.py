@@ -26,7 +26,6 @@ from loopty.backends.lir_emitters.common import (
 from loopty.ir.lir import (
     F32,
     F64,
-    I64,
     AddressSpace,
     LIRAffineRegion,
     LIRAlloc,
@@ -53,6 +52,11 @@ from loopty.ir.lir import (
     LIRUnary,
     LIRVar,
     LIRWhile,
+)
+from loopty.ir.lir._c_helpers import (
+    emit_c_abs_call,
+    emit_c_helper_defs,
+    wrap_c_narrow_int,
 )
 
 # ---------------------------------------------------------------------------
@@ -360,13 +364,27 @@ class _WasmCEmitter(_SplitComplexMixin):
             if op == "pow":
                 fn = "__builtin_powf" if expr.dtype == F32 else "__builtin_pow"
                 return f"{fn}({lhs}, {rhs})"
+            if op == "<<":
+                sc = expr.dtype.scalar
+                self.helpers.add(f"lshift_{sc}")
+                return (
+                    f"loopty_lshift_{sc}(({expr.dtype.c_type})({lhs}), "
+                    f"(uint64_t)({rhs}))"
+                )
+            if op == ">>":
+                sc = expr.dtype.scalar
+                self.helpers.add(f"rshift_{sc}")
+                return (
+                    f"loopty_rshift_{sc}(({expr.dtype.c_type})({lhs}), "
+                    f"(uint64_t)({rhs}))"
+                )
             if op == "+" and _can_negate_const(expr.right):
                 assert isinstance(expr.right, LIRConst)
                 pos_rhs = self._emit_const(
                     LIRConst(-expr.right.value, expr.right.dtype)  # type: ignore[operator]
                 )
-                return f"({lhs} - {pos_rhs})"
-            return f"({lhs} {op} {rhs})"
+                return wrap_c_narrow_int(expr.dtype, f"({lhs} - {pos_rhs})")
+            return wrap_c_narrow_int(expr.dtype, f"({lhs} {op} {rhs})")
         if isinstance(expr, LIRSelect):
             c = self._emit_expr(expr.cond, pre, pad)
             t = self._emit_expr(expr.then_val, pre, pad)
@@ -408,11 +426,7 @@ class _WasmCEmitter(_SplitComplexMixin):
                     return f"__builtin_fabsf({args_c})"
                 if expr.dtype == F64:
                     return f"__builtin_fabs({args_c})"
-                if expr.dtype == I64:
-                    self.helpers.add("abs_i64")
-                    return f"loopty_abs_i64({args_c})"
-                self.helpers.add("abs_i32")
-                return f"loopty_abs_i32({args_c})"
+                return emit_c_abs_call(expr.dtype, args_c, self.helpers)
             if expr.dtype == F32 and expr.func in _WASM_MATH_BUILTIN_F32:
                 return f"{_WASM_MATH_BUILTIN_F32[expr.func]}({args_c})"
             if expr.dtype == F64 and expr.func in _WASM_MATH_BUILTIN_F64:
@@ -953,24 +967,12 @@ class _WasmCEmitter(_SplitComplexMixin):
                     "",
                 ]
             )
-        if "abs_i64" in self.helpers:
-            lines.extend(
-                [
-                    "static inline int64_t loopty_abs_i64(int64_t a) {",
-                    "    return a < 0LL ? -a : a;",
-                    "}",
-                    "",
-                ]
-            )
-        if "abs_i32" in self.helpers:
-            lines.extend(
-                [
-                    "static inline int32_t loopty_abs_i32(int32_t a) {",
-                    "    return a < 0 ? -a : a;",
-                    "}",
-                    "",
-                ]
-            )
+        wasm_extra_helpers = {
+            h
+            for h in self.helpers
+            if h.startswith(("abs_", "lshift_", "rshift_"))
+        }
+        lines.extend(emit_c_helper_defs(wasm_extra_helpers))
 
         ret_c = (
             "void"

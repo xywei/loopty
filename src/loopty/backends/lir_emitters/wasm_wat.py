@@ -52,6 +52,8 @@ from loopty.ir.lir import (
 _WAT_SCALAR_TYPE: dict[str, str] = {
     "f32": "f32",
     "f64": "f64",
+    "i8": "i32",
+    "i16": "i32",
     "i32": "i32",
     "i64": "i64",
     "u8": "i32",
@@ -202,6 +204,11 @@ class _WasmWATEmitter:
             if op == "%":
                 sign = "s" if op_ty.is_signed else "u"
                 return f"({wty}.rem_{sign} {lhs} {rhs})"
+            if op == "<<":
+                return f"({wty}.shl {lhs} {rhs})"
+            if op == ">>":
+                sign = "s" if op_ty.is_signed else "u"
+                return f"({wty}.shr_{sign} {lhs} {rhs})"
             if op in ("min", "max"):
                 if op_ty.is_float:
                     return f"({wty}.{op} {lhs} {rhs})"

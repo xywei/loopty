@@ -66,8 +66,18 @@ _C_HEADER_RESERVED: frozenset[str] = frozenset(
     SHRT_MIN SHRT_MAX USHRT_MAX INT_MIN INT_MAX UINT_MAX LONG_MIN LONG_MAX
     ULONG_MAX LLONG_MIN LLONG_MAX ULLONG_MAX SIZE_MAX PTRDIFF_MIN PTRDIFF_MAX
     linux unix i386 malloc free abort
-    loopty_floordiv_i32 loopty_floordiv_i64 loopty_mod_i32 loopty_mod_i64
-    loopty_min_i32 loopty_min_i64 loopty_max_i32 loopty_max_i64
+    loopty_floordiv_i32 loopty_floordiv_i64 loopty_floordiv_u64
+    loopty_floordiv_f32 loopty_floordiv_f64
+    loopty_mod_i32 loopty_mod_i64 loopty_mod_u64 loopty_mod_f32 loopty_mod_f64
+    loopty_min_i32 loopty_min_i64 loopty_min_u64
+    loopty_max_i32 loopty_max_i64 loopty_max_u64
+    loopty_abs_i8 loopty_abs_i16 loopty_abs_i32 loopty_abs_i64
+    loopty_lshift_i8 loopty_lshift_i16 loopty_lshift_i32 loopty_lshift_i64
+    loopty_lshift_u8 loopty_lshift_u16 loopty_lshift_u32 loopty_lshift_u64
+    loopty_rshift_i8 loopty_rshift_i16 loopty_rshift_i32 loopty_rshift_i64
+    loopty_rshift_u8 loopty_rshift_u16 loopty_rshift_u32 loopty_rshift_u64
+    loopty_popcount_u32 loopty_popcount_u64
+    loopty_clz_u8 loopty_clz_u16 loopty_clz_u32 loopty_clz_u64
     loopty_dim_to_size loopty_checked_mul_size loopty_heap_alloc
     loopty_arena_init loopty_arena_alloc loopty_arena_reset
     loopty_arena_used loopty_arena_remaining loopty_arena_peak

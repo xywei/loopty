@@ -413,7 +413,9 @@ def _eval_expr_vec(
             )
             if n_pts == 0:
                 return np.empty(0, dtype=np.int64)
-            _assert_axis_in_bounds(j_idx, int(rl.shape[0]), term_name, stmt_id, 0)
+            _assert_axis_in_bounds(
+                j_idx, int(rl.shape[0]), term_name, stmt_id, 0, arr_name
+            )
             return rl[j_idx]
 
         arr, offs = ctx.get_array(arr_name, tables)
@@ -440,17 +442,21 @@ def _eval_expr_vec(
                 raise NeedConcreteFallback(f"ragged rank mismatch on {arr_name!r}")
             n_rows = int(offs.shape[0]) - 1
             r_idx, c_idx = sub_vals
-            _assert_axis_in_bounds(r_idx, n_rows, term_name, stmt_id, 0)
+            _assert_axis_in_bounds(r_idx, n_rows, term_name, stmt_id, 0, arr_name)
             row_start = offs[r_idx]
             row_len = offs[r_idx + 1] - row_start
-            _assert_vec_in_bounds(c_idx, row_len, term_name, stmt_id, 1)
+            _assert_vec_in_bounds(c_idx, row_len, term_name, stmt_id, 1, arr_name)
             flat = row_start + c_idx
-            _assert_axis_in_bounds(flat, int(arr.shape[0]), term_name, stmt_id, 1)
+            _assert_axis_in_bounds(
+                flat, int(arr.shape[0]), term_name, stmt_id, 1, arr_name
+            )
             return arr[flat]
         if len(sub_vals) != arr.ndim:
             raise NeedConcreteFallback(f"rank mismatch on {arr_name!r}")
         for ax, sv in enumerate(sub_vals):
-            _assert_axis_in_bounds(sv, int(arr.shape[ax]), term_name, stmt_id, ax)
+            _assert_axis_in_bounds(
+                sv, int(arr.shape[ax]), term_name, stmt_id, ax, arr_name
+            )
         return arr[tuple(sub_vals)]
 
     if isinstance(expr, ADD_TYPES):
@@ -950,15 +956,17 @@ def _assert_axis_in_bounds(
     term_name: str,
     stmt_id: str,
     axis: int,
+    array_name: str = "",
 ) -> None:
     if vals.size == 0:
         return
+    arr_lbl = f"{array_name!r} " if array_name else ""
     if vals.dtype == object:
         for raw in vals.reshape(-1):
             v = int(raw)
             if v < 0 or v >= bound:
                 raise IndexError(
-                    f"{term_name}, {stmt_id}: index {v} is out of bounds "
+                    f"{term_name}, {stmt_id}: {arr_lbl}index {v} is out of bounds "
                     f"for axis {axis} with size {bound}"
                 )
         return
@@ -967,7 +975,7 @@ def _assert_axis_in_bounds(
     if mn < 0 or mx >= bound:
         bad = mn if mn < 0 else mx
         raise IndexError(
-            f"{term_name}, {stmt_id}: index {bad} is out of bounds "
+            f"{term_name}, {stmt_id}: {arr_lbl}index {bad} is out of bounds "
             f"for axis {axis} with size {bound}"
         )
 
@@ -978,15 +986,17 @@ def _assert_vec_in_bounds(
     term_name: str,
     stmt_id: str,
     axis: int,
+    array_name: str = "",
 ) -> None:
     if vals.size == 0:
         return
     bad_mask = (vals < 0) | (vals >= bounds)
     if np.any(bad_mask):
         idx0 = int(np.flatnonzero(bad_mask)[0])
+        arr_lbl = f"{array_name!r} " if array_name else ""
         raise IndexError(
-            f"{term_name}, {stmt_id}: index {int(vals[idx0])} is out of bounds "
-            f"for axis {axis} with size {int(bounds[idx0])}"
+            f"{term_name}, {stmt_id}: {arr_lbl}index {int(vals[idx0])} is out of "
+            f"bounds for axis {axis} with size {int(bounds[idx0])}"
         )
 
 
@@ -1124,8 +1134,9 @@ def _run_axis_check(
                 if kind == "const":
                     if val < 0 or val >= dim_sz:
                         raise IndexError(
-                            f"{term_name}, {chk.stmt_id}: index {val} is out of "
-                            f"bounds for axis {ax_i} with size {dim_sz}"
+                            f"{term_name}, {chk.stmt_id}: {ds.index_array!r} "
+                            f"index {val} is out of bounds for axis {ax_i} "
+                            f"with size {dim_sz}"
                         )
                     slices.append(val)
                 else:
@@ -1135,8 +1146,9 @@ def _run_axis_check(
                     if alo < 0 or ahi > dim_sz:
                         bad = alo if alo < 0 else ahi - 1
                         raise IndexError(
-                            f"{term_name}, {chk.stmt_id}: index {bad} is out of "
-                            f"bounds for axis {ax_i} with size {dim_sz}"
+                            f"{term_name}, {chk.stmt_id}: {ds.index_array!r} "
+                            f"index {bad} is out of bounds for axis {ax_i} "
+                            f"with size {dim_sz}"
                         )
                     slices.append(slice(alo, ahi))
             sub = idx_arr[tuple(slices)]
@@ -1151,8 +1163,9 @@ def _run_axis_check(
             if mn < 0 or mx >= tgt_bound:
                 bad = mn if mn < 0 else mx
                 raise IndexError(
-                    f"{term_name}, {chk.stmt_id}: index {bad} is out of bounds "
-                    f"for axis {chk.axis} with size {tgt_bound}"
+                    f"{term_name}, {chk.stmt_id}: {chk.target_array!r} "
+                    f"index {bad} is out of bounds for axis {chk.axis} "
+                    f"with size {tgt_bound}"
                 )
             return
 
@@ -1339,9 +1352,13 @@ def _run_axis_check(
                 )
             )
             n_rows = int(tgt_offs.shape[0]) - 1
-            _assert_axis_in_bounds(r_vals, n_rows, term_name, chk.stmt_id, 0)
+            _assert_axis_in_bounds(
+                r_vals, n_rows, term_name, chk.stmt_id, 0, chk.target_array
+            )
             row_lens = tgt_offs[r_vals + 1] - tgt_offs[r_vals]
-            _assert_vec_in_bounds(c_vals, row_lens, term_name, chk.stmt_id, 1)
+            _assert_vec_in_bounds(
+                c_vals, row_lens, term_name, chk.stmt_id, 1, chk.target_array
+            )
             return
 
         base_vals = _to_int64_safe(
@@ -1359,9 +1376,13 @@ def _run_axis_check(
         )
         lo_vals = base_vals if lo_add is None else _safe_add(base_vals, lo_add)
         hi_vals = base_vals if hi_add is None else _safe_add(base_vals, hi_add)
-        _assert_axis_in_bounds(lo_vals, tgt_bound, term_name, chk.stmt_id, chk.axis)
+        _assert_axis_in_bounds(
+            lo_vals, tgt_bound, term_name, chk.stmt_id, chk.axis, chk.target_array
+        )
         if hi_vals is not lo_vals:
-            _assert_axis_in_bounds(hi_vals, tgt_bound, term_name, chk.stmt_id, chk.axis)
+            _assert_axis_in_bounds(
+                hi_vals, tgt_bound, term_name, chk.stmt_id, chk.axis, chk.target_array
+            )
 
     if not chk.active_bounds:
         _process_chunk({}, 1, 0)

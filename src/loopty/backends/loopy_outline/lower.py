@@ -52,6 +52,8 @@ def _lir_type_to_numpy(dtype: LIRType) -> Any:
     mapping = {
         "f32": np.float32,
         "f64": np.float64,
+        "i8": np.int8,
+        "i16": np.int16,
         "i32": np.int32,
         "i64": np.int64,
         "u8": np.uint8,

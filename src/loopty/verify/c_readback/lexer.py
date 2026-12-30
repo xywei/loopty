@@ -113,169 +113,202 @@ _ALLOWED_MATH_CALLS: dict[str, tuple[str, int, str]] = {
     "fmodf": ("fmod", 2, "f32"),
 }
 
-_HELPER_BINARY_OPS: dict[str, str] = {
-    "loopty_floordiv_i64": "//",
-    "loopty_mod_i64": "%",
-    "loopty_min_i64": "min",
-    "loopty_max_i64": "max",
+_HELPER_BINARY_OPS: dict[str, tuple[str, str]] = {
+    "loopty_floordiv_i64": ("//", "i64"),
+    "loopty_floordiv_u64": ("//", "u64"),
+    "loopty_floordiv_f32": ("//", "f32"),
+    "loopty_floordiv_f64": ("//", "f64"),
+    "loopty_mod_i64": ("%", "i64"),
+    "loopty_mod_u64": ("%", "u64"),
+    "loopty_mod_f32": ("%", "f32"),
+    "loopty_mod_f64": ("%", "f64"),
+    "loopty_min_i64": ("min", "i64"),
+    "loopty_min_u64": ("min", "u64"),
+    "loopty_max_i64": ("max", "i64"),
+    "loopty_max_u64": ("max", "u64"),
+    "loopty_lshift_i8": ("<<", "i8"),
+    "loopty_lshift_i16": ("<<", "i16"),
+    "loopty_lshift_i32": ("<<", "i32"),
+    "loopty_lshift_i64": ("<<", "i64"),
+    "loopty_lshift_u8": ("<<", "u8"),
+    "loopty_lshift_u16": ("<<", "u16"),
+    "loopty_lshift_u32": ("<<", "u32"),
+    "loopty_lshift_u64": ("<<", "u64"),
+    "loopty_rshift_i8": (">>", "i8"),
+    "loopty_rshift_i16": (">>", "i16"),
+    "loopty_rshift_i32": (">>", "i32"),
+    "loopty_rshift_i64": (">>", "i64"),
+    "loopty_rshift_u8": (">>", "u8"),
+    "loopty_rshift_u16": (">>", "u16"),
+    "loopty_rshift_u32": (">>", "u32"),
+    "loopty_rshift_u64": (">>", "u64"),
 }
 
-#: Exact canonical token sequences for each allowed static inline helper body.
-_CANONICAL_HELPER_TOKENS: dict[str, tuple[str, ...]] = {
+_HELPER_UNARY_OPS: dict[str, tuple[str, str]] = {
+    "loopty_abs_i8": ("abs", "i8"),
+    "loopty_abs_i16": ("abs", "i16"),
+    "loopty_abs_i32": ("abs", "i32"),
+    "loopty_abs_i64": ("abs", "i64"),
+    "loopty_popcount_u32": ("popcount", "i32"),
+    "loopty_popcount_u64": ("popcount", "i32"),
+    "loopty_clz_u8": ("clz", "i32"),
+    "loopty_clz_u16": ("clz", "i32"),
+    "loopty_clz_u32": ("clz", "i32"),
+    "loopty_clz_u64": ("clz", "i32"),
+}
+
+#: Independent canonical C99 helper source definitions verified token-for-token.
+_CANONICAL_HELPER_SOURCES: dict[str, str] = {
     "loopty_floordiv_i64": (
-        "static",
-        "inline",
-        "int64_t",
-        "loopty_floordiv_i64",
-        "(",
-        "int64_t",
-        "a",
-        ",",
-        "int64_t",
-        "b",
-        ")",
-        "{",
-        "int64_t",
-        "q",
-        "=",
-        "a",
-        "/",
-        "b",
-        ";",
-        "int64_t",
-        "r",
-        "=",
-        "a",
-        "%",
-        "b",
-        ";",
-        "if",
-        "(",
-        "r",
-        "!=",
-        "0",
-        "&&",
-        "(",
-        "(",
-        "r",
-        "<",
-        "0",
-        ")",
-        "!=",
-        "(",
-        "b",
-        "<",
-        "0",
-        ")",
-        ")",
-        ")",
-        "q",
-        "-=",
-        "1",
-        ";",
-        "return",
-        "q",
-        ";",
-        "}",
+        "static inline int64_t loopty_floordiv_i64(int64_t a, int64_t b) {"
+        " int64_t q = a / b; int64_t r = a % b;"
+        " if (r != 0 && ((r < 0) != (b < 0))) q -= 1; return q; }"
+    ),
+    "loopty_floordiv_u64": (
+        "static inline uint64_t loopty_floordiv_u64(uint64_t a, uint64_t b) {"
+        " return a / b; }"
     ),
     "loopty_mod_i64": (
-        "static",
-        "inline",
-        "int64_t",
-        "loopty_mod_i64",
-        "(",
-        "int64_t",
-        "a",
-        ",",
-        "int64_t",
-        "b",
-        ")",
-        "{",
-        "int64_t",
-        "r",
-        "=",
-        "a",
-        "%",
-        "b",
-        ";",
-        "if",
-        "(",
-        "r",
-        "!=",
-        "0",
-        "&&",
-        "(",
-        "(",
-        "r",
-        "<",
-        "0",
-        ")",
-        "!=",
-        "(",
-        "b",
-        "<",
-        "0",
-        ")",
-        ")",
-        ")",
-        "r",
-        "+=",
-        "b",
-        ";",
-        "return",
-        "r",
-        ";",
-        "}",
+        "static inline int64_t loopty_mod_i64(int64_t a, int64_t b) {"
+        " int64_t r = a % b;"
+        " if (r != 0 && ((r < 0) != (b < 0))) r += b; return r; }"
+    ),
+    "loopty_mod_u64": (
+        "static inline uint64_t loopty_mod_u64(uint64_t a, uint64_t b) {"
+        " return a % b; }"
     ),
     "loopty_min_i64": (
-        "static",
-        "inline",
-        "int64_t",
-        "loopty_min_i64",
-        "(",
-        "int64_t",
-        "a",
-        ",",
-        "int64_t",
-        "b",
-        ")",
-        "{",
-        "return",
-        "a",
-        "<",
-        "b",
-        "?",
-        "a",
-        ":",
-        "b",
-        ";",
-        "}",
+        "static inline int64_t loopty_min_i64(int64_t a, int64_t b) {"
+        " return a < b ? a : b; }"
+    ),
+    "loopty_min_u64": (
+        "static inline uint64_t loopty_min_u64(uint64_t a, uint64_t b) {"
+        " return a < b ? a : b; }"
     ),
     "loopty_max_i64": (
-        "static",
-        "inline",
-        "int64_t",
-        "loopty_max_i64",
-        "(",
-        "int64_t",
-        "a",
-        ",",
-        "int64_t",
-        "b",
-        ")",
-        "{",
-        "return",
-        "a",
-        ">",
-        "b",
-        "?",
-        "a",
-        ":",
-        "b",
-        ";",
-        "}",
+        "static inline int64_t loopty_max_i64(int64_t a, int64_t b) {"
+        " return a > b ? a : b; }"
+    ),
+    "loopty_max_u64": (
+        "static inline uint64_t loopty_max_u64(uint64_t a, uint64_t b) {"
+        " return a > b ? a : b; }"
     ),
 }
+for _sc, _ct, _fsuf, _z, _h, _o in (
+    ("f32", "float", "f", "0.0f", "0.5f", "1.0f"),
+    ("f64", "double", "", "0.0", "0.5", "1.0"),
+):
+    _CANONICAL_HELPER_SOURCES[f"loopty_floordiv_{_sc}"] = (
+        f"static inline {_ct} loopty_floordiv_{_sc}({_ct} a, {_ct} b) {{"
+        f" if (b == {_z}) return a / b;"
+        f" {_ct} mod = fmod{_fsuf}(a, b);"
+        f" {_ct} div = (a - mod) / b;"
+        f" if (mod != {_z} && ((b < {_z}) != (mod < {_z}))) div -= {_o};"
+        f" if (div != {_z}) {{"
+        f" {_ct} q = floor{_fsuf}(div);"
+        f" if (div - q > {_h}) q += {_o}; return q; }}"
+        f" return copysign{_fsuf}({_z}, a / b); }}"
+    )
+    _CANONICAL_HELPER_SOURCES[f"loopty_mod_{_sc}"] = (
+        f"static inline {_ct} loopty_mod_{_sc}({_ct} a, {_ct} b) {{"
+        f" {_ct} mod = fmod{_fsuf}(a, b);"
+        f" if (b == {_z}) return mod;"
+        f" if (mod != {_z}) {{ if ((b < {_z}) != (mod < {_z})) mod += b; }}"
+        f" else {{ mod = copysign{_fsuf}({_z}, b); }}"
+        f" return mod; }}"
+    )
+for _sc, _ct, _ut, _bits, _signed in (
+    ("i8", "int8_t", "uint8_t", 8, True),
+    ("i16", "int16_t", "uint16_t", 16, True),
+    ("i32", "int32_t", "uint32_t", 32, True),
+    ("i64", "int64_t", "uint64_t", 64, True),
+    ("u8", "uint8_t", "uint8_t", 8, False),
+    ("u16", "uint16_t", "uint16_t", 16, False),
+    ("u32", "uint32_t", "uint32_t", 32, False),
+    ("u64", "uint64_t", "uint64_t", 64, False),
+):
+    if _signed:
+        _zu = "0ULL" if _bits == 64 else "0U"
+        _CANONICAL_HELPER_SOURCES[f"loopty_abs_{_sc}"] = (
+            f"static inline {_ct} loopty_abs_{_sc}({_ct} a) {{"
+            f" return a < 0 ? ({_ct})({_ut})({_zu} - ({_ut})a) : a; }}"
+        )
+    _wu = "uint64_t" if _bits == 64 else "uint32_t"
+    _CANONICAL_HELPER_SOURCES[f"loopty_lshift_{_sc}"] = (
+        f"static inline {_ct} loopty_lshift_{_sc}({_ct} a, uint64_t b) {{"
+        f" return b < {_bits}ULL"
+        f" ? ({_ct})({_ut})(({_wu})({_ut})a << (unsigned)b) : ({_ct})0; }}"
+    )
+    if _signed:
+        _CANONICAL_HELPER_SOURCES[f"loopty_rshift_{_sc}"] = (
+            f"static inline {_ct} loopty_rshift_{_sc}({_ct} a, uint64_t b) {{"
+            f" if (b >= {_bits}ULL) return a < 0 ? ({_ct})-1 : ({_ct})0;"
+            f" if (a >= 0) return ({_ct})((({_ut})a) >> (unsigned)b);"
+            f" return ({_ct})(({_ut})~((({_ut})~(({_ut})a)) >> (unsigned)b)); }}"
+        )
+    else:
+        _CANONICAL_HELPER_SOURCES[f"loopty_rshift_{_sc}"] = (
+            f"static inline {_ct} loopty_rshift_{_sc}({_ct} a, uint64_t b) {{"
+            f" return b < {_bits}ULL"
+            f" ? ({_ct})((({_ut})a) >> (unsigned)b) : ({_ct})0; }}"
+        )
+
+_CANONICAL_HELPER_SOURCES["loopty_popcount_u32"] = (
+    "static inline int32_t loopty_popcount_u32(uint32_t x) {"
+    " x = x - ((x >> 1) & 0x55555555U);"
+    " x = (x & 0x33333333U) + ((x >> 2) & 0x33333333U);"
+    " x = (x + (x >> 4)) & 0x0F0F0F0FU;"
+    " return (int32_t)((x * 0x01010101U) >> 24); }"
+)
+_CANONICAL_HELPER_SOURCES["loopty_popcount_u64"] = (
+    "static inline int32_t loopty_popcount_u64(uint64_t x) {"
+    " x = x - ((x >> 1) & 0x5555555555555555ULL);"
+    " x = (x & 0x3333333333333333ULL) + ((x >> 2) & 0x3333333333333333ULL);"
+    " x = (x + (x >> 4)) & 0x0F0F0F0F0F0F0F0FULL;"
+    " return (int32_t)((x * 0x0101010101010101ULL) >> 56); }"
+)
+_CANONICAL_HELPER_SOURCES["loopty_clz_u8"] = (
+    "static inline int32_t loopty_clz_u8(uint8_t x) {"
+    " if (x == (uint8_t)0U) return 8;"
+    " int32_t n = 0; uint32_t u = (uint32_t)x;"
+    " if ((u & 0xF0U) == 0U) { n += 4; u <<= 4; }"
+    " if ((u & 0xC0U) == 0U) { n += 2; u <<= 2; }"
+    " if ((u & 0x80U) == 0U) { n += 1; }"
+    " return n; }"
+)
+_CANONICAL_HELPER_SOURCES["loopty_clz_u16"] = (
+    "static inline int32_t loopty_clz_u16(uint16_t x) {"
+    " if (x == (uint16_t)0U) return 16;"
+    " int32_t n = 0; uint32_t u = (uint32_t)x;"
+    " if ((u & 0xFF00U) == 0U) { n += 8; u <<= 8; }"
+    " if ((u & 0xF000U) == 0U) { n += 4; u <<= 4; }"
+    " if ((u & 0xC000U) == 0U) { n += 2; u <<= 2; }"
+    " if ((u & 0x8000U) == 0U) { n += 1; }"
+    " return n; }"
+)
+_CANONICAL_HELPER_SOURCES["loopty_clz_u32"] = (
+    "static inline int32_t loopty_clz_u32(uint32_t x) {"
+    " if (x == 0U) return 32; int32_t n = 0;"
+    " if ((x & 0xFFFF0000U) == 0U) { n += 16; x <<= 16; }"
+    " if ((x & 0xFF000000U) == 0U) { n += 8; x <<= 8; }"
+    " if ((x & 0xF0000000U) == 0U) { n += 4; x <<= 4; }"
+    " if ((x & 0xC0000000U) == 0U) { n += 2; x <<= 2; }"
+    " if ((x & 0x80000000U) == 0U) { n += 1; }"
+    " return n; }"
+)
+_CANONICAL_HELPER_SOURCES["loopty_clz_u64"] = (
+    "static inline int32_t loopty_clz_u64(uint64_t x) {"
+    " if (x == 0ULL) return 64; int32_t n = 0;"
+    " if ((x & 0xFFFFFFFF00000000ULL) == 0ULL) { n += 32; x <<= 32; }"
+    " if ((x & 0xFFFF000000000000ULL) == 0ULL) { n += 16; x <<= 16; }"
+    " if ((x & 0xFF00000000000000ULL) == 0ULL) { n += 8; x <<= 8; }"
+    " if ((x & 0xF000000000000000ULL) == 0ULL) { n += 4; x <<= 4; }"
+    " if ((x & 0xC000000000000000ULL) == 0ULL) { n += 2; x <<= 2; }"
+    " if ((x & 0x8000000000000000ULL) == 0ULL) { n += 1; }"
+    " return n; }"
+)
+
+_CANONICAL_HELPER_TOKENS: dict[str, tuple[str, ...]] = {}
 
 _FORBIDDEN_STATEMENTS: frozenset[str] = frozenset(
     {
@@ -388,6 +421,13 @@ static inline void *loopty_heap_alloc(size_t count, size_t elem_size) {
 """
 
 _CANONICAL_HEAP_ALLOC_TOKENS: tuple[str, ...] = ()
+
+_CANONICAL_HELPER_TOKENS.update(
+    {
+        name: tuple(m.group() for m in _TOKEN_RE.finditer(src))
+        for name, src in _CANONICAL_HELPER_SOURCES.items()
+    }
+)
 
 
 def _canonical_heap_alloc_tokens() -> tuple[str, ...]:

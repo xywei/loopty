@@ -982,22 +982,34 @@ class _LIRReadbackChecker:
             return
 
         if isinstance(spec, LIRUnary):
-            if not isinstance(parsed, CUnary) or parsed.op != spec.op:
+            eff_parsed = parsed
+            narrow_wrapped = (
+                spec.dtype.scalar in ("i8", "i16", "u8", "u16")
+                and spec.op in ("-", "~")
+                and isinstance(parsed, CCast)
+                and parsed.dtype == spec.dtype.scalar
+                and isinstance(parsed.expr, CUnary)
+                and parsed.expr.dtype == "i32"
+            )
+            if narrow_wrapped:
+                assert isinstance(parsed, CCast)
+                eff_parsed = parsed.expr
+            if not isinstance(eff_parsed, CUnary) or eff_parsed.op != spec.op:
                 self._fail(
                     "operator",
                     f"{label}: expected unary {spec.op!r}, got {parsed!r}",
                     line,
                 )
                 return
-            if parsed.dtype != spec.dtype.scalar:
+            if not narrow_wrapped and eff_parsed.dtype != spec.dtype.scalar:
                 self._fail(
                     "type",
                     f"{label}: unary {spec.op!r} dtype mismatch: "
-                    f"spec={spec.dtype.scalar}, parsed={parsed.dtype}",
+                    f"spec={spec.dtype.scalar}, parsed={eff_parsed.dtype}",
                     line,
                 )
             self._check_expr(
-                spec.operand, parsed.operand, label=f"{label} operand", line=line
+                spec.operand, eff_parsed.operand, label=f"{label} operand", line=line
             )
             return
 
@@ -1043,15 +1055,25 @@ class _LIRReadbackChecker:
             return
 
         if isinstance(spec, LIRCall):
-            # LIRCall("fmin"/"fmax"/"pow"/"fmod", (a, b)) emits the same C99
-            # math call as LIRBinary("min"/"max"/"pow"/"%", a, b).
+            if (
+                spec.func == "abs"
+                and len(spec.args) == 1
+                and spec.dtype.scalar in ("u8", "u16", "u32", "u64")
+                and not isinstance(parsed, CCall)
+            ):
+                # abs() on unsigned integer is an exact identity.
+                self._check_expr(
+                    spec.args[0], parsed, label=f"{label} arg[0]", line=line
+                )
+                return
+            # LIRCall("fmin"/"fmax"/"pow", (a, b)) emits the same C99
+            # math call as LIRBinary("min"/"max"/"pow", a, b).
             call_to_bin = {
                 "fmin": "min",
                 "min": "min",
                 "fmax": "max",
                 "max": "max",
                 "pow": "pow",
-                "fmod": "%",
             }
             if (
                 spec.func in call_to_bin
@@ -1089,7 +1111,15 @@ class _LIRReadbackChecker:
                     line,
                 )
                 return
-            canon_spec = "abs" if spec.func == "fabs" else spec.func
+            canon_spec = (
+                "abs"
+                if spec.func == "fabs"
+                else (
+                    "popcount"
+                    if spec.func in ("popcount32", "popcount64")
+                    else ("clz" if spec.func in ("clz32", "clz64") else spec.func)
+                )
+            )
             if parsed.func != canon_spec:
                 self._fail(
                     "call",
@@ -1113,6 +1143,21 @@ class _LIRReadbackChecker:
                 )
                 return
             for k, (sa, ca) in enumerate(zip(spec.args, parsed.args, strict=True)):
+                if canon_spec == "abs" and sa.dtype.scalar in (
+                    "i8",
+                    "i16",
+                    "i32",
+                    "i64",
+                ):
+                    ca = _unwrap_exact_cast(ca, sa.dtype.scalar, sa.dtype.scalar)
+                elif canon_spec in ("popcount", "clz") and sa.dtype.is_int:
+                    while isinstance(ca, CCast) and ca.dtype in (
+                        "u8",
+                        "u16",
+                        "u32",
+                        "u64",
+                    ):
+                        ca = ca.expr
                 self._check_expr(sa, ca, label=f"{label} arg[{k}]", line=line)
             return
 
@@ -1178,20 +1223,29 @@ class _LIRReadbackChecker:
                 )
                 return
 
+        # Narrow integer literals emitted as ((uint8_t)(7U)) / ((int8_t)(7)).
+        p_check: CExpr = parsed
+        if (
+            sc in ("i8", "i16", "u8", "u16")
+            and isinstance(parsed, CCast)
+            and parsed.dtype == sc
+        ):
+            p_check = parsed.expr
+
         # Negative numeric literal parsed as unary '-' on positive CConst.
         p_val: bool | int | float | None = None
         p_ty: str | None = None
-        if isinstance(parsed, CConst):
-            p_val = parsed.value
-            p_ty = parsed.dtype
+        if isinstance(p_check, CConst):
+            p_val = p_check.value
+            p_ty = sc if p_check is not parsed else p_check.dtype
         elif (
-            isinstance(parsed, CUnary)
-            and parsed.op == "-"
-            and isinstance(parsed.operand, CConst)
-            and not isinstance(parsed.operand.value, bool)
+            isinstance(p_check, CUnary)
+            and p_check.op == "-"
+            and isinstance(p_check.operand, CConst)
+            and not isinstance(p_check.operand.value, bool)
         ):
-            p_val = -parsed.operand.value
-            p_ty = parsed.operand.dtype
+            p_val = -p_check.operand.value
+            p_ty = sc if p_check is not parsed else p_check.operand.dtype
 
         if p_val is None or p_ty is None:
             self._fail(
@@ -1231,7 +1285,8 @@ class _LIRReadbackChecker:
         label: str,
         line: int | None,
     ) -> None:
-        # Floating floor division: LIRBinary("//", a, b, f32/f64) -> floor[f](a / b)
+        # Floating floor division: accept verified loopty_floordiv_f32/f64
+        # (parsed as CBinary("//", ..., f32/f64)) or legacy floor(a / b).
         if spec.op == "//" and spec.dtype.is_float:
             if (
                 isinstance(parsed, CCall)
@@ -1245,12 +1300,39 @@ class _LIRReadbackChecker:
                 self._check_expr(spec.left, div.left, label=f"{label} lhs", line=line)
                 self._check_expr(spec.right, div.right, label=f"{label} rhs", line=line)
                 return
-            self._fail(
-                "operator",
-                f"{label}: expected float floor division floor(a / b), got {parsed!r}",
-                line,
-            )
-            return
+            if not (isinstance(parsed, CBinary) and parsed.op == "//"):
+                self._fail(
+                    "operator",
+                    f"{label}: expected float floor division, got {parsed!r}",
+                    line,
+                )
+                return
+
+        # Unwrap exact narrowing wrap casts emitted for C99 integer promotion
+        # (e.g. ((uint8_t)(a + b))) or 64-bit helper results ((int32_t)(loopty_...)).
+        narrow_wrap = False
+        helper_wrap = False
+        eff_parsed: CExpr = parsed
+        if (
+            isinstance(parsed, CCast)
+            and parsed.dtype == spec.dtype.scalar
+            and isinstance(parsed.expr, CBinary)
+        ):
+            inner_bin = parsed.expr
+            if (
+                spec.dtype.scalar in ("i8", "i16", "u8", "u16")
+                and spec.op in ("+", "-", "*", "&", "|", "^")
+                and inner_bin.dtype == "i32"
+            ):
+                narrow_wrap = True
+                eff_parsed = inner_bin
+            elif (
+                spec.op in ("//", "%", "min", "max")
+                and spec.dtype.scalar in ("i8", "i16", "i32", "u8", "u16", "u32")
+                and inner_bin.dtype == ("i64" if spec.dtype.is_signed else "u64")
+            ):
+                helper_wrap = True
+                eff_parsed = inner_bin
 
         # Normalized subtraction of a negative constant: x + (-k) emitted as x - k
         if (
@@ -1258,16 +1340,20 @@ class _LIRReadbackChecker:
             and isinstance(spec.right, LIRConst)
             and not isinstance(spec.right.value, bool)
             and spec.right.value < 0
-            and isinstance(parsed, CBinary)
-            and parsed.op == "-"
-            and parsed.dtype == spec.dtype.scalar
+            and isinstance(eff_parsed, CBinary)
+            and eff_parsed.op == "-"
+            and (narrow_wrap or eff_parsed.dtype == spec.dtype.scalar)
         ):
             pos_const = LIRConst(-spec.right.value, spec.right.dtype)
-            self._check_expr(spec.left, parsed.left, label=f"{label} lhs", line=line)
-            self._check_const(pos_const, parsed.right, label=f"{label} rhs", line=line)
+            self._check_expr(
+                spec.left, eff_parsed.left, label=f"{label} lhs", line=line
+            )
+            self._check_const(
+                pos_const, eff_parsed.right, label=f"{label} rhs", line=line
+            )
             return
 
-        if not isinstance(parsed, CBinary):
+        if not isinstance(eff_parsed, CBinary):
             self._fail(
                 "operator",
                 f"{label}: expected binary {spec.op!r}, got {parsed!r}",
@@ -1275,31 +1361,36 @@ class _LIRReadbackChecker:
             )
             return
 
-        if parsed.op != spec.op:
+        if eff_parsed.op != spec.op:
             self._fail(
                 "operator",
                 f"{label}: binary operator mismatch: "
-                f"spec={spec.op!r}, parsed={parsed.op!r}",
+                f"spec={spec.op!r}, parsed={eff_parsed.op!r}",
                 line,
             )
             return
 
-        if parsed.dtype != spec.dtype.scalar:
+        if not (narrow_wrap or helper_wrap) and eff_parsed.dtype != spec.dtype.scalar:
             self._fail(
                 "type",
                 f"{label}: binary {spec.op!r} dtype mismatch: "
-                f"spec={spec.dtype.scalar}, parsed={parsed.dtype}",
+                f"spec={spec.dtype.scalar}, parsed={eff_parsed.dtype}",
                 line,
             )
 
-        # Helper wrappers cast arguments to (int64_t) or (double) when calling
-        # loopty_*_i64 or pow. Unwrap ONLY non-narrowing casts that match the
-        # spec operand type.
-        c_left = parsed.left
-        c_right = parsed.right
+        # Helper wrappers cast arguments when calling loopty_* helpers or pow.
+        # Unwrap ONLY non-narrowing casts that match the spec operand type.
+        c_left = eff_parsed.left
+        c_right = eff_parsed.right
         if spec.op in ("//", "%", "min", "max") and spec.dtype.is_int:
-            c_left = _unwrap_exact_cast(c_left, spec.left.dtype.scalar, "i64")
-            c_right = _unwrap_exact_cast(c_right, spec.right.dtype.scalar, "i64")
+            wide_ty = "i64" if spec.dtype.is_signed else "u64"
+            c_left = _unwrap_exact_cast(c_left, spec.left.dtype.scalar, wide_ty)
+            c_right = _unwrap_exact_cast(c_right, spec.right.dtype.scalar, wide_ty)
+        elif spec.op in ("<<", ">>") and spec.dtype.is_int:
+            c_left = _unwrap_exact_cast(
+                c_left, spec.left.dtype.scalar, spec.dtype.scalar
+            )
+            c_right = _unwrap_exact_cast(c_right, spec.right.dtype.scalar, "u64")
         elif spec.op == "pow" and spec.dtype.scalar == "f64":
             c_left = _unwrap_exact_cast(c_left, spec.left.dtype.scalar, "f64")
             c_right = _unwrap_exact_cast(c_right, spec.right.dtype.scalar, "f64")

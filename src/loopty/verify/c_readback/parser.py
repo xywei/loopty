@@ -12,6 +12,7 @@ from .lexer import (
     _CANONICAL_HELPER_TOKENS,
     _FORBIDDEN_STATEMENTS,
     _HELPER_BINARY_OPS,
+    _HELPER_UNARY_OPS,
     _classify_unsupported_call,
     _preprocess_and_lex,
     _Tok,
@@ -1112,7 +1113,24 @@ class _C99Parser:
                     f"{name} takes 2 arguments, got {len(args)}",
                     line,
                 )
-            return CBinary(_HELPER_BINARY_OPS[name], args[0], args[1], "i64")
+            bin_op, ret_dt = _HELPER_BINARY_OPS[name]
+            return CBinary(bin_op, args[0], args[1], ret_dt)
+
+        if name in _HELPER_UNARY_OPS:
+            if name not in self.helpers:
+                raise CReadbackParseError(
+                    f"undeclared helper {name}",
+                    f"call to {name!r} without matching static inline helper",
+                    line,
+                )
+            if len(args) != 1:
+                raise CReadbackParseError(
+                    f"arity mismatch for {name}",
+                    f"{name} takes 1 argument, got {len(args)}",
+                    line,
+                )
+            canon_u, ret_dt = _HELPER_UNARY_OPS[name]
+            return CCall(func=canon_u, args=args, dtype=ret_dt)
 
         entry = _ALLOWED_MATH_CALLS.get(name)
         if entry is None:
@@ -1131,8 +1149,6 @@ class _C99Parser:
             )
         if canon in ("min", "max", "pow"):
             return CBinary(canon, args[0], args[1], ret_dtype)
-        if canon == "fmod":
-            return CBinary("%", args[0], args[1], ret_dtype)
         return CCall(func=canon, args=args, dtype=ret_dtype)
 
 

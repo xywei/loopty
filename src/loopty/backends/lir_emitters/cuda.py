@@ -57,6 +57,12 @@ from loopty.ir.lir import (
     LIRVar,
     LIRWhile,
 )
+from loopty.ir.lir._c_helpers import (
+    emit_c_abs_call,
+    emit_c_binary_op,
+    emit_c_helper_defs,
+    wrap_c_narrow_int,
+)
 
 # ---------------------------------------------------------------------------
 # 2. CUDA C++ Emitter: emit_cuda(kernel) -> str
@@ -251,46 +257,16 @@ class _CUDAEmitter(_SplitComplexMixin):
             lhs = self._emit_expr(expr.left, pre, pad)
             rhs = self._emit_expr(expr.right, pre, pad)
             op = expr.op
-            if op == "//":
-                if expr.dtype.is_float:
-                    fn = "floorf" if expr.dtype == F32 else "floor"
-                    return f"{fn}(({lhs}) / ({rhs}))"
-                self.helpers.add("floordiv_i64")
-                return f"loopty_floordiv_i64((int64_t)({lhs}), (int64_t)({rhs}))"
-            if op == "%":
-                if expr.dtype.is_float:
-                    fn = "fmodf" if expr.dtype == F32 else "fmod"
-                    return f"{fn}({lhs}, {rhs})"
-                self.helpers.add("mod_i64")
-                return f"loopty_mod_i64((int64_t)({lhs}), (int64_t)({rhs}))"
-            if op == "min":
-                if expr.dtype == F32:
-                    return f"fminf({lhs}, {rhs})"
-                if expr.dtype == F64:
-                    return f"fmin({lhs}, {rhs})"
-                self.helpers.add("min_i64")
-                return f"loopty_min_i64((int64_t)({lhs}), (int64_t)({rhs}))"
-            if op == "max":
-                if expr.dtype == F32:
-                    return f"fmaxf({lhs}, {rhs})"
-                if expr.dtype == F64:
-                    return f"fmax({lhs}, {rhs})"
-                self.helpers.add("max_i64")
-                return f"loopty_max_i64((int64_t)({lhs}), (int64_t)({rhs}))"
-            if op == "pow":
-                fn = "powf" if expr.dtype == F32 else "pow"
-                return (
-                    f"{fn}((double)({lhs}), (double)({rhs}))"
-                    if fn == "pow"
-                    else f"{fn}({lhs}, {rhs})"
-                )
+            special = emit_c_binary_op(op, expr.dtype, lhs, rhs, self.helpers)
+            if special is not None:
+                return special
             if op == "+" and _can_negate_const(expr.right):
                 assert isinstance(expr.right, LIRConst)
                 pos_rhs = self._emit_const(
                     LIRConst(-expr.right.value, expr.right.dtype)  # type: ignore[operator]
                 )
-                return f"({lhs} - {pos_rhs})"
-            return f"({lhs} {op} {rhs})"
+                return wrap_c_narrow_int(expr.dtype, f"({lhs} - {pos_rhs})")
+            return wrap_c_narrow_int(expr.dtype, f"({lhs} {op} {rhs})")
         if isinstance(expr, LIRSelect):
             c = self._emit_expr(expr.cond, pre, pad)
             t = self._emit_expr(expr.then_val, pre, pad)
@@ -328,13 +304,7 @@ class _CUDAEmitter(_SplitComplexMixin):
                     call_args.append(self._emit_expr(a, pre, pad))
             args_c = ", ".join(call_args)
             if expr.func == "abs":
-                if expr.dtype == F32:
-                    return f"fabsf({args_c})"
-                if expr.dtype == F64:
-                    return f"fabs({args_c})"
-                if expr.dtype == I64:
-                    return f"llabs({args_c})"
-                return f"abs({args_c})"
+                return emit_c_abs_call(expr.dtype, args_c, self.helpers)
             if expr.dtype == F32 and expr.func in _CUDA_MATH_F32:
                 return f"{_CUDA_MATH_F32[expr.func]}({args_c})"
             if expr.func in _CUDA_MATH_F64:
@@ -777,51 +747,11 @@ class _CUDAEmitter(_SplitComplexMixin):
             "",
         ]
 
-        if "floordiv_i64" in self.helpers:
-            lines.extend(
-                [
-                    "__device__ static inline int64_t loopty_floordiv_i64("
-                    "int64_t a, int64_t b) {",
-                    "    int64_t q = a / b;",
-                    "    int64_t r = a % b;",
-                    "    if (r != 0LL && ((r < 0LL) != (b < 0LL))) q -= 1LL;",
-                    "    return q;",
-                    "}",
-                    "",
-                ]
-            )
-        if "mod_i64" in self.helpers:
-            lines.extend(
-                [
-                    "__device__ static inline int64_t loopty_mod_i64("
-                    "int64_t a, int64_t b) {",
-                    "    int64_t r = a % b;",
-                    "    if (r != 0LL && ((r < 0LL) != (b < 0LL))) r += b;",
-                    "    return r;",
-                    "}",
-                    "",
-                ]
-            )
-        if "min_i64" in self.helpers:
-            lines.extend(
-                [
-                    "__device__ static inline int64_t loopty_min_i64("
-                    "int64_t a, int64_t b) {",
-                    "    return a < b ? a : b;",
-                    "}",
-                    "",
-                ]
-            )
-        if "max_i64" in self.helpers:
-            lines.extend(
-                [
-                    "__device__ static inline int64_t loopty_max_i64("
-                    "int64_t a, int64_t b) {",
-                    "    return a > b ? a : b;",
-                    "}",
-                    "",
-                ]
-            )
+        for hline in emit_c_helper_defs(self.helpers):
+            if hline.startswith("static inline "):
+                lines.append(f"__device__ {hline}")
+            else:
+                lines.append(hline)
         for key in sorted(h for h in self.helpers if h.startswith("atomic_")):
             lines.extend(self._emit_float_atomic_helper(key))
 

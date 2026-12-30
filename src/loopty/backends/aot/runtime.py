@@ -409,9 +409,20 @@ class AOTKernelHandle:
 
         # Enforce assumed/required size conditions, typed index-array bounds, and
         # undecided indirect-access bounds BEFORE invoking native C code.
+        sizes: dict[str, int] | None = None
         if self._call_gate.has_pre_call_checks:
             sizes = self._collect_all_sizes(bound)
-            self._call_gate.validate_pre_call(bound, sizes)
+            self._call_gate.validate_pre_call(
+                bound,
+                sizes,
+                check_bounds=(
+                    self._c_bounds_check_fn is None
+                    or bool(
+                        isinstance(self._evidence, AOTKernelEvidence)
+                        and self._evidence.runtime_bounds_checks
+                    )
+                ),
+            )
 
         c_args: list[Any] = []
         for p in self._params:
@@ -456,7 +467,10 @@ class AOTKernelHandle:
                 else:
                     c_args.append(int(val))
 
-        self._call_gate.check_c_bounds(c_args)
+        if self._c_bounds_check_fn is not None:
+            if sizes is None and self._call_gate.bounds_checker is not None:
+                sizes = self._collect_all_sizes(bound)
+            self._call_gate.check_c_bounds(c_args, supplied=bound, sizes=sizes)
 
         return self._fn(*c_args)
 
@@ -521,17 +535,15 @@ class AOTLibrary:
                 if ke.bounds_check_fn
                 else None
             )
-            bc = None
-            if c_bc_fn is None:
-                bc = (
-                    _runtime_bounds_checkers.get(ke.name)
-                    if _runtime_bounds_checkers is not None
-                    else None
+            bc = (
+                _runtime_bounds_checkers.get(ke.name)
+                if _runtime_bounds_checkers is not None
+                else None
+            )
+            if bc is None and ke.requires_concrete_bounds_check:
+                bc = _LIVE_BOUNDS_CHECKERS.get(
+                    (resolved_path, ke.name, ke.c_source_sha256)
                 )
-                if bc is None and ke.requires_concrete_bounds_check:
-                    bc = _LIVE_BOUNDS_CHECKERS.get(
-                        (resolved_path, ke.name, ke.c_source_sha256)
-                    )
             handle = AOTKernelHandle(
                 fn, ke, bounds_checker=bc, c_bounds_check_fn=c_bc_fn
             )

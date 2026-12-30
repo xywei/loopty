@@ -14,10 +14,22 @@ from loopty.ir.lir._c_helpers import (
     _C_MATH_F64 as _C_MATH_F64,
 )
 from loopty.ir.lir._c_helpers import (
+    emit_c_abs_call as _emit_c_abs_call,
+)
+from loopty.ir.lir._c_helpers import (
+    emit_c_binary_op as _emit_c_binary_op,
+)
+from loopty.ir.lir._c_helpers import (
+    emit_c_bitop_call as _emit_c_bitop_call,
+)
+from loopty.ir.lir._c_helpers import (
     emit_c_helper_defs as emit_c_helper_defs,
 )
 from loopty.ir.lir._c_helpers import (
     format_c_for_cond as _format_c_for_cond,
+)
+from loopty.ir.lir._c_helpers import (
+    wrap_c_narrow_int as _wrap_c_narrow_int,
 )
 from loopty.ir.lir.affine import _eval_const_int
 from loopty.ir.lir.nodes import (
@@ -49,7 +61,7 @@ from loopty.ir.lir.nodes import (
     LIRWhile,
     _contains_loop_or_sync,
 )
-from loopty.ir.lir.types import F32, F64, I64, AddressSpace, LIRType
+from loopty.ir.lir.types import F32, AddressSpace, LIRType
 
 #: Maximum byte size of a single compile-time-constant ``LIRAlloc`` buffer
 #: kept on the C stack. Larger static buffers and all dynamic-extent buffers
@@ -303,10 +315,18 @@ class _CEmitter:
             if iv == -(1 << 31):
                 return "INT32_MIN"
             return f"{iv}"
+        if sc == "i16":
+            return f"((int16_t)({iv}))"
+        if sc == "i8":
+            return f"((int8_t)({iv}))"
         if sc == "u64":
             return f"{iv}ULL"
-        if sc in ("u8", "u16", "u32"):
+        if sc == "u32":
             return f"{iv}U"
+        if sc == "u16":
+            return f"((uint16_t)({iv}U))"
+        if sc == "u8":
+            return f"((uint8_t)({iv}U))"
         return str(val)
 
     def _emit_complex_expr(
@@ -558,7 +578,12 @@ class _CEmitter:
                 fn = "hypotf" if expr.dtype == F32 else "hypot"
                 return f"{fn}({are}, {aim})"
             inner = self._emit_expr(expr.operand, pre, pad)
-            return f"({expr.op}({inner}))"
+            res_u = f"({expr.op}({inner}))"
+            return (
+                _wrap_c_narrow_int(expr.dtype, res_u)
+                if expr.op in ("-", "~")
+                else res_u
+            )
         if isinstance(expr, LIRBinary):
             if expr.left.dtype.is_complex or expr.right.dtype.is_complex:
                 buf = pre if pre is not None else []
@@ -574,39 +599,9 @@ class _CEmitter:
             lhs = self._emit_expr(expr.left, pre, pad)
             rhs = self._emit_expr(expr.right, pre, pad)
             op = expr.op
-            if op == "//":
-                if expr.dtype.is_float:
-                    fn = "floorf" if expr.dtype == F32 else "floor"
-                    return f"{fn}(({lhs}) / ({rhs}))"
-                self.helpers.add("floordiv_i64")
-                return f"loopty_floordiv_i64((int64_t)({lhs}), (int64_t)({rhs}))"
-            if op == "%":
-                if expr.dtype.is_float:
-                    fn = "fmodf" if expr.dtype == F32 else "fmod"
-                    return f"{fn}({lhs}, {rhs})"
-                self.helpers.add("mod_i64")
-                return f"loopty_mod_i64((int64_t)({lhs}), (int64_t)({rhs}))"
-            if op == "min":
-                if expr.dtype == F32:
-                    return f"fminf({lhs}, {rhs})"
-                if expr.dtype == F64:
-                    return f"fmin({lhs}, {rhs})"
-                self.helpers.add("min_i64")
-                return f"loopty_min_i64((int64_t)({lhs}), (int64_t)({rhs}))"
-            if op == "max":
-                if expr.dtype == F32:
-                    return f"fmaxf({lhs}, {rhs})"
-                if expr.dtype == F64:
-                    return f"fmax({lhs}, {rhs})"
-                self.helpers.add("max_i64")
-                return f"loopty_max_i64((int64_t)({lhs}), (int64_t)({rhs}))"
-            if op == "pow":
-                fn = "powf" if expr.dtype == F32 else "pow"
-                return (
-                    f"{fn}((double)({lhs}), (double)({rhs}))"
-                    if fn == "pow"
-                    else f"{fn}({lhs}, {rhs})"
-                )
+            special = _emit_c_binary_op(op, expr.dtype, lhs, rhs, self.helpers)
+            if special is not None:
+                return special
             if (
                 op == "+"
                 and isinstance(expr.right, LIRConst)
@@ -616,8 +611,8 @@ class _CEmitter:
                 pos_rhs = self._emit_const(
                     LIRConst(-expr.right.value, expr.right.dtype)  # type: ignore[operator]
                 )
-                return f"({lhs} - {pos_rhs})"
-            return f"({lhs} {op} {rhs})"
+                return _wrap_c_narrow_int(expr.dtype, f"({lhs} - {pos_rhs})")
+            return _wrap_c_narrow_int(expr.dtype, f"({lhs} {op} {rhs})")
         if isinstance(expr, LIRSelect):
             c = self._emit_expr(expr.cond, pre, pad)
             t = self._emit_expr(expr.then_val, pre, pad)
@@ -657,13 +652,13 @@ class _CEmitter:
                     call_args.append(self._emit_expr(a, pre, pad))
             args_c = ", ".join(call_args)
             if expr.func == "abs":
-                if expr.dtype == F32:
-                    return f"fabsf({args_c})"
-                if expr.dtype == F64:
-                    return f"fabs({args_c})"
-                if expr.dtype == I64:
-                    return f"llabs({args_c})"
-                return f"abs({args_c})"
+                return _emit_c_abs_call(expr.dtype, args_c, self.helpers)
+            if len(expr.args) == 1:
+                bitop_c = _emit_c_bitop_call(
+                    expr.func, expr.args[0].dtype, call_args[0], self.helpers
+                )
+                if bitop_c is not None:
+                    return bitop_c
             if expr.dtype == F32 and expr.func in _C_MATH_F32:
                 return f"{_C_MATH_F32[expr.func]}({args_c})"
             if expr.func in _C_MATH_F64:

@@ -333,6 +333,12 @@ from loopty.ir.lir.types import (
     F64 as F64,
 )
 from loopty.ir.lir.types import (
+    I8 as I8,
+)
+from loopty.ir.lir.types import (
+    I16 as I16,
+)
+from loopty.ir.lir.types import (
     I32 as I32,
 )
 from loopty.ir.lir.types import (
@@ -374,6 +380,8 @@ __all__ = [
     "COMPLEX128",
     "F32",
     "F64",
+    "I8",
+    "I16",
     "I32",
     "I64",
     "U8",

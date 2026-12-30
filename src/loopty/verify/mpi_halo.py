@@ -356,6 +356,18 @@ def _classify_distributed_inputs(
             and params_map[nm].ndim > max_ax
         }
     else:
+        has_sym_reduce_in = False
+        if reduce_op is not None and halo_offset_arg is None:
+            for nm, typ in term.params:
+                if not isinstance(typ, ArrType) or typ.ndim <= max_ax:
+                    continue
+                if nm in written_arrays and _is_reduced_output(
+                    nm, typ, axes, dist_out_override, reduce_op
+                ):
+                    continue
+                if all(not isinstance(typ.axes[ax], int) for ax in axes):
+                    has_sym_reduce_in = True
+                    break
         dist_in = set()
         for nm, typ in term.params:
             if not isinstance(typ, ArrType) or typ.ndim <= max_ax:
@@ -365,7 +377,14 @@ def _classify_distributed_inputs(
                 nm, typ, axes, dist_out_override, reduce_op
             ):
                 continue
-            if halo_offset_arg is not None or reduce_op is not None:
+            if halo_offset_arg is not None:
+                dist_in.add(nm)
+                continue
+            if reduce_op is not None:
+                if has_sym_reduce_in and any(
+                    isinstance(typ.axes[ax], int) for ax in axes
+                ):
+                    continue
                 dist_in.add(nm)
                 continue
             # Match output axis extents, or include any array with symbolic

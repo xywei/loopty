@@ -621,7 +621,7 @@ def _prepare_kernel(
         p.name for p in lir_kernel.params if p.is_buffer and not p.readonly
     )
     ec_raw_sc = getattr(soundness_src, "_size_conditions", None)
-    if ec_raw_sc:
+    if ec_raw_sc is not None and not callable(ec_raw_sc):
         ec_size_conds = tuple(ec_raw_sc)
     elif ec_term is not None and hasattr(soundness_src, "assumptions"):
         from loopty.ir.size_conditions import assumed as _assumed_size_conds
@@ -647,16 +647,16 @@ def _prepare_kernel(
             )
         else:
             requires_concrete_bounds_check = True
-            if target == "c":
-                from loopty.backends.aot._bounds_c import emit_aot_bounds_check_c
+        if target == "c":
+            from loopty.backends.aot._bounds_c import emit_aot_bounds_check_c
 
-                bc_art = emit_aot_bounds_check_c(
-                    lir_kernel, callees=callees, restrict=restrict
-                )
-                if bc_art is not None:
-                    bounds_check_fn_name = bc_art.fn_name
-                    bounds_check_sig = bc_art.c_signature
-                    bounds_check_c = bc_art.c_source
+            bc_art = emit_aot_bounds_check_c(
+                lir_kernel, callees=callees, restrict=restrict
+            )
+            if bc_art is not None:
+                bounds_check_fn_name = bc_art.fn_name
+                bounds_check_sig = bc_art.c_signature
+                bounds_check_c = bc_art.c_source
 
     lean_label = (
         "Lean-proved"

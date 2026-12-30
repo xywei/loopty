@@ -373,8 +373,9 @@ class RuntimeBoundsChecker:
                             bad_val = cand
                             break
                     raise IndexError(
-                        f"{self._term_name}, {chk.stmt_id}: index {bad_val} is out "
-                        f"of bounds for axis {chk.axis} with size {bound}"
+                        f"{self._term_name}, {chk.stmt_id}: {chk.target_array!r} "
+                        f"index {bad_val} is out of bounds for axis {chk.axis} "
+                        f"with size {bound}"
                     )
             return
         if self._vec_plan is not None:

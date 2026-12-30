@@ -15,6 +15,8 @@ _VALID_SCALARS = frozenset(
     {
         "f32",
         "f64",
+        "i8",
+        "i16",
         "i32",
         "i64",
         "u8",
@@ -32,12 +34,14 @@ _SCALAR_ALIASES: dict[str, str] = {
 }
 _FLOAT_SCALARS = frozenset({"f32", "f64"})
 _COMPLEX_SCALARS = frozenset({"complex64", "complex128"})
-_INT_SCALARS = frozenset({"i32", "i64", "u8", "u16", "u32", "u64"})
-_SIGNED_INT_SCALARS = frozenset({"i32", "i64"})
+_INT_SCALARS = frozenset({"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"})
+_SIGNED_INT_SCALARS = frozenset({"i8", "i16", "i32", "i64"})
 
 _SCALAR_TO_C: dict[str, str] = {
     "f32": "float",
     "f64": "double",
+    "i8": "int8_t",
+    "i16": "int16_t",
     "i32": "int32_t",
     "i64": "int64_t",
     "u8": "uint8_t",
@@ -52,6 +56,8 @@ _SCALAR_TO_C: dict[str, str] = {
 _SCALAR_BYTES: dict[str, int] = {
     "f32": 4,
     "f64": 8,
+    "i8": 1,
+    "i16": 2,
     "i32": 4,
     "i64": 8,
     "u8": 1,
@@ -67,7 +73,7 @@ _VALID_UNARY_OPS = frozenset(
     {"-", "!", "~", "conj", "real", "imag", "cabs", "cexp", "cexp_i"}
 )
 _ARITH_BINARY_OPS = frozenset({"+", "-", "*", "/", "//", "%", "min", "max", "pow"})
-_BITWISE_BINARY_OPS = frozenset({"&", "|", "^"})
+_BITWISE_BINARY_OPS = frozenset({"&", "|", "^", "<<", ">>"})
 _COMPLEX_ARITH_BINARY_OPS = frozenset({"+", "-", "*", "/"})
 _CMP_BINARY_OPS = frozenset({"==", "!=", "<", "<=", ">", ">="})
 _COMPLEX_CMP_BINARY_OPS = frozenset({"==", "!="})
@@ -168,6 +174,14 @@ class LIRType:
         return cls("f64", lanes)
 
     @classmethod
+    def i8(cls, lanes: int = 1) -> LIRType:
+        return cls("i8", lanes)
+
+    @classmethod
+    def i16(cls, lanes: int = 1) -> LIRType:
+        return cls("i16", lanes)
+
+    @classmethod
     def i32(cls, lanes: int = 1) -> LIRType:
         return cls("i32", lanes)
 
@@ -223,6 +237,8 @@ class LIRType:
                 "float64": "f64",
                 "double": "f64",
                 "float": "f32",
+                "int8": "i8",
+                "int16": "i16",
                 "int32": "i32",
                 "int64": "i64",
                 "uint8": "u8",
@@ -255,6 +271,8 @@ class LIRType:
             mapping = {
                 "float32": F32,
                 "float64": F64,
+                "int8": I8,
+                "int16": I16,
                 "int32": I32,
                 "int64": I64,
                 "uint8": U8,
@@ -298,6 +316,8 @@ class LIRType:
 
 F32 = LIRType("f32")
 F64 = LIRType("f64")
+I8 = LIRType("i8")
+I16 = LIRType("i16")
 I32 = LIRType("i32")
 I64 = LIRType("i64")
 U8 = LIRType("u8")
