@@ -293,6 +293,7 @@ def emit_foreign_call_stmt(
     pad: str,
     fresh_tmp: Callable[[str], str],
     result_is_alloc: bool,
+    result_name: str | None = None,
 ) -> list[str]:
     """Emit ABI-accurate C99 lines for one :class:`LIRForeignCall` statement."""
     spec: ForeignFunc = stmt.spec
@@ -336,14 +337,15 @@ def emit_foreign_call_stmt(
         f"{pad}/* lir.foreign_call: {spec.c_symbol} "
         f"(abi={spec.abi}, evidence={spec.evidence}) */"
     )
-    if stmt.result is None:
+    c_res = result_name if result_name is not None else stmt.result
+    if c_res is None:
         lines.append(f"{pad}{callee_expr}({args_str});")
     elif result_is_alloc:
-        lines.append(f"{pad}{stmt.result} = {callee_expr}({args_str});")
+        lines.append(f"{pad}{c_res} = {callee_expr}({args_str});")
     else:
         rdt = stmt.result_dtype or spec.return_type
         assert rdt is not None
         lines.append(
-            f"{pad}const {rdt.c_type} {stmt.result} = {callee_expr}({args_str});"
+            f"{pad}const {rdt.c_type} {c_res} = {callee_expr}({args_str});"
         )
     return lines
