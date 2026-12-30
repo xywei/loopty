@@ -89,6 +89,8 @@ _LIR_SCALAR_TO_NP: dict[str, Any] = {
     "f64": np.float64,
     "i32": np.int32,
     "i64": np.int64,
+    "u8": np.uint8,
+    "u16": np.uint16,
     "u32": np.uint32,
     "u64": np.uint64,
     "bool": np.bool_,

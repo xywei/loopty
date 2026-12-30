@@ -274,7 +274,24 @@ def _const_int_value(expr: LIRExpr) -> int | None:
         expr.value, bool
     ):
         return int(expr.value)
+    if isinstance(expr, LIRUnary) and expr.op == "-":
+        inner = _const_int_value(expr.operand)
+        return None if inner is None else -inner
     return None
+
+
+def _format_for_cond(
+    c_var: str, stop_c: str, step_c: str, step_const: int | None
+) -> str:
+    """Format a C-like ``for`` bound condition for positive/negative/symbolic step."""
+    if step_const is not None:
+        if step_const > 0:
+            return f"{c_var} < {stop_c}"
+        return f"{c_var} > {stop_c}"
+    return (
+        f"(({step_c}) > 0 ? ({c_var} < {stop_c}) "
+        f": (({step_c}) < 0 && ({c_var} > {stop_c})))"
+    )
 
 
 def _static_shape_product(shape: Sequence[LIRExpr]) -> int | None:

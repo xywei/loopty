@@ -48,6 +48,7 @@ from loopty.ir.lir import (
     AddressSpace,
     LIRAffineRegion,
     LIRAlloc,
+    LIRAtomic,
     LIRBinary,
     LIRBufferSlice,
     LIRConst,
@@ -293,8 +294,12 @@ def verify_and_instrument_inner_calls(
         if not in_parallel:
             return LIRIf(fail, (LIRReturn(LIRConst(code, I32)),), ())
         state["par_err"] = True
-        err_store = LIRStore(
-            "__loopty_stage_err", (), LIRConst(code, I32), AddressSpace.PRIVATE
+        err_store = LIRAtomic(
+            "xchg",
+            "__loopty_stage_err",
+            (LIRConst(0, I64),),
+            LIRConst(code, I32),
+            AddressSpace.SHARED,
         )
         return LIRIf(fail, (err_store,), ())
 
@@ -772,8 +777,8 @@ def verify_and_instrument_inner_calls(
             LIRAlloc(
                 "__loopty_stage_err",
                 I32,
-                (),
-                AddressSpace.PRIVATE,
+                (LIRConst(1, I64),),
+                AddressSpace.SHARED,
                 init=LIRConst(0, I32),
             )
         )
@@ -782,7 +787,14 @@ def verify_and_instrument_inner_calls(
     final_ret = I32 if needs_status else host_kernel.return_type
     if needs_status and (not final_body or not isinstance(final_body[-1], LIRReturn)):
         ret_v: LIRExpr = (
-            LIRVar("__loopty_stage_err", I32) if state["par_err"] else LIRConst(0, I32)
+            LIRLoad(
+                "__loopty_stage_err",
+                (LIRConst(0, I64),),
+                I32,
+                AddressSpace.SHARED,
+            )
+            if state["par_err"]
+            else LIRConst(0, I32)
         )
         final_body.append(LIRReturn(ret_v))
 

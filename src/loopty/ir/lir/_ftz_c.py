@@ -19,7 +19,7 @@ FTZ_MODES: tuple[str, ...] = ("on", "off", "auto")
 FTZ_EVIDENCE_LABEL: str = "fp_relaxed"
 
 _C_FUNC_RE = re.compile(
-    r"(?m)^(?P<ret>(?:void|int64_t|int32_t|uint64_t|uint32_t|double|float|bool)"
+    r"(?m)^(?P<ret>(?:void|int64_t|int32_t|uint64_t|uint32_t|uint16_t|uint8_t|double|float|bool)"
     r"(?:\s+__attribute__\s*\(\([^)]*\)\))?)\s+"
     r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\((?P<params>[^)]*)\)\s*\{"
 )

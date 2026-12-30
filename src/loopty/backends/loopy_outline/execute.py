@@ -169,6 +169,8 @@ def _lir_type_to_ctypes(dtype: LIRType) -> Any:
         "f64": ctypes.c_double,
         "i32": ctypes.c_int32,
         "i64": ctypes.c_int64,
+        "u8": ctypes.c_uint8,
+        "u16": ctypes.c_uint16,
         "u32": ctypes.c_uint32,
         "u64": ctypes.c_uint64,
         "bool": ctypes.c_bool,

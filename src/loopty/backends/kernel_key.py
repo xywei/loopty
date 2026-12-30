@@ -32,6 +32,7 @@ import os
 import sys
 import textwrap
 import types
+import weakref
 from collections.abc import Iterator, Mapping
 from fractions import Fraction
 from typing import Annotated, Any, get_args, get_origin
@@ -409,12 +410,22 @@ class _Scope(dict):
         return self._under.get(name, default)
 
 
+_FUNC_TEXT_CACHE: weakref.WeakKeyDictionary[types.FunctionType, str] = (
+    weakref.WeakKeyDictionary()
+)
+
+
 def _text(fn: types.FunctionType) -> str:
     """The function's source text, which a trace reads for local arrays and names."""
+    cached = _FUNC_TEXT_CACHE.get(fn)
+    if cached is not None:
+        return cached
     try:
-        return textwrap.dedent(inspect.getsource(fn))
+        src = textwrap.dedent(inspect.getsource(fn))
     except (OSError, TypeError, SyntaxError, IndexError):
-        return ""
+        src = ""
+    _FUNC_TEXT_CACHE[fn] = src
+    return src
 
 
 def _parsed(text: str) -> ast.AST | None:

@@ -12,7 +12,19 @@ _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _REGION_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.+]*$")
 
 _VALID_SCALARS = frozenset(
-    {"f32", "f64", "i32", "i64", "u32", "u64", "bool", "complex64", "complex128"}
+    {
+        "f32",
+        "f64",
+        "i32",
+        "i64",
+        "u8",
+        "u16",
+        "u32",
+        "u64",
+        "bool",
+        "complex64",
+        "complex128",
+    }
 )
 _SCALAR_ALIASES: dict[str, str] = {
     "c64": "complex64",
@@ -20,7 +32,7 @@ _SCALAR_ALIASES: dict[str, str] = {
 }
 _FLOAT_SCALARS = frozenset({"f32", "f64"})
 _COMPLEX_SCALARS = frozenset({"complex64", "complex128"})
-_INT_SCALARS = frozenset({"i32", "i64", "u32", "u64"})
+_INT_SCALARS = frozenset({"i32", "i64", "u8", "u16", "u32", "u64"})
 _SIGNED_INT_SCALARS = frozenset({"i32", "i64"})
 
 _SCALAR_TO_C: dict[str, str] = {
@@ -28,6 +40,8 @@ _SCALAR_TO_C: dict[str, str] = {
     "f64": "double",
     "i32": "int32_t",
     "i64": "int64_t",
+    "u8": "uint8_t",
+    "u16": "uint16_t",
     "u32": "uint32_t",
     "u64": "uint64_t",
     "bool": "bool",
@@ -40,6 +54,8 @@ _SCALAR_BYTES: dict[str, int] = {
     "f64": 8,
     "i32": 4,
     "i64": 8,
+    "u8": 1,
+    "u16": 2,
     "u32": 4,
     "u64": 8,
     "bool": 1,
@@ -51,11 +67,14 @@ _VALID_UNARY_OPS = frozenset(
     {"-", "!", "~", "conj", "real", "imag", "cabs", "cexp", "cexp_i"}
 )
 _ARITH_BINARY_OPS = frozenset({"+", "-", "*", "/", "//", "%", "min", "max", "pow"})
+_BITWISE_BINARY_OPS = frozenset({"&", "|", "^"})
 _COMPLEX_ARITH_BINARY_OPS = frozenset({"+", "-", "*", "/"})
 _CMP_BINARY_OPS = frozenset({"==", "!=", "<", "<=", ">", ">="})
 _COMPLEX_CMP_BINARY_OPS = frozenset({"==", "!="})
 _LOGIC_BINARY_OPS = frozenset({"&&", "||"})
-_VALID_BINARY_OPS = _ARITH_BINARY_OPS | _CMP_BINARY_OPS | _LOGIC_BINARY_OPS
+_VALID_BINARY_OPS = (
+    _ARITH_BINARY_OPS | _BITWISE_BINARY_OPS | _CMP_BINARY_OPS | _LOGIC_BINARY_OPS
+)
 _VALID_ATOMIC_OPS = frozenset({"add", "min", "max", "and", "or", "xor", "xchg"})
 _VALID_STORE_OPS = frozenset({"+", "-", "*", "/"})
 
@@ -157,6 +176,14 @@ class LIRType:
         return cls("i64", lanes)
 
     @classmethod
+    def u8(cls, lanes: int = 1) -> LIRType:
+        return cls("u8", lanes)
+
+    @classmethod
+    def u16(cls, lanes: int = 1) -> LIRType:
+        return cls("u16", lanes)
+
+    @classmethod
     def u32(cls, lanes: int = 1) -> LIRType:
         return cls("u32", lanes)
 
@@ -198,6 +225,8 @@ class LIRType:
                 "float": "f32",
                 "int32": "i32",
                 "int64": "i64",
+                "uint8": "u8",
+                "uint16": "u16",
                 "uint32": "u32",
                 "uint64": "u64",
                 "real": "f64",
@@ -228,6 +257,8 @@ class LIRType:
                 "float64": F64,
                 "int32": I32,
                 "int64": I64,
+                "uint8": U8,
+                "uint16": U16,
                 "uint32": U32,
                 "uint64": U64,
                 "bool": BOOL,
@@ -269,6 +300,8 @@ F32 = LIRType("f32")
 F64 = LIRType("f64")
 I32 = LIRType("i32")
 I64 = LIRType("i64")
+U8 = LIRType("u8")
+U16 = LIRType("u16")
 U32 = LIRType("u32")
 U64 = LIRType("u64")
 BOOL = LIRType("bool")

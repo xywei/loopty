@@ -16,6 +16,10 @@ from loopty.ir.lir._c_helpers import (
 from loopty.ir.lir._c_helpers import (
     emit_c_helper_defs as emit_c_helper_defs,
 )
+from loopty.ir.lir._c_helpers import (
+    format_c_for_cond as _format_c_for_cond,
+)
+from loopty.ir.lir.affine import _eval_const_int
 from loopty.ir.lir.nodes import (
     LIRAffineRegion,
     LIRAlloc,
@@ -301,7 +305,7 @@ class _CEmitter:
             return f"{iv}"
         if sc == "u64":
             return f"{iv}ULL"
-        if sc == "u32":
+        if sc in ("u8", "u16", "u32"):
             return f"{iv}U"
         return str(val)
 
@@ -1097,29 +1101,50 @@ class _CEmitter:
                 lhs = f"{self._cid(stmt.buffer)}[{idx_c}]"
                 val_c = self._emit_expr(stmt.value, at_pre, pad)
                 out.extend(at_pre)
-                if stmt.result_var is not None:
-                    rty = stmt.value.dtype.c_type
-                    out.append(
-                        f"{pad}const {rty} {self._cid(stmt.result_var)} = {lhs};"
-                    )
+                omp_sync = self.openmp and in_parallel
                 if stmt.op == "add":
-                    out.append(f"{pad}/* atomic_add */ {lhs} += {val_c};")
+                    op_line = f"/* atomic_add */ {lhs} += {val_c};"
                 elif stmt.op == "min":
-                    out.append(
-                        f"{pad}/* atomic_min */ if (({val_c}) < {lhs}) {lhs} = {val_c};"
+                    op_line = (
+                        f"/* atomic_min */ if (({val_c}) < {lhs}) {lhs} = {val_c};"
                     )
                 elif stmt.op == "max":
-                    out.append(
-                        f"{pad}/* atomic_max */ if (({val_c}) > {lhs}) {lhs} = {val_c};"
+                    op_line = (
+                        f"/* atomic_max */ if (({val_c}) > {lhs}) {lhs} = {val_c};"
                     )
                 elif stmt.op == "and":
-                    out.append(f"{pad}/* atomic_and */ {lhs} &= {val_c};")
+                    op_line = f"/* atomic_and */ {lhs} &= {val_c};"
                 elif stmt.op == "or":
-                    out.append(f"{pad}/* atomic_or */ {lhs} |= {val_c};")
+                    op_line = f"/* atomic_or */ {lhs} |= {val_c};"
                 elif stmt.op == "xor":
-                    out.append(f"{pad}/* atomic_xor */ {lhs} ^= {val_c};")
-                elif stmt.op == "xchg":
-                    out.append(f"{pad}/* atomic_xchg */ {lhs} = {val_c};")
+                    op_line = f"/* atomic_xor */ {lhs} ^= {val_c};"
+                else:
+                    op_line = f"/* atomic_xchg */ {lhs} = {val_c};"
+                if stmt.result_var is not None:
+                    rty = stmt.value.dtype.c_type
+                    rname = self._cid(stmt.result_var)
+                    if omp_sync:
+                        out.append(f"{pad}{rty} {rname};")
+                        out.append(f"{pad}#ifdef _OPENMP")
+                        out.append(f"{pad}#pragma omp critical")
+                        out.append(f"{pad}#endif")
+                        out.append(f"{pad}{{ {rname} = {lhs}; {op_line} }}")
+                    else:
+                        out.append(f"{pad}const {rty} {rname} = {lhs};")
+                        out.append(f"{pad}{op_line}")
+                else:
+                    if omp_sync:
+                        omp_clause = (
+                            "atomic write"
+                            if stmt.op == "xchg"
+                            else "atomic update"
+                            if stmt.op in ("add", "and", "or", "xor")
+                            else "critical"
+                        )
+                        out.append(f"{pad}#ifdef _OPENMP")
+                        out.append(f"{pad}#pragma omp {omp_clause}")
+                        out.append(f"{pad}#endif")
+                    out.append(f"{pad}{op_line}")
 
             elif isinstance(stmt, LIRFor):
                 hints: list[str] = []
@@ -1139,10 +1164,17 @@ class _CEmitter:
                 if hints:
                     out.append(f"{pad}/* lir.for: {', '.join(hints)} */")
 
-                emit_omp_par = self.openmp and stmt.parallel and not in_parallel
+                step_const = _eval_const_int(stmt.step)
+                emit_omp_par = (
+                    self.openmp
+                    and stmt.parallel
+                    and not in_parallel
+                    and step_const is not None
+                )
                 emit_simd = (
                     self.simd
                     and stmt.vector_lanes > 1
+                    and step_const is not None
                     and not emit_omp_par
                     and not _contains_loop_or_sync(stmt.body)
                     and not self._body_has_heap_alloc(stmt.body)
@@ -1213,9 +1245,10 @@ class _CEmitter:
                 e_c = self._emit_expr(stmt.stop, for_pre, pad)
                 step_c = self._emit_expr(stmt.step, for_pre, pad)
                 out.extend(for_pre)
+                cond_c = _format_c_for_cond(c_var, e_c, step_c, step_const)
                 out.append(
                     f"{pad}for ({v_ty} {c_var} = {s_c}; "
-                    f"{c_var} < {e_c}; {c_var} += {step_c}) {{"
+                    f"{cond_c}; {c_var} += {step_c}) {{"
                 )
                 self._emit_block(
                     stmt.body,
