@@ -18,6 +18,11 @@ from typing import Any
 
 import numpy as np
 
+from loopty.backends.hw_arch import (
+    CpuArchSpec,
+    read_cpu_flag_tokens,
+    select_cpu_arch_from_flags,
+)
 from loopty.backends.toolchain import C_FLAGS
 
 _C_LIB_LOCK = threading.Lock()
@@ -47,6 +52,49 @@ class HostCIsa:
     arm_dotprod: bool = False
     arm_bf16: bool = False
 
+    @property
+    def capabilities(self) -> frozenset[str]:
+        """Return canonical :mod:`loopty.backends.hw_arch` capability tokens."""
+        caps: set[str] = set()
+        if self.avx2:
+            caps.add("avx2")
+        if self.fma:
+            caps.add("fma")
+        if self.avx512f:
+            caps.add("avx512f")
+        if self.avx512bw:
+            caps.add("avx512bw")
+        if self.avx512vl:
+            caps.add("avx512vl")
+        if self.avx512vnni:
+            caps.update(("avx512_vnni", "vnni"))
+        if self.avx512bf16:
+            caps.update(("avx512_bf16", "bf16"))
+        if self.avx512fp16:
+            caps.update(("avx512_fp16", "fp16"))
+        if self.avx_vnni:
+            caps.add("avx_vnni")
+        if self.arm_neon:
+            caps.add("neon")
+        if self.arm_dotprod:
+            caps.update(("arm_dotprod", "dotprod"))
+        if self.arm_bf16:
+            caps.update(("arm_bf16", "bf16"))
+        return frozenset(caps)
+
+    def supports(self, cap: str) -> bool:
+        """Return ``True`` iff this host ISA advertises capability ``cap``."""
+        return cap in self.capabilities
+
+    def cpu_arch_spec(self) -> CpuArchSpec:
+        """Resolve the closest registered :class:`CpuArchSpec` for this host ISA."""
+        tokens = set(self.capabilities)
+        if self.avx512f and self.avx512bw and self.avx512vl:
+            tokens.add("avx512dq")
+            if self.fma or self.avx512bf16 or self.avx512vnni:
+                tokens.add("fma")
+        return select_cpu_arch_from_flags(self.arch, tokens)
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "arch": self.arch,
@@ -66,30 +114,7 @@ class HostCIsa:
 
 
 def _read_cpu_flag_tokens() -> frozenset[str]:
-    tokens: set[str] = set()
-    cpuinfo = Path("/proc/cpuinfo")
-    if cpuinfo.is_file():
-        try:
-            text = cpuinfo.read_text(encoding="utf-8", errors="ignore")
-            for line in text.splitlines():
-                low = line.lower()
-                if low.startswith(("flags", "features")):
-                    _, _, rhs = low.partition(":")
-                    tokens.update(rhs.split())
-                    break
-        except OSError:
-            pass
-    if not tokens and platform.system() == "Darwin":
-        try:
-            out = subprocess.check_output(
-                ["sysctl", "-a"], text=True, stderr=subprocess.DEVNULL, timeout=3
-            ).lower()
-            for line in out.splitlines():
-                if "hw.optional" in line or "machdep.cpu.features" in line:
-                    tokens.update(line.replace(":", " ").split())
-        except Exception:
-            pass
-    return frozenset(tokens)
+    return read_cpu_flag_tokens()
 
 
 @lru_cache(maxsize=1)
@@ -122,9 +147,9 @@ def detect_host_c_isa() -> HostCIsa:
 def preferred_c_bf16_isa(host: HostCIsa | None = None) -> str:
     """Return preferred native-C BF16 ISA label for ``host``."""
     h = detect_host_c_isa() if host is None else host
-    if h.avx512f and h.avx512bf16:
+    if h.supports("avx512f") and h.supports("avx512_bf16"):
         return "avx512_bf16"
-    if h.arm_bf16:
+    if h.supports("arm_bf16"):
         return "arm_bf16"
     return "portable"
 
@@ -132,13 +157,13 @@ def preferred_c_bf16_isa(host: HostCIsa | None = None) -> str:
 def preferred_c_vnni_isa(host: HostCIsa | None = None) -> str:
     """Return preferred native-C INT8 dot-product ISA label for ``host``."""
     h = detect_host_c_isa() if host is None else host
-    if h.avx512f and h.avx512vnni:
+    if h.supports("avx512f") and h.supports("avx512_vnni"):
         return "avx512_vnni"
-    if h.avx_vnni:
+    if h.supports("avx_vnni"):
         return "avx_vnni"
-    if h.avx2:
+    if h.supports("avx2"):
         return "avx2"
-    if h.arm_dotprod:
+    if h.supports("arm_dotprod"):
         return "arm_sdot"
     return "portable"
 
