@@ -80,6 +80,121 @@ Key capabilities wired into `target="cuda"` schedules:
   memory directly from `nvcc -Xptxas -v` — see [Roofline, profiler &
   contracts](roofline.md).
 
+## Modular CUDA architecture & emitter registry
+
+CUDA hardware support is driven by a single declarative registry in
+`loopty.backends.cuda` rather than scattered `sm >= N` checks. Built-in
+`CudaArchSpec` entries cover Volta through Blackwell (`sm_70`, `sm_80`,
+`sm_86`, `sm_89`, `sm_90`, `sm_90a`, `sm_100`, `sm_100a`, `sm_120`, `sm_120a`),
+and unrecognized `sm_*` strings synthesize a conservative fallback spec that
+never silently inherits architecture-locked capabilities (`wgmma`, `tcgen05`).
+
+- **Inspect & resolve architectures:** `resolve_cuda_arch("sm_90a")` returns a
+  frozen `CudaArchSpec` with `.capabilities`, `.max_smem_per_block_kb`,
+  `.tmem_per_sm_kb`, `.min_ptx_isa`, `.tensor_core_families`, and
+  `.default_roofline_profile`. Calling `spec.require("wgmma")` on an
+  incompatible target raises an actionable `ValueError` naming supported
+  alternatives (e.g. `mma_sync`, `decode_fp16_gqa`, or a custom emitter).
+- **Extend with custom SKUs, emitters, and roofline profiles:** Register new
+  generations or specialized SKUs with `register_cuda_arch` (or scoped
+  `temporary_cuda_arch`), register capability-gated kernel emitters with
+  `register_cuda_emitter` / `get_cuda_emitter` / `list_cuda_emitters`, and pair
+  them with calibrated roofline models via `register_hardware_profile` in
+  `loopty.perf.roofline.profiles`. For uniform cross-backend lookup across CPU,
+  WebAssembly, CUDA, and custom accelerators, see
+  [`loopty.backends.hw_arch`](host.md#modular-hardware-architecture-registry-looptybackendshw_arch).
+
+```python
+from dataclasses import replace
+from loopty.backends.cuda import (
+    CudaArchSpec,
+    get_cuda_emitter,
+    list_cuda_arches,
+    list_cuda_emitters,
+    resolve_cuda_arch,
+    temporary_cuda_arch,
+    temporary_cuda_emitter,
+)
+from loopty.perf.roofline.profiles import (
+    HARDWARE_PROFILES,
+    resolve_hardware_profile,
+    temporary_hardware_profile,
+)
+
+# Inspect built-in SM specs (sm_70 through sm_120a) and capability-filtered emitters
+sm90a = resolve_cuda_arch("sm_90a")
+assert sm90a.supports("wgmma") and not resolve_cuda_arch("sm_100a").supports("wgmma")
+assert any(s.arch == "sm_120a" for s in list_cuda_arches())
+assert any(e.name == "fa2_mma_sync" for e in list_cuda_emitters(arch="sm_80"))
+
+# Register a custom future SKU, a capability-gated emitter, and its roofline profile
+custom_spec = CudaArchSpec(
+    arch="sm_110a",
+    family="custom_next",
+    sm_major=11,
+    sm_minor=0,
+    arch_accelerated=True,
+    capabilities=frozenset({"fp16", "bf16", "mma_sync", "cp_async", "custom_mma"}),
+    max_smem_per_block_kb=256,
+    min_ptx_isa="8.8",
+    tensor_core_families=("wmma", "mma_sync", "custom_mma"),
+    default_roofline_profile="custom_next_gpu",
+)
+custom_profile = replace(
+    HARDWARE_PROFILES["generic_gpu"],
+    name="custom_next_gpu",
+    peak_bw_gb_s=6400.0,
+    cuda_arch="sm_110a",
+)
+
+with (
+    temporary_hardware_profile("custom_next_gpu", custom_profile, aliases=("sm_110a",)),
+    temporary_cuda_arch(custom_spec),
+    temporary_cuda_emitter(
+        "custom_gemm",
+        lambda arch: f"// emitted for {arch}",
+        required_capabilities=("custom_mma",),
+        description="Custom SKU tensor emitter",
+    ),
+):
+    assert resolve_cuda_arch("sm_110a").supports("custom_mma")
+    assert resolve_hardware_profile("sm_110a").peak_bw_gb_s == 6400.0
+    emit_fn = get_cuda_emitter("custom_gemm", arch="sm_110a")
+    assert emit_fn("sm_110a") == "// emitted for sm_110a"
+```
+
+## Unified diagnostics for CUDA builds (`loopty.diagnostics`)
+
+Loopty's single-toggle [`loopty.diagnostics`](host.md#unified-single-toggle-diagnostics-looptydiagnostics)
+layer maps `"off" | "perf" | "debug" | "full"` (or `LOOPTY_DIAGNOSTICS` /
+`LOOPTY_TELEMETRY=1` / `LOOPTY_DEBUG=1`) onto `nvcc` flags via
+`cuda_diagnostic_flags(cfg)` and parses `ptxas` register/spill/shared-memory
+diagnostics into a structured `CompilerFeedback` object via
+`parse_compiler_feedback(..., compiler="nvcc")`:
+
+| Mode | `cuda_diagnostic_flags(cfg)` | Use for |
+| --- | --- | --- |
+| `"off"` | *(none)* | Release builds (zero added flags) |
+| `"perf"` | `-lineinfo -Xptxas -v,-warn-spills,-warn-lmem-usage` | Nsight Compute line attribution + spill/register checks at full optimization |
+| `"debug"` | `-g -G -lineinfo` | `cuda-gdb` device debugging |
+| `"full"` | `-g -lineinfo -Xptxas -v,-warn-spills,-warn-lmem-usage` | Host symbols + device lineinfo + `ptxas` spill diagnostics |
+
+```python
+import loopty.diagnostics as ldiag
+
+with ldiag.enable("perf") as cfg:
+    flags = ldiag.cuda_diagnostic_flags(cfg)
+    assert "-lineinfo" in flags and "-Xptxas" in flags
+
+sample_ptxas = (
+    "ptxas info    : Compiling entry function 'gemm_k' for 'sm_90a'\n"
+    "ptxas info    : Used 64 registers, 0 bytes smem, 384 bytes cmem[0]\n"
+    "ptxas info    : 0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads\n"
+)
+fb = ldiag.parse_compiler_feedback(sample_ptxas, compiler="nvcc")
+assert fb.registers == 64 and fb.zero_spills is True
+```
+
 ## `float16` is computed in `float32`
 
 NumPy rounds a sum of `float16` numbers to `float16` after every term, and so does the
@@ -461,20 +576,22 @@ the result must equal the exact product bit for bit.
 
 ## Calling a kernel
 
-`loopty.backends.cuda.compiled(t_unit)` builds the kernel and returns a callable that
-takes its arguments by name. Nothing is copied and nothing is converted; each
-array is checked against the kernel's argument and refused in words where it
-differs:
+`loopty.backends.cuda.compiled(t_unit)` builds the kernel and returns a
+`CudaKernel` callable that takes its arguments by name. Nothing is copied and
+nothing is converted; each array is checked against the kernel's argument and
+refused in words where it differs:
 
-- the element type is the kernel's, with one reading allowed: an argument the
-  kernel reads as a CUDA vector type (`uint4`, 16 bytes) may be passed as an
-  array of narrower elements whose last axis packs into it, so an `(m, k)`
-  array of bfloat16 is the `(m, k / 8)` `uint4` array it is in memory;
-- the shape and the strides are the kernel's (a transposed array is refused,
-  not copied);
-- the start is aligned for the element type (16 bytes for `uint4`);
-- an array the kernel writes is not read-only, and every array is on the
-  device the kernel runs on.
+- **Native narrow floats & vector packing:** `CudaKernel` validates standard
+  NumPy/DLPack types plus native `bfloat16`, `float8_e4m3fn`, and `float8_e5m2`
+  directly from PyTorch, JAX, `ml_dtypes`, or DLPack tensors without manual
+  integer bit-casts. An argument the kernel reads as a CUDA vector type
+  (`uint4`, 16 bytes) may also be passed as an array of narrower elements whose
+  last axis packs into it (for example an `(m, k)` `bfloat16` tensor viewed as
+  `(m, k / 8)` `uint4`).
+- **Exact layout & device checks:** the shape and strides must match the kernel
+  (a transposed array is refused, not copied), the base address must be aligned
+  for the element type (16 bytes for `uint4`), written arrays must not be
+  read-only, and every array must reside on the target device.
 
 The sizes are read off the arrays where a shape names one (`128*nbi` rows of
 `A4` give `nbi`), or passed by name. The grid and the block are loopy's.
@@ -486,11 +603,44 @@ declared `(nout, x, unused, n, y)` whose body reads `x`, `n` and `y` is
 launched with those three values. Every declared array is still checked
 as above. A parameter of the generated function that no argument fills, such
 as a temporary in global memory, which loopy expects its caller to allocate,
-is refused when the kernel is built, with the generated declaration. A call
-returns once the kernel is queued, on the legacy default stream (the one CuPy
-and PyTorch use unless told otherwise) or on `stream=`, any object with
-`__cuda_stream__`. `kernel.cubin_sha256` is the SHA-256 of the cubin launched,
-for a run's record, and `kernel.build` has ptxas's log and the SASS.
+is refused when the kernel is built, with the generated declaration.
+
+- **Direct stream handles:** A call returns once the kernel is queued on the
+  legacy default stream (`stream=None`), or on `stream=` accepting a
+  `cuda.core.Stream`, `torch.cuda.Stream`, CuPy `Stream` (`.ptr` /
+  `.cuda_stream`), raw integer `CUstream` handle, or any object implementing
+  `__cuda_stream__`.
+- **CUDA-Graph-safe launches (`prepare_launch` / `launch_raw`):** On
+  `CudaKernel`, call `prepared = kernel.prepare_launch(stream=s, ...)` once
+  outside graph capture to load the cubin, validate all views/assumptions, and
+  pack a reusable `PreparedLaunch` payload, then execute zero-overhead launches
+  inside CUDA Graph capture with `kernel.launch_raw(prepared, stream=s)`. On
+  `CompiledCudaKernel` (from `compile_emitted_cuda`), call `kernel.prepare()`
+  before capture to pre-load cubin/function handles and dynamic shared-memory
+  attributes, followed by `kernel.launch_raw(...)`.
+- **Compile-time ISL & launch-shape codegen (`loopty.backends.isl_codegen`):**
+  At kernel build time, `CudaKernel` (and the compiled C/OpenCL executors)
+  lowers `kernel.assumptions`, symbolic array shapes/strides, and grid/block
+  upper-bound expressions once via `compile_isl_set_predicate` and
+  `compile_launch_shape` into compiled Python bytecode callables (and matching
+  `.to_c_expr()` C99 boolean expressions). Runtime launches perform zero
+  `islpy` calls even on previously unseen dynamic problem sizes.
+- **Reproducibility:** `kernel.cubin_sha256` is the SHA-256 of the cubin
+  launched, for a run's record, and `kernel.build` has ptxas's log and the
+  SASS.
+
+```python
+import islpy as isl
+from loopty.backends.isl_codegen import compile_isl_set_predicate
+
+# Compile an ISL parameter assumption once into zero-ISL Python bytecode + C99
+pred = compile_isl_set_predicate(
+    isl.Set("[m, k] -> { : m >= 16 and k >= 16 and (k mod 16) = 0 }")
+)
+assert pred({"m": 128, "k": 64}) is True
+assert pred({"m": 128, "k": 60}) is False
+assert "k" in pred.to_c_expr()
+```
 
 ## Builds
 

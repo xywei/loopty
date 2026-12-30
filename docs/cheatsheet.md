@@ -319,6 +319,112 @@ with tempfile.TemporaryDirectory() as tmp:
 
 ---
 
+## Modular Hardware Architecture Registry (`hw_arch` & `cuda.arch`)
+
+Resolve and extend hardware targets declaratively across CPU (`x86_64_*`,
+`aarch64_*`, `riscv64_rvv`), WebAssembly (`wasm32_*`), CUDA (`sm_70`–`sm_120a`),
+and custom SKUs/emitters without editing compiler internals (see
+[CPU builds & SIMD](host.md#modular-hardware-architecture-registry-looptybackendshw_arch)
+and [CUDA](cuda.md#modular-cuda-architecture-emitter-registry)):
+
+```python
+from loopty.backends.cuda import (
+    CudaArchSpec,
+    get_cuda_emitter,
+    resolve_cuda_arch,
+    temporary_cuda_arch,
+    temporary_cuda_emitter,
+)
+from loopty.backends.hw_arch import (
+    CpuArchSpec,
+    WasmArchSpec,
+    detect_cpu_arch,
+    resolve_hardware_arch,
+)
+from loopty.perf.roofline.profiles import HARDWARE_PROFILES, temporary_hardware_profile
+
+host = detect_cpu_arch()                         # CpuArchSpec for active CPU
+wasm = resolve_hardware_arch("wasm:simd128")     # WasmArchSpec -> ("-msimd128",)
+sm90 = resolve_cuda_arch("sm_90a")               # CudaArchSpec (supports("wgmma") == True)
+assert isinstance(host, CpuArchSpec) and isinstance(wasm, WasmArchSpec)
+assert sm90.supports("wgmma") and not resolve_cuda_arch("sm_100a").supports("wgmma")
+assert "fa2_mma_sync" and callable(get_cuda_emitter("fa2_mma_sync", arch="sm_80"))
+# Use register_cuda_arch / register_cuda_emitter / register_hardware_profile
+# (or temporary_* variants) to add new SKUs, custom emitters, and roofline profiles.
+assert "generic_gpu" in HARDWARE_PROFILES and temporary_cuda_arch and temporary_cuda_emitter and temporary_hardware_profile
+```
+
+---
+
+## Fast Zero-Copy CUDA Interop & Compile-Time ISL Codegen
+
+- **Native narrow floats:** `CudaKernel` accepts `bfloat16`, `float8_e4m3fn`,
+  and `float8_e5m2` directly via DLPack / `__cuda_array_interface__` (PyTorch,
+  JAX, `ml_dtypes`) with zero copies or integer bit-casts.
+- **Direct stream handles:** `stream=` accepts `None`, `cuda.core.Stream`,
+  `torch.cuda.Stream`, CuPy `Stream` (`.ptr`), raw `CUstream` ints, or any
+  `__cuda_stream__` object.
+- **CUDA-Graph-safe launches:** Call `prepared = kernel.prepare_launch(...)`
+  (or `CompiledCudaKernel.prepare()`) once before capture, then
+  `kernel.launch_raw(prepared, stream=s)` inside capture for zero module loads,
+  zero ISL calls, and zero layout overhead.
+- **Compile-time ISL bytecode codegen (`loopty.backends.isl_codegen`):**
+  `compile_isl_set_predicate` and `compile_launch_shape` lower ISL assumptions
+  and launch bounds once at build time into Python bytecode + `.to_c_expr()`
+  C99 predicates (zero runtime `islpy` even on unseen dynamic sizes). See
+  [CUDA: Calling a kernel](cuda.md#calling-a-kernel).
+
+---
+
+## Unified Single-Toggle Diagnostics (`loopty.diagnostics`)
+
+Precedence: **explicit `diagnostics=` kwarg > `with loopty.diagnostics.enable(...)` > env vars** (`LOOPTY_DIAGNOSTICS=off|perf|debug|full`, `LOOPTY_TELEMETRY=1`, `LOOPTY_DEBUG=1`, `LOOPTY_SANITIZE=1`).
+`"off"` adds zero flags and zero call-timing overhead; diagnostic builds are
+isolated in disk cache. See [CPU builds & SIMD](host.md#unified-single-toggle-diagnostics-looptydiagnostics)
+and [Soundness, precision & numerics](verification-and-numerics.md#5-unified-single-toggle-diagnostics-provenance-looptydiagnostics).
+
+```python
+import json
+import numpy as np
+import loopty.diagnostics
+from loopty import Arr, Fin, Real, Schedule, dims, kernel
+
+(n,) = dims("n")
+
+@kernel
+def inc(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+    for i in y.dom:
+        y[i] = x[i] + 1.0
+
+with loopty.diagnostics.enable("perf"):
+    fn = Schedule(inc, target="c").compile_c()
+    x, y = np.ones(16), np.zeros(16)
+    fn(x, y)
+
+assert "Loopty Diagnostics:" in fn.diagnostics.summary()
+assert json.loads(fn.diagnostics.to_json())["telemetry"]["calls"] == 1
+```
+
+---
+
+## Verified LLM Inference Primitives (`loopty.stdlib.llm`)
+
+Shape- and dtype-polymorphic (`DType("T", default=Real, kind="floating")`),
+`0 REFUTED` ISL obligations, `0` `lint_numerics` cancellation findings, lazy
+imports, with checked CPU/Wasm/OpenCL/CUDA schedule factories (see
+[Numerical methods catalogue](methods.md#verified-llm-inference-primitives-looptystdlibllm)):
+
+| Kernel | What it computes | Schedule factory |
+| --- | --- | --- |
+| `rms_norm` / `fused_residual_rms_norm` | Row-wise RMSNorm (and fused residual add + RMSNorm) | `schedule_rms_norm` |
+| `rope_apply` | Interleaved rotary positional embedding by `pos_ids[t]` | `schedule_rope_apply` |
+| `swiglu` | Fused gated MLP `silu(gate) * up` | `schedule_swiglu` |
+| `paged_gqa_decode` | Single-token GQA decode over paged KV cache (2-pass max-subtracted softmax) | `schedule_paged_gqa_decode` |
+| `moe_grouped_gemm` | Routed MoE projection indexed by `expert_ids[t]` | `schedule_moe_grouped_gemm` |
+| `splitk_gemv` | Decode batched GEMV with optional `tile_k` split | `schedule_splitk_gemv` |
+
+---
+
 ## Evidence Labels at a Glance
 
 Loopty attaches explicit, honest evidence labels to transforms and artifacts so

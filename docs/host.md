@@ -60,6 +60,109 @@ vector instruction. Neither changes a value. Both are in
 build cache's key. `with_host_isa()` adds `-march=native`,
 `-fno-trapping-math` and the contraction choice below.
 
+## Modular hardware architecture registry (`loopty.backends.hw_arch`)
+
+`loopty.backends.hw_arch` provides a declarative, extensible hardware registry
+with a uniform `HardwareSpec` protocol across CPU ISAs (`CpuArchSpec`),
+WebAssembly targets (`WasmArchSpec`), CUDA SMs (`CudaArchSpec`, adapted
+automatically), and custom accelerators (`CustomHardwareSpec`). Importing it
+pulls in zero heavy compiler dependencies.
+
+- **Built-in CPU specs (`CpuArchSpec`):** `x86_64_baseline`, `x86_64_v2`,
+  `x86_64_avx2`, `x86_64_avx512`, `x86_64_avx512_bf16`, `x86_64_amx`,
+  `aarch64_neon`, `aarch64_neon_fp16`, `aarch64_sve`, `aarch64_apple_m`, and
+  `riscv64_rvv`.
+- **Built-in WebAssembly specs (`WasmArchSpec`):** `wasm32_mvp`,
+  `wasm32_simd128`, and `wasm32_relaxed_simd`.
+- **Detection, resolution & extension:** Call `detect_cpu_arch()` for safe
+  host CPU classification (reads `/proc/cpuinfo` / Darwin `sysctl` and never
+  raises), `resolve_hardware_arch(name)` for uniform lookup across backends
+  (`"native"`, `"cpu:avx512"`, `"wasm:simd128"`, `"cuda:sm_90a"`, or aliases),
+  and `register_cpu_arch` / `register_wasm_arch` / `register_hardware_arch`
+  (or `temporary_*` context managers) to add custom ISAs or SKUs without editing
+  backend internals.
+
+```python
+from loopty.backends.hw_arch import (
+    CpuArchSpec,
+    HardwareSpec,
+    WasmArchSpec,
+    detect_cpu_arch,
+    resolve_hardware_arch,
+    temporary_cpu_arch,
+)
+
+host = detect_cpu_arch()
+assert isinstance(host, HardwareSpec) and host.backend == "cpu"
+
+avx2 = resolve_hardware_arch("cpu:avx2")
+assert avx2.supports("fma") and "-mavx2" in avx2.compiler_flags("gcc")
+
+wasm = resolve_hardware_arch("wasm:simd128")
+assert isinstance(wasm, WasmArchSpec) and "-msimd128" in wasm.compiler_flags("clang")
+
+cuda_spec = resolve_hardware_arch("cuda:sm_90a")
+assert cuda_spec.backend == "cuda" and cuda_spec.supports("wgmma")
+
+# Register a custom CPU ISA extension declaratively
+custom_cpu = CpuArchSpec(
+    arch="x86_64_avx10",
+    family="x86_64",
+    vector_width_bytes=64,
+    capabilities=frozenset({"avx2", "fma", "avx512f", "avx10_1"}),
+    gcc_flags=("-mavx10.1-512",),
+)
+with temporary_cpu_arch(custom_cpu):
+    assert resolve_hardware_arch("x86_64_avx10").supports("avx10_1")
+```
+
+## Unified single-toggle diagnostics (`loopty.diagnostics`)
+
+Flip one toggle—via compile kwarg, context manager, or environment variable—to
+configure compiler debug symbols, GCC/Clang vectorization remarks, kept `.c`
+source files, ASan/UBSan instrumentation, provenance metadata, and per-call
+latency telemetry (`min` / `median` / `p95`) uniformly across `Schedule.compile`,
+`Schedule.compile_c`, and `StageBundle.compile`:
+
+| Toggle / Env Var | Effect | Overhead |
+| --- | --- | --- |
+| `diagnostics="off"` *(default)* | Release build: zero added flags, zero source-keep I/O, zero call timing | Zero |
+| `diagnostics="perf"` / `LOOPTY_TELEMETRY=1` | Keeps `-O3`, adds line tables (`-g1` / `-gline-tables-only`) + vectorization remarks, records per-call latency | Compile remarks + `perf_counter` per call |
+| `diagnostics="debug"` / `LOOPTY_DEBUG=1` | Emits `-g -Og` symbols and preserves generated `.c` source on disk (`source_path`) | Debug optimization level |
+| `diagnostics="full"` (`LOOPTY_TELEMETRY=1` + `LOOPTY_DEBUG=1`) | `-g` + `-O3` + vectorization remarks + kept `.c` source + per-call latency | Remarks + kept source + timing |
+| `LOOPTY_SANITIZE=1` / `enable(..., sanitize=True)` | Adds `-fsanitize=address,undefined -fno-sanitize-recover=undefined`; fail-closed preload check if `libasan` is absent | Sanitizer runtime |
+
+Precedence is strictly **explicit `diagnostics=` kwarg > `with loopty.diagnostics.enable(...)` > `LOOPTY_DIAGNOSTICS` / `LOOPTY_TELEMETRY` / `LOOPTY_DEBUG` / `LOOPTY_SANITIZE`**.
+Diagnostic builds are isolated in the disk cache from release builds so enabling
+`"debug"` or `"perf"` never contaminates release `.so` artifacts.
+
+```python
+import json
+import numpy as np
+import loopty.diagnostics
+from loopty import Arr, Fin, Real, Schedule, dims, kernel
+
+(n,) = dims("n")
+
+@kernel
+def saxpy_diag(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+    for i in y.dom:
+        y[i] = 2.0 * x[i] + 1.0
+
+fn = Schedule(saxpy_diag, target="c").compile_c(diagnostics="perf")
+x = np.ones(64, dtype=np.float64)
+y = np.zeros_like(x)
+fn(x, y)
+print(fn.diagnostics.summary())
+payload = json.loads(fn.diagnostics.to_json())
+assert payload["mode"] == "perf" and payload["telemetry"]["calls"] == 1
+
+with loopty.diagnostics.enable("debug"):
+    dbg = Schedule(saxpy_diag, target="c").compile_c()
+    assert dbg.diagnostics.mode == "debug"
+    assert dbg.diagnostics.source_path is not None and dbg.diagnostics.source_path.is_file()
+```
+
 ## Known faults of compilers and drivers
 
 loopty tries each compiler before the first build with it, and avoids the faults it knows.
