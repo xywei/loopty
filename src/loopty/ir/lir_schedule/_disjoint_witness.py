@@ -146,6 +146,7 @@ def _term_disjoint_write_targets(term: Any) -> set[str] | None:
         Term,
         Var,
         free_names,
+        structurally_equal,
     )
 
     if not isinstance(term, Forall):
@@ -235,20 +236,97 @@ def _term_disjoint_write_targets(term: Any) -> set[str] | None:
         if a == b or a not in binders or b not in binders:
             return False
         sa, sb = binders[a], binders[b]
-        return not (
-            _is_degenerate_index_sort(sa) or _is_degenerate_index_sort(sb)
-        ) and repr(sa) == repr(sb)
+        if (
+            _is_degenerate_index_sort(sa)
+            or _is_degenerate_index_sort(sb)
+            or repr(sa) != repr(sb)
+        ):
+            return False
+        bound = getattr(sa, "bound", None)
+        if bound is not None:
+            for dep_name in free_names(bound):
+                if dep_name in binders and _is_degenerate_index_sort(binders[dep_name]):
+                    return False
+        return True
 
-    def _is_simple_domain_bound(g: Any) -> bool:
-        return (
-            isinstance(g, Comparison)
-            and g.operator in ("<", "<=", ">", ">=")
-            and not _contains_app_or_quantifier(g)
-            and bool(free_names(g) & set(binders))
-        )
+    def _is_int_zero(expr: Any) -> bool:
+        return isinstance(expr, int) and not isinstance(expr, bool) and expr == 0
+
+    def _is_unbounded_int_sort(sort: Any) -> bool:
+        if getattr(sort, "bound", None) is not None or _is_degenerate_index_sort(sort):
+            return False
+        sort_name = getattr(sort, "name", str(sort))
+        return sort_name in ("Nat", "Int")
+
+    def _other_guards_are_exact_domain_bounds(
+        guards: list[Any], a: str, b: str
+    ) -> bool:
+        """Accept ONLY exact domain range bounds (``0 <= v``, ``v < n``) on ``{a, b}``.
+
+        Rejects every extra constraint that could narrow the domain or introduce
+        tautologies (such as ``i <= j``, ``j <= i``, ``i < 1``, ``i < 2``,
+        ``i == j``, or constraints on outer parameter binders like ``n <= 1``).
+        """
+        if not guards:
+            return True
+        idx_vars = {a, b}
+        sort_bound = getattr(binders[a], "bound", None)
+        seen_unbounded_ub: str | None = None
+        for g in guards:
+            if not isinstance(g, Comparison) or _contains_app_or_quantifier(g):
+                return False
+            # Exact lower bound: 0 <= v  or  v >= 0
+            if (
+                g.operator == ">="
+                and isinstance(g.left, Var)
+                and g.left.name in idx_vars
+                and _is_int_zero(g.right)
+            ) or (
+                g.operator == "<="
+                and isinstance(g.right, Var)
+                and g.right.name in idx_vars
+                and _is_int_zero(g.left)
+            ):
+                continue
+            # Exact upper bound: v < bound  or  bound > v
+            if (
+                g.operator == "<"
+                and isinstance(g.left, Var)
+                and g.left.name in idx_vars
+            ):
+                ub = g.right
+            elif (
+                g.operator == ">"
+                and isinstance(g.right, Var)
+                and g.right.name in idx_vars
+            ):
+                ub = g.left
+            else:
+                return False
+            if isinstance(ub, Var) and ub.name in idx_vars:
+                return False
+            if sort_bound is not None:
+                if not structurally_equal(ub, sort_bound) and repr(ub) != repr(
+                    sort_bound
+                ):
+                    return False
+            else:
+                if (
+                    not isinstance(ub, Var)
+                    or ub.name not in binders
+                    or ub.name in idx_vars
+                    or not _is_unbounded_int_sort(binders[ub.name])
+                ):
+                    return False
+                if seen_unbounded_ub is None:
+                    seen_unbounded_ub = ub.name
+                elif seen_unbounded_ub != ub.name:
+                    return False
+        return True
 
     distinct_pairs: list[tuple[str, str, str]] = []
     eq_guards: list[tuple[Any, Any]] = []
+    other_guards: list[Any] = []
     for g in raw_guards:
         neg_eq = _unwrap_cmp(g, "!=", "==")
         if (
@@ -272,13 +350,16 @@ def _term_disjoint_write_targets(term: Any) -> set[str] | None:
         if eq_g is not None and _contains_app_or_quantifier(g):
             eq_guards.append(eq_g)
             continue
-        if _is_simple_domain_bound(g):
+        if isinstance(g, Comparison) and not _contains_app_or_quantifier(g):
+            other_guards.append(g)
             continue
         return None
 
     # Form 1: Guarded injectivity (i != j -> E(i) != E(j), or i < j -> E(i) </>/!= E(j))
     if len(distinct_pairs) == 1 and not eq_guards:
         a, b, op = distinct_pairs[0]
+        if not _other_guards_are_exact_domain_bounds(other_guards, a, b):
+            return None
         if isinstance(body, LogicalOr):
             return None
         for conj in _flatten(body, LogicalAnd):
@@ -305,6 +386,10 @@ def _term_disjoint_write_targets(term: Any) -> set[str] | None:
             and isinstance(body_eq[1], Var)
             and _valid_index_pair(body_eq[0].name, body_eq[1].name)
         ):
+            if not _other_guards_are_exact_domain_bounds(
+                other_guards, body_eq[0].name, body_eq[1].name
+            ):
+                return None
             return _match_injective_pair(
                 eq_guards[0][0], eq_guards[0][1], body_eq[0].name, body_eq[1].name
             )
@@ -323,6 +408,9 @@ def _term_disjoint_write_targets(term: Any) -> set[str] | None:
                 and isinstance(eq_ab[0], Var)
                 and isinstance(eq_ab[1], Var)
                 and _valid_index_pair(eq_ab[0].name, eq_ab[1].name)
+                and _other_guards_are_exact_domain_bounds(
+                    other_guards, eq_ab[0].name, eq_ab[1].name
+                )
                 and (
                     syms := _match_injective_pair(
                         neq_e[0], neq_e[1], eq_ab[0].name, eq_ab[1].name

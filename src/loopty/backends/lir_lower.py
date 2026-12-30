@@ -257,6 +257,14 @@ def _lower_schedule_to_lir_with_cert(
                 f"LIRKernel, @kernel, or Term; got {type(schedule).__name__}"
             )
 
+    from dataclasses import replace
+
+    from loopty.ir.lir._c_ident import sanitize_c_kernel_name
+
+    safe_name = sanitize_c_kernel_name(lir_kernel.name)
+    if safe_name != lir_kernel.name:
+        lir_kernel = replace(lir_kernel, name=safe_name)
+
     errors = verify_lir(lir_kernel)
     if errors:
         from loopty.backends.lir_emitters import LIRVerificationError

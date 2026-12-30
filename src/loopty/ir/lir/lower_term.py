@@ -27,8 +27,6 @@ from loopty.ir.lir.nodes import (
 )
 from loopty.ir.lir.types import (
     BOOL,
-    C64,
-    C128,
     F32,
     F64,
     I32,
@@ -47,36 +45,31 @@ if TYPE_CHECKING:
 # ---------------------------------------------------------------------------
 
 def _promote_numeric(lhs: LIRExpr, rhs: LIRExpr) -> tuple[LIRExpr, LIRExpr, LIRType]:
-    """Promote two numeric LIR expressions to a common type with explicit LIRCast."""
+    """Promote two numeric LIR expressions to their exact NumPy common type."""
+    import numpy as np
+
     lt, rt = lhs.dtype, rhs.dtype
     if lt.scalar == rt.scalar:
         return lhs, rhs, lt
-    # Complex promotion: f64 + complex64 -> complex128.
-    if lt.is_complex or rt.is_complex:
-        if "f64" in (lt.scalar, rt.scalar) or "complex128" in (lt.scalar, rt.scalar):
-            target = C128
-        else:
-            target = C64
-        if lt.scalar != target.scalar:
-            lhs = LIRCast(lhs, target)
-        if rt.scalar != target.scalar:
-            rhs = LIRCast(rhs, target)
-        return lhs, rhs, target
-    # Prefer f64 > f32 > i64 > u64 > i32 > u32 > i16 > u16 > i8 > u8.
-    order = {
-        "u8": 0,
-        "i8": 0,
-        "u16": 1,
-        "i16": 1,
-        "u32": 2,
-        "i32": 3,
-        "u64": 4,
-        "i64": 5,
-        "f32": 6,
-        "f64": 7,
+    scalar_to_np = {
+        "bool": np.dtype(np.bool_),
+        "i8": np.dtype(np.int8),
+        "i16": np.dtype(np.int16),
+        "i32": np.dtype(np.int32),
+        "i64": np.dtype(np.int64),
+        "u8": np.dtype(np.uint8),
+        "u16": np.dtype(np.uint16),
+        "u32": np.dtype(np.uint32),
+        "u64": np.dtype(np.uint64),
+        "f32": np.dtype(np.float32),
+        "f64": np.dtype(np.float64),
+        "complex64": np.dtype(np.complex64),
+        "complex128": np.dtype(np.complex128),
     }
-    if lt.scalar in order and rt.scalar in order:
-        target = lt if order[lt.scalar] >= order[rt.scalar] else rt
+    na = scalar_to_np.get(lt.scalar)
+    nb = scalar_to_np.get(rt.scalar)
+    if na is not None and nb is not None:
+        target = LIRType.from_dtype(np.result_type(na, nb))
         if lt.scalar != target.scalar:
             lhs = LIRCast(lhs, target)
         if rt.scalar != target.scalar:
@@ -820,7 +813,21 @@ class _TermLowerer:
             )
             if fn_name in ("rshift", "lshift") and len(args) == 2:
                 op = ">>" if fn_name == "rshift" else "<<"
-                res = LIRBinary(op, args[0], args[1], args[0].dtype)
+                raw_lhs, raw_rhs = expr.parameters[0], expr.parameters[1]
+                weak_lhs = isinstance(raw_lhs, int) and not isinstance(raw_lhs, bool)
+                weak_rhs = isinstance(raw_rhs, int) and not isinstance(raw_rhs, bool)
+                if weak_rhs and not weak_lhs:
+                    res = LIRBinary(op, args[0], args[1], args[0].dtype)
+                elif weak_lhs and not weak_rhs and args[1].dtype.is_int:
+                    res = LIRBinary(
+                        op, LIRCast(args[0], args[1].dtype), args[1], args[1].dtype
+                    )
+                else:
+                    a, b, ty = _promote_numeric(args[0], args[1])
+                    if ty.is_int:
+                        res = LIRBinary(op, a, b, ty)
+                    else:
+                        res = LIRBinary(op, args[0], args[1], args[0].dtype)
             elif fn_name in ("bit_and", "bit_or", "bit_xor") and len(args) == 2:
                 op = {"bit_and": "&", "bit_or": "|", "bit_xor": "^"}[fn_name]
                 a, b, ty = _promote_numeric(args[0], args[1])

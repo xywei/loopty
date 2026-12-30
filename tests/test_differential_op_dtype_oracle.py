@@ -42,7 +42,7 @@ from loopty.math import (
     sqrt,
     where,
 )
-from loopty.pipeline.mpi import MPIPartitionError
+from loopty.pipeline.mpi import LoopbackMPIComm, MPIPartitionError
 from loopty.testing import (
     BackendMismatchError,
     SanitizerBatchCase,
@@ -470,6 +470,91 @@ def _build_int_min_divmod_entry(dt: type) -> tuple[Any, Schedule, dict[str, Any]
     return k_imin, Schedule(k_imin), inputs
 
 
+_MIXED_INT_PAIRS: tuple[tuple[type, type], ...] = (
+    (np.uint8, np.int8),
+    (np.int8, np.uint16),
+    (np.uint16, np.int16),
+    (np.uint8, np.int16),
+    (np.uint8, np.int32),
+    (np.uint32, np.int32),
+    (np.uint32, np.int8),
+    (np.int32, np.int64),
+    (np.uint8, np.int64),
+    (np.uint32, np.int64),
+    (np.int8, np.int32),
+)
+
+
+@functools.cache
+def _build_mixed_int_entry(
+    da: type, db: type
+) -> tuple[Any, Schedule, dict[str, Any]]:
+    """Build a 2D-packed mixed-integer `(da, db)` differential oracle kernel."""
+    if da is np.int8 and db is np.uint16:
+        a = np.array([100, -3, 7, 127], dtype=da)
+        b = np.array([1000, 5, 200, 1], dtype=db)
+        s = np.array([1, 5, 8, 12], dtype=db)
+    elif da is np.int32 and db is np.int64:
+        a = np.array([1, 200, -7, 100], dtype=da)
+        b = np.array([-3, 5, 100, -1], dtype=db)
+        s = np.array([40, 5, 31, 9], dtype=db)
+    elif da is np.uint8 and db is np.int64:
+        a = np.array([100, 200, 7, 255], dtype=da)
+        b = np.array([-3, 5, 100, -1], dtype=db)
+        s = np.array([5, 1, 31, 9], dtype=db)
+    else:
+        a_raw = (
+            [200, 7, 100, 255]
+            if np.issubdtype(da, np.unsignedinteger)
+            else [100, -7, 7, -1]
+        )
+        b_raw = (
+            [3, 5, 100, 1]
+            if np.issubdtype(db, np.unsignedinteger)
+            else [-3, 5, 100, -1]
+        )
+        a = np.array(a_raw, dtype=da)
+        b = np.array(b_raw, dtype=db)
+        s = np.array([0, 1, 5, 7], dtype=db)
+
+    @kernel
+    def k_mix(
+        a: Arr[Fin[n], da],
+        b: Arr[Fin[n], db],
+        s: Arr[Fin[n], db],
+        out: Arr[Fin[19], Fin[n], np.int64],
+    ):
+        for i in a.dom:
+            out[0, i] = a[i] + b[i]
+            out[1, i] = a[i] - b[i]
+            out[2, i] = a[i] * b[i]
+            out[3, i] = a[i] // b[i]
+            out[4, i] = a[i] % b[i]
+            out[5, i] = min(a[i], b[i])
+            out[6, i] = max(a[i], b[i])
+            out[7, i] = bit_and(a[i], b[i])
+            out[8, i] = bit_or(a[i], b[i])
+            out[9, i] = bit_xor(a[i], b[i])
+            out[10, i] = where(a[i] < b[i], 1, 0)
+            out[11, i] = where(a[i] <= b[i], 1, 0)
+            out[12, i] = where(a[i] > b[i], 1, 0)
+            out[13, i] = where(a[i] >= b[i], 1, 0)
+            out[14, i] = where(a[i] == b[i], 1, 0)
+            out[15, i] = where(a[i] != b[i], 1, 0)
+            out[16, i] = abs(a[i] - b[i])
+            out[17, i] = lshift(a[i], s[i])
+            out[18, i] = rshift(a[i], s[i])
+
+    k_mix.__name__ = f"k_mix_{da.__name__}_{db.__name__}"
+    inputs: dict[str, Any] = {
+        "a": a,
+        "b": b,
+        "s": s,
+        "out": make_sentinel_array((19, a.shape[0]), np.int64, seed=0),
+    }
+    return k_mix, Schedule(k_mix), inputs
+
+
 # ---------------------------------------------------------------------------
 # 1. loopty.testing Helper Invariants (Sentinel Outputs + ASan/UBSan Traps)
 # ---------------------------------------------------------------------------
@@ -602,6 +687,10 @@ def _matrix_bucket_entries(
             entries.append((knl, sched, inp, rt, at))
             knl_i, sched_i, inp_i = _build_if_entry(dt)
             entries.append((knl_i, sched_i, inp_i, rt, at))
+    elif bucket == "mixed_int_ops":
+        for da, db in _MIXED_INT_PAIRS:
+            knl, sched, inp = _build_mixed_int_entry(da, db)
+            entries.append((knl, sched, inp, 0.0, 0.0))
     else:
         for grp in (0, 1):
             knl, sched, inp = _build_cast_group_entry(grp)
@@ -617,6 +706,7 @@ def _matrix_bucket_entries(
         "unsigned_narrow",
         "unsigned_wide",
         "float_ops",
+        "mixed_int_ops",
         "all_100_casts",
     ),
 )
@@ -660,6 +750,19 @@ def test_oracle_exhaustive_all_backends_and_asan_ubsan(bucket: str) -> None:
             elif kname == "k_u64_red":
                 assert int(ref_outs["out"][0]) == 5
                 assert int(ref_outs["out"][1]) == (1 << 64) - 1
+            elif kname == "k_mix_uint8_int8":
+                assert int(ref_outs["out"][0, 2]) == 200  # uint8(100) + int8(100)
+                assert int(ref_outs["out"][10, 0]) == 0  # uint8(200) < int8(-3)
+                assert int(ref_outs["out"][6, 0]) == 200  # max(uint8(200), int8(-3))
+            elif kname == "k_mix_int8_uint16":
+                assert int(ref_outs["out"][2, 0]) == 100000  # int8(100)*uint16(1000)
+            elif kname == "k_mix_uint32_int32":
+                assert int(ref_outs["out"][3, 0]) == -67  # uint32(200) // int32(-3)
+                assert int(ref_outs["out"][4, 0]) == -1  # uint32(200) % int32(-3)
+            elif kname == "k_mix_int32_int64":
+                assert int(ref_outs["out"][17, 0]) == 1099511627776  # 1 << 40
+            elif kname == "k_mix_uint8_int64":
+                assert int(ref_outs["out"][17, 0]) == 3200  # 100 << 5
 
             # 2. Queue emitted loopy + LIR C99 sources for batched ASan/UBSan.
             in_only = {k: v for k, v in inputs.items() if k not in written}
@@ -868,3 +971,73 @@ def test_oracle_mpi_sentinel_float_inplace_and_max_reduction() -> None:
     np.testing.assert_allclose(
         out_max["y"], np.array([3.25, 4.0, 11.125]), rtol=1e-12, atol=1e-12
     )
+
+
+def test_oracle_mpi_sentinel_guarded_int_bitflip_collision() -> None:
+    """Guarded integer reductions where a rank result equals ``~y_init`` (``-1 - y``)
+    must never drop that rank on 1/2/3/5 ranks in loopback or direct ``run()``."""
+
+    @kernel
+    def k_guarded_max(x: Arr[Fin[n], np.int64], y: Arr[Fin[1], np.int64]):
+        if x.dom.size > 0:
+            y[0] = reduce_max(x[i] for i in x.dom)
+
+    @kernel
+    def k_guarded_sum(x: Arr[Fin[n], np.int64], y: Arr[Fin[1], np.int64]):
+        if x.dom.size > 0:
+            y[0] = reduce_sum(x[i] for i in x.dom)
+
+    cases = (
+        (k_guarded_max, "max", [-1, -4, -3, -2], 0, -1),
+        (k_guarded_sum, "sum", [-1, 0, 5, 6], 0, 10),
+        (k_guarded_sum, "sum", [-8, 0, 5, 6], 7, 3),
+        (k_guarded_sum, "sum", [], 7, 7),
+    )
+    for knl, op, x_vals, y0, expected in cases:
+        x_arr = np.array(x_vals, dtype=np.int64)
+        y_init = np.array([y0], dtype=np.int64)
+        if x_arr.size > 0:
+            out = check_mpi_sentinel_agreement(
+                knl,
+                inputs={"x": x_arr},
+                outputs={"y": y_init},
+                comm_sizes=(1, 2, 3, 5),
+                distributed_inputs=("x",),
+                reduce_op=op,
+            )
+            np.testing.assert_array_equal(
+                out["y"], np.array([expected], dtype=np.int64)
+            )
+
+        sched = Schedule(knl).distribute_mpi(
+            axis=0,
+            halo=0,
+            reduce_op=op,
+            strict_soundness=True,
+            distributed_inputs=("x",),
+        )
+        for n_ranks in (1, 2, 3, 5):
+            lb_out, _ = sched.run_global_loopback(
+                n_ranks,
+                inputs={"x": x_arr.copy()},
+                outputs={"y": y_init.copy()},
+            )
+            np.testing.assert_array_equal(
+                lb_out["y"], np.array([expected], dtype=np.int64)
+            )
+
+            def _entry(comm, _sched=sched, _x=x_arr, _y0=y_init):
+                sub = _sched.partition(len(_x), comm.size).for_rank(comm.rank)
+                x_loc = np.ascontiguousarray(_x[sub.owned.start : sub.owned.end])
+                return _sched.run(
+                    comm,
+                    inputs={"x": x_loc},
+                    outputs={"y": _y0.copy()},
+                    total_size=len(_x),
+                )
+
+            per_rank = LoopbackMPIComm.run_world(n_ranks, _entry)
+            for out_d, _ in per_rank:
+                np.testing.assert_array_equal(
+                    out_d["y"], np.array([expected], dtype=np.int64)
+                )

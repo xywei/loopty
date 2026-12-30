@@ -445,6 +445,84 @@ class TestDisjointWriteNonInjectiveSealing:
                 "i", contract=c
             )
 
+    def test_extra_index_or_tighter_bound_hypotheses_never_lean_proved(
+        self, tmp_path: Path
+    ) -> None:
+        """Extra index hypotheses (``i <= j and j <= i``, ``i < 1 and j < 1``,
+        ``i == j``, ``i < 2``, ``n <= 1``) must never earn ``'Lean-proved'``."""
+        claim_file = tmp_path / "extra_hyp_claims.py"
+        claim_file.write_text(
+            "from __future__ import annotations\n"
+            "from lanky import Fin, Fn, Int, Nat, claim\n\n"
+            "@claim\n"
+            "def order_antisym(n: Nat, p: Fn[Fin[n], Int]) -> "
+            "all(i == j for i in Fin[n] for j in Fin[n] "
+            "if p(i) == p(j) if i <= j if j <= i): ...\n\n"
+            "@claim\n"
+            "def narrow_lt1(n: Nat, p: Fn[Fin[n], Int]) -> "
+            "all(i == j for i in Fin[n] for j in Fin[n] "
+            "if p(i) == p(j) if i < 1 if j < 1): ...\n\n"
+            "@claim\n"
+            "def self_eq_hyp(n: Nat, p: Fn[Fin[n], Int]) -> "
+            "all(i == j for i in Fin[n] for j in Fin[n] "
+            "if p(i) == p(j) if i == j): ...\n\n"
+            "@claim\n"
+            "def narrow_lt2(n: Nat, p: Fn[Fin[n], Int]) -> "
+            "all(p(i) != p(j) for i in Fin[n] for j in Fin[n] "
+            "if i != j if i < 2 if j < 2): ...\n\n"
+            "@claim\n"
+            "def small_n_hyp(n: Nat, p: Fn[Fin[n], Int]) -> "
+            "all(i == j for i in Fin[n] for j in Fin[n] "
+            "if p(i) == p(j) if n <= 1): ...\n\n"
+            "@claim\n"
+            "def empty_ge_n(n: Nat, p: Fn[Fin[n], Int]) -> "
+            "all(p(i) != p(j) for i in Fin[n] for j in Fin[n] "
+            "if i != j if i >= n): ...\n",
+            encoding="utf-8",
+        )
+        facts = [f for f in lanky.check(str(claim_file)) if f.id.startswith("claim:")]
+        assert len(facts) == 6
+        for raw_fact in facts:
+            proved = raw_fact.with_status(Status.PROVED, decided_by="lean")
+            c = DisjointWriteContract("i", ("y",), witness=proved)
+            assert c.evidence == "Lanky-contract", (
+                f"{raw_fact.owner} leaked {c.evidence!r}"
+            )
+            with pytest.raises(LIRTransformError, match="disjoint-write"):
+                DisjointWriteContract(
+                    "i", ("y",), witness=proved, evidence="Lean-proved"
+                )
+            s = (
+                Schedule(_k_scatter_perm)
+                .optimize_lir()
+                .parallelize_disjoint("i", contract=c)
+            )
+            assert "Lean-proved" not in s.compile().evidence
+
+        # Exact domain range bounds (0 <= i < n, 0 <= j < n) still preserve Lean-proved.
+        valid_file = tmp_path / "exact_domain_bounds.py"
+        valid_file.write_text(
+            "from __future__ import annotations\n"
+            "from lanky import Fin, Fn, Int, Nat, claim\n\n"
+            "@claim\n"
+            "def exact_fin_bounds(n: Nat, p: Fn[Fin[n], Int]) -> "
+            "all(p(i) != p(j) for i in Fin[n] for j in Fin[n] "
+            "if 0 <= i if i < n if 0 <= j if j < n if i != j): ...\n\n"
+            "@claim\n"
+            "def exact_int_bounds(n: Nat, p: Fn[Int, Int]) -> "
+            "all(p(i) != p(j) for i in Int for j in Int "
+            "if 0 <= i if i < n if 0 <= j if j < n if i != j): ...\n",
+            encoding="utf-8",
+        )
+        valid_facts = [
+            f for f in lanky.check(str(valid_file)) if f.id.startswith("claim:")
+        ]
+        assert len(valid_facts) == 2
+        for raw_fact in valid_facts:
+            proved = raw_fact.with_status(Status.PROVED, decided_by="lean")
+            c = DisjointWriteContract("i", ("y",), witness=proved)
+            assert c.evidence == "Lean-proved"
+
 
 # ---------------------------------------------------------------------------
 # 3. distribute_mpi initial output preservation & partial reduce_op="sum"
@@ -885,3 +963,149 @@ class TestLIRAOTNumericAndBoundsPolish:
             f"stdout={run.stdout}\nstderr={run.stderr}"
         )
         assert "runtime error:" not in run.stderr, run.stderr
+
+    def test_c_stdlib_named_kernel_div_compiles_across_all_backends(
+        self, tmp_path: Path
+    ) -> None:
+        """A kernel named ``div`` (colliding with ``<stdlib.h>``) builds cleanly."""
+
+        @kernel
+        def div(a: Arr[Fin[_n], np.int64], y: Arr[Fin[_n], np.int64]):
+            for i in a.dom:
+                y[i] = a[i] // 2
+
+        a = np.array([4, 6, -5, 0], dtype=np.int64)
+        expected = a // 2
+        for fn in (
+            Schedule(div).compile(),
+            Schedule(div).compile(backend="lir"),
+            Schedule(div).optimize_lir().compile(),
+        ):
+            y = np.zeros_like(a)
+            fn(a=a, y=y)
+            np.testing.assert_array_equal(y, expected)
+
+        art = build_library([Schedule(div)], tmp_path / "aot_div", name="div_lib")
+        lib = AOTLibrary.load(art.shared_lib_path)
+        y_aot = np.zeros_like(a)
+        lib.div(a=a, y=y_aot)
+        np.testing.assert_array_equal(y_aot, expected)
+
+    def test_mpi_per_element_data_guard_refused_strict_and_raw_callable_no_collision(
+        self,
+    ) -> None:
+        """Per-element data-dependent guarded reductions refuse cleanly, while
+        affine-sliced reductions and raw callables never drop ``~y_init`` ranks."""
+        from loopty.pipeline.mpi import DistributedMPISchedule, MPIPartitionError
+
+        @kernel
+        def k_per_elem_guard(
+            x: Arr[Fin[_n], Fin[_m], Real],
+            w: Arr[Fin[_n], Real],
+            flag: Arr[Fin[_m], Real],
+            y: Arr[Fin[_m], Real],
+        ):
+            for j in y.dom:
+                if flag[j] > 0.0:
+                    y[j] = reduce_sum(x[i, j] * w[i] for i in w.dom)
+
+        with pytest.raises(MPIPartitionError):
+            sched = Schedule(k_per_elem_guard).distribute_mpi(
+                axis=0,
+                reduce_op="sum",
+                strict_soundness=True,
+                distributed_inputs=("x", "w"),
+            )
+            sched.run_global_loopback(
+                2,
+                inputs={
+                    "x": np.ones((4, 3), dtype=np.float64),
+                    "w": np.ones(4, dtype=np.float64),
+                    "flag": np.array([1.0, -1.0, 1.0], dtype=np.float64),
+                },
+                outputs={"y": np.full(3, 7.0, dtype=np.float64)},
+            )
+
+        # Verify IR-level slice planner directly extracts exact rectangular slice
+        # (slice(1, 3),) for `for j in y.dom: if j >= 1: y[j] = reduce_sum(...)`
+        # without allocating any per-element written-mask array.
+        from loopty.pipeline.mpi._reduction_plan import plan_reduced_output
+
+        @kernel
+        def k_affine_slice_red(
+            x: Arr[Fin[_n], Fin[_m], Real],
+            w: Arr[Fin[_n], Real],
+            y: Arr[Fin[_m], Real],
+        ):
+            for j in y.dom:
+                if j >= 1:
+                    y[j] = reduce_sum(x[i, j] * w[i] for i in w.dom)
+
+        plan_slice = plan_reduced_output(
+            Schedule(k_affine_slice_red),
+            "y",
+            (3,),
+            local_sizes={"n": 3, "m": 3},
+            global_sizes={"n": 6, "m": 3},
+            fixed={},
+            inputs={},
+            empty_rank=False,
+        )
+        assert plan_slice.exact is True
+        assert len(plan_slice.stmts) == 1
+        assert plan_slice.stmts[0].target == (slice(1, 3),)
+        assert plan_slice.stmts[0].target_shape == (2,)
+        assert plan_slice.stmts[0].needs_active_bit is False
+
+        # Per-element data-dependent guard is marked non-exact by the IR planner.
+        plan_dyn = plan_reduced_output(
+            Schedule(k_per_elem_guard),
+            "y",
+            (3,),
+            local_sizes={"n": 2, "m": 3},
+            global_sizes={"n": 4, "m": 3},
+            fixed={},
+            inputs={"flag": np.array([1.0, -1.0, 1.0], dtype=np.float64)},
+            empty_rank=False,
+        )
+        assert plan_dyn.exact is False
+
+        # Guarded partial min into y[2] of 3-element float32 output reduces ONLY y[2].
+        @kernel
+        def k_one_min(x: Arr[Fin[_n], np.float32], y: Arr[Fin[3], np.float32]):
+            if x.dom.size > 0:
+                y[2] = reduce_min(x[i] for i in x.dom)
+
+        x_f32 = np.array([1.0, -2.0, 3.0, 4.0, 5.0, 6.0], dtype=np.float32)
+        s_min = Schedule(k_one_min).distribute_mpi(
+            axis=0, reduce_op="min", strict_soundness=True
+        )
+        for n_ranks in (1, 2, 3, 8):
+            out_m, _ = s_min.run_global_loopback(
+                n_ranks,
+                inputs={"x": x_f32.copy()},
+                outputs={"y": np.full(3, 7.0, dtype=np.float32)},
+            )
+            np.testing.assert_array_equal(
+                out_m["y"], np.array([7.0, 7.0, -2.0], dtype=np.float32)
+            )
+
+        # Raw non-Term callable fallback must never drop a rank whose result is ~y_init.
+        def raw_max(x, y):
+            if len(x) > 0:
+                y[0] = int(np.max(x))
+
+        raw_sched = DistributedMPISchedule(
+            raw_max,
+            axis=0,
+            reduce_op="max",
+            backend="native",
+            distributed_inputs=("x",),
+        )
+        for n_ranks in (1, 2, 3):
+            out, _ = raw_sched.run_global_loopback(
+                n_ranks,
+                inputs={"x": np.array([-1, -4, -3, -2], dtype=np.int64)},
+                outputs={"y": np.array([0], dtype=np.int64)},
+            )
+            np.testing.assert_array_equal(out["y"], np.array([-1], dtype=np.int64))
