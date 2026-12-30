@@ -79,6 +79,7 @@ GROUPS = {
         "lir-and-loopy-outlining": "LIR & Loopy outlining",
     },
     "Methods": {
+        "methods": "Numerical methods catalogue",
         "derive": "Mathematical derivations",
         "streaming": "Streaming, derived",
     },
@@ -89,6 +90,7 @@ GROUPS = {
         "mesh": "Program a mesh",
         "elements-guide": "How elements fit",
         "locals": "Local values & arrays",
+        "typing": "Local arrays & static typing",
         "recurrences": "Loops and recurrences",
         "rays": "Batch a quadrature rule",
         "coordinates": "Follow a point",
@@ -120,6 +122,7 @@ GROUPS = {
         "laws": "Order laws",
     },
     "Evidence & search": {
+        "verification-and-numerics": "Soundness, precision & numerics",
         "lean-checks": "Lean checks",
         "lean-meaning": "The Lean checker",
         "right-values": "The right value",

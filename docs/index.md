@@ -2,7 +2,7 @@
 
 **Pythonic HPC**
 
-Write a numerical `@kernel` in Python and run it on NumPy. Then transform it with a checked `Schedule` and compile it for a CPU, a GPU, WebAssembly, or an ahead-of-time library via `loopty.aot`.
+Write a numerical `@kernel` in Python and run it on NumPy. Then transform it with a checked `Schedule`, check numerical soundness (`PrecisionBudget`, `lint_numerics`, ISL & Lean), and compile it for a CPU, a GPU, WebAssembly, or an ahead-of-time library via `StageBundle` and `loopty.aot`.
 
 ## Write, run, schedule, compile
 
@@ -41,8 +41,9 @@ leaves `s` as it was, so you can compare several. A transpose writes each cell o
 any order works. In a stencil another order can move a read ahead of its write. Loopty
 then refuses the step, and the [inspector](inspect.md) shows the two iterations involved.
 
-[Install Loopty](setup.md), then follow the [quickstart](quickstart.md). Loopty is early
-research software, and names still change. Please report what breaks in an
+[Install Loopty](setup.md), jump to the [cheat sheet](cheatsheet.md), or follow
+the [quickstart](quickstart.md). Loopty is early research software, and names
+still change. Please report what breaks in an
 [issue](https://github.com/xywei/loopty/issues).
 
 ## Start from what you know
@@ -89,7 +90,10 @@ Two recipes can produce the same iteration order through different steps. [Compa
 
 | Question | Start here |
 | --- | --- |
-| How do I write good Loopty? | [Cheat sheet](cheatsheet.md), [The Zen of Loopty](zen.md), and the [skill for coding agents](../skills/idiomatic-loopty/SKILL.md) |
+| How do I write good Loopty? | [Cheat sheet](cheatsheet.md), [The Zen of Loopty](zen.md), [Local arrays & static typing](typing.md), and the [skill for coding agents](../skills/idiomatic-loopty/SKILL.md) |
+| Is there a ready-made verified numerical method (Krylov, FFT, ODE, Cholesky, CSR)? | [Verified numerical methods (`loopty.methods`)](methods.md) |
+| How do I build self-contained `.so`/`.a`/Wasm/wheel AOT bundles, multi-stage `StageBundle`s, `DispatchBundle`s, or call C/Fortran via `@loopty.foreign`? | [AOT libraries, `StageBundle`, wheels & FFI](aot.md) |
+| How do `CheckedCallGate`, `lanky` proof witnesses, `PrecisionBudget`, `lint_numerics`, and Lean checks guarantee soundness? | [Soundness, precision & numerics](verification-and-numerics.md) and [Lean checks](lean-checks.md) |
 | Which occurrence of a value do I mean? | [Select an expression](selection.md) |
 | When should a copy exist? | [Plan a movement](movement.md) |
 | How many device kernels run? | [Inspect the launch plan](compilation.md) |
@@ -100,7 +104,6 @@ Two recipes can produce the same iteration order through different steps. [Compa
 | What makes a schedule legal? | [Inspect the evidence](inspect.md) |
 | How fast can this schedule run, and what limits it? | [Roofline, profiler & contracts](roofline.md) |
 | How do I fuse, quantize, slice, or arena-lower a multi-stage `@kernel`? | [Multi-stage schedules & quantization](pipelines-and-quantization.md) |
-| How do I build self-contained `.so`/`.a`/Wasm AOT bundles? | [AOT libraries & peer backends](aot.md) |
 | How do I target NVIDIA CUDA or tensor cores? | [CUDA](cuda.md) |
 | How do I explore alternatives? | [Compose recipes](composing.md) and [use an external search](egraphs.md) |
 | Is there a better formula for this sum or function? | [Mathematical derivations](derive.md) |

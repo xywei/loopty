@@ -1,15 +1,15 @@
-# Ahead-of-Time (AOT) libraries, binaries & peer backends
+# Ahead-of-Time (AOT) libraries, `StageBundle`, wheels & FFI
 
 Loopty can compile one or more checked kernels into a **self-contained native
 shared library** (`lib<name>.so` / `.dylib`), **static archive**
-(`lib<name>.a`), **standalone native executable**, or **freestanding
-WebAssembly bundle** (`.wasm` / `.wat` / `.wasm.c`) with **zero Python,
-`loopy`, `islpy`, or OpenCL runtime dependencies**.
+(`lib<name>.a`), **standalone native executable**, **multi-ISA Python wheel
+bundle** (`loopty.aot.wheel`), or **freestanding WebAssembly bundle**
+(`.wasm` / `.wat` / `.wasm.c`) with **zero Python, `loopy`, `islpy`, or OpenCL
+runtime dependencies**.
 
-The builder lives in `loopty.backends.aot` and is lazily exposed as
-`loopty.aot` (plus `build_library`, `build_binary`, `AOTKernelSpec`,
-`AOTBuildManifest`, `AOTBuildArtifact`, and `AOTLibrary` from `loopty` and
-`loopty.backends`).
+The AOT builder lives in `loopty.backends.aot` and is lazily exposed as
+`loopty.aot` (including `loopty.aot.wheel`), alongside top-level `StageBundle`,
+`@loopty.stage`, `DispatchBundle`, and `@loopty.foreign`.
 
 ## Two peer lowering backends: `lir` and `loopy`
 
@@ -106,13 +106,201 @@ Even if `libsaxpy_kernels.so` is copied standalone without `manifest.json`,
 `AOTLibrary.load()` reads the library's embedded `loopty_aot_manifest_json()`
 C symbol to bind exact `ctypes` argument types.
 
-> **Call-time validation (Python vs. direct C / `ctypes`):**
-> `AOTKernelHandle` enforces array shapes, `.assume(...)` size conditions,
-> typed index-array bounds, and undecided indirect/guarded subscript bounds
+> **Call-time validation (`CheckedCallGate` vs. direct C / `ctypes`):**
+> `AOTKernelHandle` runs Loopty's unified `CheckedCallGate` (array shapes,
+> `.assume(...)` size conditions, typed index-array bounds, and vectorized
+> `RuntimeBoundsChecker` checks for undecided indirect/guarded subscripts)
 > before entering native code. Direct C or raw `ctypes` callers invoking the
-> exported `<name>(...)` symbol bypass Python checks and must call the exported
-> `<name>__loopty_entry_check(...)` (and, when declared in `<name>.h`,
-> `<name>_loopty_bounds_check(...)`) function or validate inputs themselves.
+> exported `<name>(...)` symbol **bypass Python checks** and must call the
+> freestanding C99 validators `<name>__loopty_entry_check(...)` and
+> `<name>_loopty_bounds_check(...)` (declared in `<name>.h` whenever runtime
+> bounds checks apply) or validate inputs themselves.
+
+## Single-`cc` multi-stage C99 compilation (`StageBundle` & `@loopty.stage`)
+
+When a solver comprises many small kernels, compiling each separately invokes
+`cc` per kernel. `StageBundle` (and the `@loopty.stage` decorator) lowers all
+stages into **one** C99 translation unit compiled in **one `cc` invocation**
+into a disk-cached `.so` with shared arena support, `.bind()` zero-copy
+dispatch, and optional compile-time `PrecisionBudget` / cancellation checks:
+
+```python
+import numpy as np
+from loopty import Arr, Fin, Real, Schedule, StageBundle, dims, kernel
+
+(n,) = dims("n")
+
+
+@kernel
+def shift(x: Arr[Fin[n], Real], tmp: Arr[Fin[n], Real]):
+    for i in tmp.dom:
+        tmp[i] = x[i] + 1.0
+
+
+@kernel
+def scale(tmp: Arr[Fin[n], Real], out: Arr[Fin[n], Real]):
+    for i in out.dom:
+        out[i] = 2.0 * tmp[i]
+
+
+bundle = StageBundle(
+    {"shift": Schedule(shift, target="c"), "scale": Schedule(scale, target="c")},
+    name="shift_scale",
+    target_tol=1e-12,
+).compile()
+
+assert bundle.cc_invocations <= 1
+assert bundle.precision_report is not None and bundle.precision_report.passed
+
+x = np.array([1.0, 2.0, 3.0, 4.0])
+tmp = np.zeros_like(x)
+out = np.zeros_like(x)
+bundle["shift"](x, tmp)
+bundle["scale"](tmp, out)
+np.testing.assert_allclose(out, 2.0 * (x + 1.0))
+```
+
+On `.so` disk-cache hits, `CompiledStageBundle.precision_report`,
+`.precision_floor`, and `.stage_precision_report(name)` are still computed and
+attached (zero silent fallback). Pass `check_cancellation=True` to run
+`lint_numerics` across all stages during compilation (see
+[Soundness, precision & numerics](verification-and-numerics.md)).
+
+## Multi-target specialization (`DispatchBundle`)
+
+`DispatchBundle` lazily specializes one generic `@kernel` (with `DType` and
+`Const[...]` parameters) or `StageBundle` across `(dtype, *const_args)` and
+hardware targets (`("c", "opencl", "cuda", "wasm")`), backing every call with
+unified `CallPlan` shape/dtype/aliasing guards, thread-safe compile
+deduplication, bounded LRU caching, and zero-allocation `.bind()` / `.replace()`:
+
+```python
+import numpy as np
+from loopty import Arr, Const, DType, DispatchBundle, Fin, Real, dims, kernel
+
+(n,) = dims("n")
+T = DType("T", default=Real, kind="real_or_complex")
+
+
+@kernel
+def axpy_const(x: Arr[Fin[n], T], y: Arr[Fin[n], T], factor: Const[int] = 2):
+    for i in Fin[n]:
+        y[i] = factor * x[i] + 1.0
+
+
+dispatch = DispatchBundle(axpy_const, targets=("c",))
+x32 = np.array([1.0, 2.0, 3.0], dtype=np.float32)
+y32 = np.zeros_like(x32)
+dispatch(x32, y32, factor=3)
+np.testing.assert_allclose(y32, 3.0 * x32 + 1.0)
+
+# Reusable zero-copy binding in hot loops:
+x64 = np.array([1.0, 2.0, 3.0], dtype=np.float64)
+y64 = np.zeros_like(x64)
+bound = dispatch.bind(x64, y64, factor=4)
+bound()
+np.testing.assert_allclose(y64, 4.0 * x64 + 1.0)
+```
+
+## Packaging multi-ISA AOT wheels (`loopty.aot.wheel`)
+
+Downstream packages can ship pre-compiled multi-ISA shared libraries inside
+their Python wheels so `import mypkg` achieves `< 20 ms` cold `dlopen` with
+zero compiler invocations at runtime:
+
+- **Define and build multi-ISA artifacts**: Describe one or more `AOTBundle`
+  specs and build with `build_wheel_aot_artifacts(...)` (or the CLI
+  `loopty aot-wheel-build`), producing ISA-tagged binaries
+  (`x86_64_avx512`, `x86_64_avx2`, `aarch64_dotprod`, `aarch64_neon`,
+  `generic`) and a SHA-256 `manifest.json`.
+- **Integrate with Hatchling or setuptools**: Register `hatch_hook` /
+  `make_hatch_build_hook(...)` or `run_build_ext_aot(...)` /
+  `make_setuptools_build_ext(...)` in your package build config.
+- **Load with CPUID ISA selection and fail-closed SHA-256 checks**:
+  `load_wheel_aot_bundle(pkg, bundle_name, fallback_builder=..., verify_sha256=True)`
+  selects the best ISA supported by the host CPU via `select_wheel_isa(...)`,
+  verifies the `.so` SHA-256 digest before `dlopen` (refusing tampered files
+  loudly instead of silently falling back), and invokes `fallback_builder`
+  only for editable/source installs without wheel artifacts.
+
+```python
+import tempfile
+from pathlib import Path
+import numpy as np
+from loopty import Arr, Fin, Real, Schedule, dims, kernel
+from loopty.aot.wheel import (
+    AOTBundle,
+    build_wheel_aot_artifacts,
+    load_wheel_aot_bundle,
+)
+
+(n,) = dims("n")
+
+
+@kernel
+def affine(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+    for i in Fin[n]:
+        y[i] = 2.5 * x[i] + 1.25
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    spec = AOTBundle(
+        name="demo_ops",
+        kernels={"affine": Schedule(affine)},
+        openmp=False,
+        verify_readback=True,
+    )
+    build_wheel_aot_artifacts([spec], Path(tmp), isa_targets=("generic",))
+    loaded = load_wheel_aot_bundle(tmp, "demo_ops", verify_sha256=True)
+    x = np.array([1.0, 2.0, 4.0])
+    y = np.zeros_like(x)
+    loaded.affine(x=x, y=y)
+    np.testing.assert_allclose(y, 2.5 * x + 1.25)
+```
+
+## Typed C & Fortran FFI (`@loopty.foreign`)
+
+Instead of hand-rolling `ctypes.CDLL` wrappers or raw C strings around
+BLAS/LAPACK or existing numerical libraries, declare a typed contract with
+`@loopty.foreign(...)`:
+
+```python
+from loopty import Arr, Fin, Int, Real, dims, foreign
+
+m, n, k = dims("m n k")
+
+
+@foreign(
+    symbol="dgemm",
+    library="openblas",
+    abi="fortran",
+    reads=("a", "b"),
+    writes=("c",),
+    thread_safe=True,
+)
+def blas_dgemm(
+    m: Int,
+    n: Int,
+    k: Int,
+    a: Arr[Fin[m], Fin[k], Real],
+    b: Arr[Fin[k], Fin[n], Real],
+    c: Arr[Fin[m], Fin[n], Real],
+) -> None: ...
+```
+
+Key properties of `@loopty.foreign`:
+
+- **Explicit memory effects & ABI**: `abi="c" | "fortran"` (handling Fortran
+  trailing-underscore naming and pass-by-pointer scalars), `reads`, `writes`,
+  `in_out`, `thread_safe`, `pure`, and `layout` let `LIRSchedule` reason safely
+  about hoisting (`pure=True`) and OpenMP parallelism (`thread_safe=True`).
+- **Compiled entry checks & AOT bundling**: Callers get compiled shape, dtype,
+  layout, and aliasing validation, and `ForeignFunc` calls inside
+  `@kernel(non_polyhedral=True)` / LIR bodies bundle cleanly into `StageBundle`
+  and `loopty.aot` artifacts.
+- **Honest provenance**: Every foreign call is tagged
+  `"external-ffi-unverified"` (Loopty checks the call-site contract, never the
+  external library body).
 
 ## Build a standalone native executable
 

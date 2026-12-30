@@ -38,10 +38,12 @@ The kernel says what to compute. The schedule says in which order, and where.
 `Arr[m, k, Real]` is an `m` by `k` array of real numbers (`float64` here), and
 `C.dom` is all index pairs of `C`.
 
+[Cheat sheet](https://xywei.github.io/loopty/cheatsheet.html) ·
 [Quickstart](https://xywei.github.io/loopty/quickstart.html) ·
-[Documentation](https://xywei.github.io/loopty/) ·
-[Coming from CUDA, OpenCL or Loopy](https://xywei.github.io/loopty/for-gpu-experts.html) ·
-[Short recipes](https://xywei.github.io/loopty/idioms.html)
+[Methods catalogue](https://xywei.github.io/loopty/methods.html) ·
+[AOT, `StageBundle` & FFI](https://xywei.github.io/loopty/aot.html) ·
+[Soundness & numerics](https://xywei.github.io/loopty/verification-and-numerics.html) ·
+[Documentation](https://xywei.github.io/loopty/)
 
 > [!NOTE]
 > Loopty is early research software, before version 1.0. Names and behavior still
@@ -167,6 +169,11 @@ With Loopty from PyPI, check out the tag of your version instead and leave out `
 
 | If you want to | Start here |
 | --- | --- |
+| See the one-page playbook (`Fin.loop`, `StageBundle`, `PrecisionBudget`, `lint_numerics`) | [Cheat sheet](https://xywei.github.io/loopty/cheatsheet.html) |
+| Browse verified numerical methods (`loopty.methods`: Krylov, FFT, Cholesky, ODE, CSR) | [Numerical methods catalogue](https://xywei.github.io/loopty/methods.html) |
+| Ship single-`cc` `StageBundle`s, `DispatchBundle`s, AOT wheels, or `@loopty.foreign` C/Fortran FFI | [AOT libraries, wheels & FFI](https://xywei.github.io/loopty/aot.html) |
+| Understand Soundness-by-Construction (`CheckedCallGate`, Lean proofs, `PrecisionBudget`, `lint_numerics`) | [Soundness, precision & numerics](https://xywei.github.io/loopty/verification-and-numerics.html) · [Lean checks](https://xywei.github.io/loopty/lean-checks.html) |
+| Write zero-`noqa` typed kernels with `local(...)` and `Annotated[Arr, ...]` | [Local arrays & static typing](https://xywei.github.io/loopty/typing.html) |
 | Learn what a kernel is, in the browser | [Your first computation](https://xywei.github.io/loopty/first.html) |
 | Build a complete program, step by step | [Steps](https://xywei.github.io/loopty/steps.html) |
 | See what each example prints | [Examples](https://github.com/xywei/loopty/blob/main/examples/README.md) |

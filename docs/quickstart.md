@@ -3,10 +3,11 @@
 New to numerical kernels? Start with [your first computation](first.md).
 Coming from CUDA, OpenCL, or Loopy? Start with the [GPU experts guide](for-gpu-experts.md)
 for generated OpenCL C, `__local` tiling, coalescing/occupancy checks, and a side-by-side cheat sheet.
-Looking for a one-page cheat sheet of modern v0.10+ patterns (`dims`,
-`Arr[n, m, T]`, `DType`/`Const`, count-free `Ragged("fam")`, `scratch()`,
-`parallel_for(..., device="auto")`, `Schedule.launch`, and `loopty.perf.tools`)?
-Jump straight to [Canonical Loopty Recipes](idioms.md).
+Looking for a one-page playbook (`Fin.loop`, `StageBundle`, `DispatchBundle`,
+`PrecisionBudget`, `lint_numerics`, `loopty.aot.wheel`)? Jump straight to the
+[Cheat sheet](cheatsheet.md) or [Canonical Loopty Recipes](idioms.md).
+Looking for ready-made verified solvers (Krylov, FFT, Cholesky, ODE, CSR)?
+See [Verified numerical methods](methods.md).
 This guide uses a checkout so you can run the same commands as the
 examples and inspect their output. The [glossary](glossary.md) explains the
 notation as you go.
@@ -55,13 +56,14 @@ row, so `val.dom[r]` gives just the indices for row `r`. This is the
 [fiber](glossary.md#arrays-and-indices) over that row. Its length is `cnt[r]`.
 Each column index has type `Fin[m]`, the index type of `x`.
 
-> **Modern v0.10+ shorthand:** New kernels can omit the explicit `cnt`
-> parameter using count-free `Ragged("csr")` (`col: Arr[n, Ragged("csr"),
-> Fin[m]]`, `val: Arr[n, Ragged("csr"), Real]`) and declare dimensions once
-> with `n, m = dims("n m")`. To parallelize the ragged reduction itself on
-> OpenCL without hitting Loopy's data-dependent-axis limit, use
+> **Shorthand for new kernels:** You can omit the explicit `cnt` parameter
+> using count-free `Ragged("csr")` (`col: Arr[n, Ragged("csr"), Fin[m]]`,
+> `val: Arr[n, Ragged("csr"), Real]`) and declare dimensions once with
+> `n, m = dims("n m")`. To parallelize the ragged reduction itself on OpenCL
+> without hitting Loopy's data-dependent-axis limit, use
 > `Schedule(spmv, target="opencl").on_groups(spmv.r).parallel_reduce(spmv.j,
-> device="auto")`. See [Canonical Loopty Recipes](idioms.md).
+> device="auto")`. See [Canonical Loopty Recipes](idioms.md) and
+> [Local arrays & static typing](typing.md).
 
 `reduce_sum` combines the products into one value per row. The separate
 `scan` kernel in the same file keeps every running total. Each step depends

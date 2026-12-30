@@ -24,10 +24,11 @@ Schedule / LIRSchedule (checked execution planner)
    │   │               "cpu_recurrence" | "gpu_opencl" | "gpu_cuda" | "aot_native" | "aot_wasm"
    │   └── LIR passes: hoist_invariant, parallelize_disjoint, schedule_dynamic, on_region
    ▼
-StageBundle / loopty.aot (compiled artifacts)
-       ├── StageBundle / @loopty.stage: compile many stages in 1 cc call -> 1 cached .so
-       ├── .bind(*args) / .replace(...): zero-copy hot-loop dispatch with entry checks
-       └── loopty.aot: standalone .so/.a/.h/binary/Wasm + SHA-256 manifest (zero Python)
+StageBundle / DispatchBundle / loopty.aot (compiled artifacts)
+       ├── StageBundle / @loopty.stage: 1 cc -> 1 cached .so + PrecisionBudget + lint_numerics
+       ├── DispatchBundle: lazy (dtype, Const) specialization across C/OpenCL/CUDA/Wasm
+       ├── .bind(*args) / .replace(...): zero-copy hot-loop dispatch with CheckedCallGate
+       └── loopty.aot / loopty.aot.wheel: standalone .so/.a/.h/binary/Wasm/multi-ISA wheel (zero Python)
 ```
 
 Minimal end-to-end example (runs natively on NumPy, tiles with peeled tails,
@@ -182,6 +183,142 @@ assert len(report.trials) == 2
 
 ---
 
+## Precision Budgets (`PrecisionBudget`) & Cancellation Lint (`lint_numerics`)
+
+Propagate effective rounding floors (`u_16`, `u_32`, `u_64`) across stage
+boundaries and catch catastrophic cancellation (`1 - cos(x)`, `exp(x) - 1`,
+expanded `|u|^2 - 2*(u·y) + |y|^2`, etc.) before compilation:
+
+```python
+from loopty import (
+    Arr,
+    Fin,
+    PrecisionBudgetError,
+    Real,
+    Schedule,
+    StageBundle,
+    dims,
+    kernel,
+    lint_numerics,
+    propagate_precision_budget,
+)
+from loopty.math import cos, exp
+
+(n,) = dims("n")
+
+
+@kernel
+def unpack(leaf: Arr[Fin[n], Real], tmp: Arr[Fin[n], Real]):
+    for i in Fin[n]:
+        tmp[i] = leaf[i] * 1.0
+
+
+@kernel
+def rescale(tmp: Arr[Fin[n], Real], out: Arr[Fin[n], Real]):
+    for i in Fin[n]:
+        out[i] = 2.0 * tmp[i]
+
+
+s_unpack = Schedule(unpack).precision({"leaf": "fp16", "tmp": "fp32"}, strict=False)
+s_rescale = Schedule(rescale).precision("fp32", strict=False)
+bundle = StageBundle(
+    {"unpack": s_unpack, "rescale": s_rescale},
+    name="fp16_budget_check",
+    target_tol=1e-5,
+)
+
+# Inspect cross-stage floor propagation (or call bundle.compile() to raise PrecisionBudgetError):
+prec = propagate_precision_budget(bundle, target_tol=1e-5, strict=False)
+assert not prec.passed
+assert prec.array_floors["out"].origin_fmt == "fp16"
+
+try:
+    bundle.compile()
+except PrecisionBudgetError as exc:
+    assert exc.array_name == "leaf"
+
+
+# Compile-time cancellation lint on @kernel, Schedule, or StageBundle:
+@kernel
+def cancel_demo(
+    x: Arr[Fin[n], Real],
+    a: Arr[Fin[n], Real],
+    b: Arr[Fin[n], Real],
+):
+    for i in Fin[n]:
+        a[i] = 1.0 - cos(x[i])
+        b[i] = exp(x[i]) - 1.0
+
+
+sched_report = Schedule(cancel_demo).check_cancellation()
+assert not sched_report.passed
+assert {"one_minus_cos", "exp_minus_one"} <= {f.rule for f in sched_report.findings}
+assert len(lint_numerics(cancel_demo).findings) == len(sched_report.findings)
+```
+
+---
+
+## Multi-Target `DispatchBundle` & Multi-ISA `loopty.aot.wheel`
+
+Specialize one generic `@kernel` across dtypes and `Const` parameters with
+`DispatchBundle`, or package pre-compiled multi-ISA `.so` libraries with
+fail-closed SHA-256 verification via `loopty.aot.wheel`:
+
+```python
+import tempfile
+from pathlib import Path
+import numpy as np
+from loopty import Arr, Const, DType, DispatchBundle, Fin, Real, Schedule, dims, kernel
+from loopty.aot.wheel import (
+    AOTBundle,
+    build_wheel_aot_artifacts,
+    load_wheel_aot_bundle,
+)
+
+(n,) = dims("n")
+T = DType("T", default=Real, kind="real_or_complex")
+
+
+@kernel
+def scale_add(x: Arr[Fin[n], T], y: Arr[Fin[n], T], factor: Const[int] = 2):
+    for i in Fin[n]:
+        y[i] = factor * x[i] + 1.0
+
+
+# 1. DispatchBundle: lazy (dtype, Const) specialization + zero-copy .bind()
+dispatch = DispatchBundle(scale_add, targets=("c",))
+x32 = np.array([1.0, 2.0, 3.0], dtype=np.float32)
+y32 = np.zeros_like(x32)
+dispatch(x32, y32, factor=3)
+np.testing.assert_allclose(y32, 3.0 * x32 + 1.0)
+
+bound = dispatch.bind(x32, y32, factor=3)
+bound()
+
+# 2. loopty.aot.wheel: build multi-ISA wheel bundle -> 0-cc dlopen with SHA-256 check
+@kernel
+def affine_f64(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+    for i in Fin[n]:
+        y[i] = 2.5 * x[i] + 1.25
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    spec = AOTBundle(
+        name="cheat_ops",
+        kernels={"affine": Schedule(affine_f64)},
+        openmp=False,
+        verify_readback=True,
+    )
+    build_wheel_aot_artifacts([spec], Path(tmp), isa_targets=("generic",))
+    lib = load_wheel_aot_bundle(tmp, "cheat_ops", verify_sha256=True)
+    x = np.array([1.0, 2.0, 4.0])
+    y = np.zeros_like(x)
+    lib.affine(x=x, y=y)
+    np.testing.assert_allclose(y, 2.5 * x + 1.25)
+```
+
+---
+
 ## Evidence Labels at a Glance
 
 Loopty attaches explicit, honest evidence labels to transforms and artifacts so
@@ -189,7 +326,8 @@ human authors and coding agents always know what was proved versus measured:
 
 | Evidence Label | Meaning |
 | --- | --- |
-| `ISL-decided` | Polyhedral bounds, domains, or schedule dependences discharged by `IslOracle` (0 `REFUTED`). |
+| `Lean-proved` | Machine-checked by Lean 4 across all symbolic problem sizes (including compiler-generated SHA-256 `LeanProofWitness` contracts). |
+| `ISL-decided` | Polyhedral bounds, domains, or schedule dependences discharged by `IslOracle` (0 `REFUTED` under `lanky`'s absorbing-`REFUTED` lattice). |
 | `readback-checked` | Generated C99 source parsed back and checked against the IR/schedule contract. |
 | `structural-checked` | LIR AST invariants (`verify_lir`, effect/disjointness analysis) verified statically. |
 | `fp_relaxed` | Opt-in floating-point relaxation active (e.g. scoped MXCSR FTZ+DAZ via `Schedule.with_ftz()` or `c_ftz_daz`). |
