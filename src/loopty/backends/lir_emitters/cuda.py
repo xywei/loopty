@@ -9,13 +9,17 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from loopty.backends.lir_emitters.common import (
+    GPU_PRIVATE_STACK_LIMIT_BYTES as GPU_PRIVATE_STACK_LIMIT_BYTES,
+)
+from loopty.backends.lir_emitters.common import (
     KernelFeatures,
     _can_negate_const,
     _const_int_value,
     _format_float_literal,
     _require_valid_lir,
     _SplitComplexMixin,
-    _static_shape_product,
+    _validate_gpu_private_alloc,
+    _validate_gpu_shared_alloc,
     analyze_kernel_features,
 )
 from loopty.ir.lir import (
@@ -137,6 +141,7 @@ class _CUDAEmitter(_SplitComplexMixin):
         self.helpers: set[str] = set()
         self.uses_dynamic_smem = False
         self._dyn_smem_offset_terms: list[str] = []
+        self._private_alloc_bytes = 0
         self._ctmp_counter = 0
 
         for p in kernel.params:
@@ -391,10 +396,12 @@ class _CUDAEmitter(_SplitComplexMixin):
             if isinstance(stmt, LIRAlloc):
                 if stmt.is_buffer:
                     self.buffer_shapes[stmt.name] = stmt.shape
-                    static_total = _static_shape_product(stmt.shape)
                     ty_c = stmt.dtype.c_type
                     is_cpx = stmt.dtype.is_complex
                     if stmt.address_space is AddressSpace.SHARED:
+                        static_total = _validate_gpu_shared_alloc(
+                            self.kernel.name, "cuda", stmt
+                        )
                         if static_total is not None:
                             decl_n = 2 * static_total if is_cpx else static_total
                             out.append(
@@ -451,19 +458,17 @@ class _CUDAEmitter(_SplitComplexMixin):
                                 out.append(f"{pad}}}")
                                 out.append(f"{pad}__syncthreads();")
                     else:
-                        total_str = (
-                            str(static_total)
-                            if static_total is not None
-                            else " * ".join(
-                                f"({self._emit_expr(s)})" for s in stmt.shape
+                        static_total, self._private_alloc_bytes = (
+                            _validate_gpu_private_alloc(
+                                self.kernel.name,
+                                "cuda",
+                                stmt,
+                                self._private_alloc_bytes,
                             )
                         )
-                        decl_str = (
-                            str(2 * static_total)
-                            if (is_cpx and static_total is not None)
-                            else (f"2LL * ({total_str})" if is_cpx else total_str)
-                        )
-                        out.append(f"{pad}{ty_c} {stmt.name}[{decl_str}];")
+                        decl_n = 2 * static_total if is_cpx else static_total
+                        total_expr = f"{static_total}LL"
+                        out.append(f"{pad}{ty_c} {stmt.name}[{decl_n}];")
                         if stmt.init is not None:
                             iv = f"__init_{stmt.name}"
                             if is_cpx:
@@ -472,7 +477,7 @@ class _CUDAEmitter(_SplitComplexMixin):
                                 out.extend(ipre)
                                 out.append(
                                     f"{pad}for (int64_t {iv} = 0LL; "
-                                    f"{iv} < ({total_str}); ++{iv}) {{"
+                                    f"{iv} < ({total_expr}); ++{iv}) {{"
                                 )
                                 out.append(f"{pad}    {stmt.name}[2LL * {iv}] = {ire};")
                                 out.append(
@@ -485,7 +490,7 @@ class _CUDAEmitter(_SplitComplexMixin):
                                 out.extend(ipre)
                                 out.append(
                                     f"{pad}for (int64_t {iv} = 0LL; "
-                                    f"{iv} < ({total_str}); ++{iv}) {{"
+                                    f"{iv} < ({total_expr}); ++{iv}) {{"
                                 )
                                 out.append(f"{pad}    {stmt.name}[{iv}] = {init_c};")
                                 out.append(f"{pad}}}")
