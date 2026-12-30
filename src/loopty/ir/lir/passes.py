@@ -4,11 +4,15 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 
 from loopty.ir.lir.affine import (
     _build_affine_expr,
+    _collect_expr_var_names,
     _conjoin,
     _const_trip_upper,
+    _is_expr_disjoint_in_var,
+    _resolve_lets_in_expr,
 )
 from loopty.ir.lir.nodes import (
     LIRAffineRegion,
@@ -17,6 +21,7 @@ from loopty.ir.lir.nodes import (
     LIRBarrier,
     LIRBinary,
     LIRBreak,
+    LIRBufferSlice,
     LIRCall,
     LIRCast,
     LIRConst,
@@ -29,6 +34,7 @@ from loopty.ir.lir.nodes import (
     LIRKernelCall,
     LIRLet,
     LIRLoad,
+    LIRReturn,
     LIRSelect,
     LIRStmt,
     LIRStore,
@@ -892,3 +898,522 @@ def optimize_lir(kernel: LIRKernel) -> LIRKernel:
     opt = _specialize_full_tiles(kernel)
     opt = _promote_register_accumulators(opt)
     return opt
+
+
+def _stmt_expr_refs(expr: LIRExpr, refs: set[str]) -> None:
+    if isinstance(expr, LIRVar):
+        refs.add(expr.name)
+    elif isinstance(expr, LIRLoad):
+        refs.add(expr.buffer)
+        for ix in expr.indices:
+            _stmt_expr_refs(ix, refs)
+    elif isinstance(expr, LIRUnary):
+        _stmt_expr_refs(expr.operand, refs)
+    elif isinstance(expr, LIRBinary):
+        _stmt_expr_refs(expr.left, refs)
+        _stmt_expr_refs(expr.right, refs)
+    elif isinstance(expr, LIRSelect):
+        _stmt_expr_refs(expr.cond, refs)
+        _stmt_expr_refs(expr.then_val, refs)
+        _stmt_expr_refs(expr.else_val, refs)
+    elif isinstance(expr, LIRCall):
+        for a in expr.args:
+            _stmt_expr_refs(a, refs)
+    elif isinstance(expr, LIRCast):
+        _stmt_expr_refs(expr.expr, refs)
+
+
+def _collect_all_refs(stmts: Sequence[LIRStmt]) -> set[str]:
+    """Collect every variable and buffer name referenced anywhere in ``stmts``."""
+    refs: set[str] = set()
+
+    def walk(body: Sequence[LIRStmt]) -> None:
+        for st in body:
+            if isinstance(st, LIRAlloc):
+                for s in st.shape:
+                    _stmt_expr_refs(s, refs)
+                if st.init is not None:
+                    _stmt_expr_refs(st.init, refs)
+            elif isinstance(st, LIRLet):
+                _stmt_expr_refs(st.value, refs)
+            elif isinstance(st, LIRStore):
+                refs.add(st.buffer)
+                for ix in st.indices:
+                    _stmt_expr_refs(ix, refs)
+                _stmt_expr_refs(st.value, refs)
+            elif isinstance(st, LIRAtomic):
+                refs.add(st.buffer)
+                for ix in st.indices:
+                    _stmt_expr_refs(ix, refs)
+                _stmt_expr_refs(st.value, refs)
+            elif isinstance(st, LIRFor):
+                _stmt_expr_refs(st.start, refs)
+                _stmt_expr_refs(st.stop, refs)
+                _stmt_expr_refs(st.step, refs)
+                walk(st.body)
+            elif isinstance(st, LIRIf):
+                _stmt_expr_refs(st.cond, refs)
+                walk(st.then_body)
+                walk(st.else_body)
+            elif isinstance(st, LIRWhile):
+                _stmt_expr_refs(st.cond, refs)
+                if st.max_iters is not None:
+                    _stmt_expr_refs(st.max_iters, refs)
+                walk(st.body)
+            elif isinstance(st, LIRKernelCall):
+                for a in st.args:
+                    if isinstance(a, str):
+                        refs.add(a)
+                    elif isinstance(a, LIRBufferSlice):
+                        refs.add(a.buffer)
+                        _stmt_expr_refs(a.offset, refs)
+                        for ix in a.indices:
+                            _stmt_expr_refs(ix, refs)
+                        for ex in a.extent:
+                            _stmt_expr_refs(ex, refs)
+                    else:
+                        _stmt_expr_refs(a, refs)
+            elif isinstance(st, LIRForeignCall):
+                for a in st.args:
+                    if isinstance(a, str):
+                        refs.add(a)
+                    elif isinstance(a, LIRBufferSlice):
+                        refs.add(a.buffer)
+                        _stmt_expr_refs(a.offset, refs)
+                        for ix in a.indices:
+                            _stmt_expr_refs(ix, refs)
+                        for ex in a.extent:
+                            _stmt_expr_refs(ex, refs)
+                    elif not isinstance(a, bytes):
+                        _stmt_expr_refs(a, refs)
+            elif isinstance(st, LIRAffineRegion):
+                refs.update(st.inputs)
+                refs.update(st.outputs)
+                refs.update(st.params)
+                walk(st.body)
+            elif isinstance(st, LIRReturn):
+                if st.value is not None:
+                    _stmt_expr_refs(st.value, refs)
+
+    walk(stmts)
+    return refs
+
+
+def _parallel_loop_has_non_disjoint_write(
+    loop: LIRFor,
+    alloc: LIRAlloc,
+    outer_vars: frozenset[str],
+    outer_bounds: Mapping[str, tuple[LIRExpr, LIRExpr]],
+    outer_lets: Mapping[str, LIRExpr],
+) -> bool:
+    """Return True if ``loop.body`` writes ``alloc`` non-disjointly across threads."""
+    p_var = loop.var
+    init_bounds = dict(outer_bounds)
+    init_bounds[p_var] = (
+        _resolve_lets_in_expr(loop.start, outer_lets),
+        _resolve_lets_in_expr(loop.stop, outer_lets),
+    )
+    init_lets = dict(outer_lets)
+    init_lets.pop(p_var, None)
+
+    def walk(
+        body: Sequence[LIRStmt],
+        bounds: dict[str, tuple[LIRExpr, LIRExpr]],
+        lets: dict[str, LIRExpr],
+    ) -> bool:
+        cur_lets = dict(lets)
+        for st in body:
+            if isinstance(st, LIRAlloc):
+                if st.name == alloc.name:
+                    # Shadowed in this block; stop inspecting further uses here.
+                    return False
+                if not st.is_buffer:
+                    cur_lets.pop(st.name, None)
+            elif isinstance(st, LIRLet):
+                if st.resolved_dtype.is_int:
+                    cur_lets[st.name] = st.value
+                else:
+                    cur_lets.pop(st.name, None)
+            elif isinstance(st, LIRStore):
+                if st.buffer != alloc.name:
+                    continue
+                if not alloc.is_buffer or not st.indices:
+                    return True
+                if not any(
+                    _is_expr_disjoint_in_var(ix, p_var, outer_vars, bounds, cur_lets)
+                    for ix in st.indices
+                ):
+                    return True
+            elif isinstance(st, LIRForeignCall):
+                for fparam, arg in zip(st.spec.params, st.args, strict=False):
+                    if not fparam.is_buffer or not fparam.is_written:
+                        continue
+                    if isinstance(arg, str) and arg == alloc.name:
+                        return True
+                    if isinstance(arg, LIRBufferSlice) and arg.buffer == alloc.name:
+                        disjoint_sl = any(
+                            _is_expr_disjoint_in_var(
+                                ix, p_var, outer_vars, bounds, cur_lets
+                            )
+                            for ix in arg.indices
+                        ) or (
+                            not arg.indices
+                            and _is_expr_disjoint_in_var(
+                                arg.offset, p_var, outer_vars, bounds, cur_lets
+                            )
+                        )
+                        if not disjoint_sl:
+                            return True
+            elif isinstance(st, LIRKernelCall):
+                for arg in st.args:
+                    if isinstance(arg, str) and arg == alloc.name:
+                        return True
+                    if isinstance(arg, LIRBufferSlice) and arg.buffer == alloc.name:
+                        disjoint_sl = any(
+                            _is_expr_disjoint_in_var(
+                                ix, p_var, outer_vars, bounds, cur_lets
+                            )
+                            for ix in arg.indices
+                        )
+                        if not disjoint_sl:
+                            return True
+            elif isinstance(st, LIRFor):
+                if st.var == p_var:
+                    continue
+                sub_bounds = dict(bounds)
+                sub_bounds[st.var] = (
+                    _resolve_lets_in_expr(st.start, cur_lets),
+                    _resolve_lets_in_expr(st.stop, cur_lets),
+                )
+                sub_lets = dict(cur_lets)
+                sub_lets.pop(st.var, None)
+                if walk(st.body, sub_bounds, sub_lets):
+                    return True
+            elif isinstance(st, LIRIf):
+                if walk(st.then_body, bounds, cur_lets):
+                    return True
+                if st.else_body and walk(st.else_body, bounds, cur_lets):
+                    return True
+            elif isinstance(st, LIRWhile):
+                if walk(st.body, bounds, cur_lets):
+                    return True
+            elif isinstance(st, LIRAffineRegion):
+                if walk(st.body, bounds, cur_lets):
+                    return True
+        return False
+
+    return walk(loop.body, init_bounds, init_lets)
+
+
+def sink_private_allocs_into_parallel_loops(
+    stmts: tuple[LIRStmt, ...],
+    *,
+    outer_vars: frozenset[str] = frozenset(),
+    loop_bounds: Mapping[str, tuple[LIRExpr, LIRExpr]] | None = None,
+    let_defs: Mapping[str, LIRExpr] | None = None,
+) -> tuple[LIRStmt, ...]:
+    """Recursively sink ``PRIVATE`` ``LIRAlloc``s into parallel ``LIRFor`` bodies.
+
+    In C99 + OpenMP, a local scratch buffer or scalar accumulator declared
+    *outside* ``#pragma omp parallel for`` (including hoisted above an enclosing
+    sequential loop or ISL domain ``LIRIf`` guard) is shared across worker
+    threads unless indexed disjointly by the parallel loop variable.
+
+    This pass recursively sinks any ``PRIVATE`` ``LIRAlloc`` whose references
+    all occur strictly inside the body (or bodies) of topmost nested
+    ``LIRFor(parallel=True)`` loop(s), where every such parallel loop performs
+    an unsynchronized non-disjoint write to the allocation and no variable used
+    in the allocation's shape/initializer is shadowed along the path.
+    """
+    base_bounds: dict[str, tuple[LIRExpr, LIRExpr]] = (
+        dict(loop_bounds) if loop_bounds else {}
+    )
+    base_lets: dict[str, LIRExpr] = dict(let_defs) if let_defs else {}
+
+    # Track scope variables declared sequentially at this block level.
+    alloc_candidates: list[
+        tuple[int, LIRAlloc, frozenset[str], dict[str, LIRExpr]]
+    ] = []
+    running_vars = set(outer_vars)
+    running_lets = dict(base_lets)
+    for idx, st in enumerate(stmts):
+        if isinstance(st, LIRAlloc):
+            if st.address_space is AddressSpace.PRIVATE:
+                alloc_candidates.append(
+                    (idx, st, frozenset(running_vars), dict(running_lets))
+                )
+            if not st.is_buffer:
+                running_vars.add(st.name)
+                running_lets.pop(st.name, None)
+        elif isinstance(st, LIRLet):
+            running_vars.add(st.name)
+            if st.resolved_dtype.is_int:
+                running_lets[st.name] = st.value
+            else:
+                running_lets.pop(st.name, None)
+
+    sunk_indices: set[int] = set()
+    # Map id(target_parallel_LIRFor) -> list of LIRAllocs to prepend to its body.
+    sunk_into_loop: dict[int, list[LIRAlloc]] = {}
+
+    for a_idx, alloc, _vars_at_alloc, lets_at_alloc in alloc_candidates:
+        alloc_dep_vars: set[str] = set()
+        for dim_e in alloc.shape:
+            alloc_dep_vars.update(_collect_expr_var_names(dim_e))
+        if alloc.init is not None:
+            alloc_dep_vars.update(_collect_expr_var_names(alloc.init))
+
+        outside_use = False
+        cannot_sink = False
+        # Track unique topmost parallel loops that reference alloc.name.
+        target_loops: list[
+            tuple[
+                LIRFor,
+                frozenset[str],
+                dict[str, tuple[LIRExpr, LIRExpr]],
+                dict[str, LIRExpr],
+            ]
+        ] = []
+
+        def inspect_tail(
+            body: Sequence[LIRStmt],
+            cur_vars: set[str],
+            cur_bounds: dict[str, tuple[LIRExpr, LIRExpr]],
+            cur_lets: dict[str, LIRExpr],
+            shadowed: set[str],
+        ) -> None:
+            nonlocal outside_use, cannot_sink
+            blk_vars = set(cur_vars)
+            blk_lets = dict(cur_lets)
+            blk_shadowed = set(shadowed)
+            for st in body:
+                if outside_use or cannot_sink:
+                    return
+                if isinstance(st, LIRFor):
+                    hdr_refs: set[str] = set()
+                    _stmt_expr_refs(st.start, hdr_refs)
+                    _stmt_expr_refs(st.stop, hdr_refs)
+                    _stmt_expr_refs(st.step, hdr_refs)
+                    if alloc.name in hdr_refs:
+                        outside_use = True
+                        return
+                    if st.parallel:
+                        body_refs = _collect_all_refs(st.body)
+                        if alloc.name in body_refs:
+                            if alloc_dep_vars & (blk_shadowed | {st.var}):
+                                cannot_sink = True
+                                return
+                            target_loops.append(
+                                (
+                                    st,
+                                    frozenset(blk_vars),
+                                    dict(cur_bounds),
+                                    dict(blk_lets),
+                                )
+                            )
+                    else:
+                        sub_vars = set(blk_vars) | {st.var}
+                        sub_bounds = dict(cur_bounds)
+                        sub_bounds[st.var] = (
+                            _resolve_lets_in_expr(st.start, blk_lets),
+                            _resolve_lets_in_expr(st.stop, blk_lets),
+                        )
+                        sub_lets = dict(blk_lets)
+                        sub_lets.pop(st.var, None)
+                        inspect_tail(
+                            st.body,
+                            sub_vars,
+                            sub_bounds,
+                            sub_lets,
+                            blk_shadowed | {st.var},
+                        )
+                elif isinstance(st, LIRIf):
+                    cond_refs: set[str] = set()
+                    _stmt_expr_refs(st.cond, cond_refs)
+                    if alloc.name in cond_refs:
+                        outside_use = True
+                        return
+                    inspect_tail(
+                        st.then_body, blk_vars, cur_bounds, blk_lets, blk_shadowed
+                    )
+                    if st.else_body:
+                        inspect_tail(
+                            st.else_body, blk_vars, cur_bounds, blk_lets, blk_shadowed
+                        )
+                elif isinstance(st, LIRWhile):
+                    cond_refs = set()
+                    _stmt_expr_refs(st.cond, cond_refs)
+                    if st.max_iters is not None:
+                        _stmt_expr_refs(st.max_iters, cond_refs)
+                    if alloc.name in cond_refs:
+                        outside_use = True
+                        return
+                    inspect_tail(st.body, blk_vars, cur_bounds, blk_lets, blk_shadowed)
+                elif isinstance(st, LIRAffineRegion):
+                    if (
+                        alloc.name in st.inputs
+                        or alloc.name in st.outputs
+                        or alloc.name in st.params
+                    ):
+                        outside_use = True
+                        return
+                    inspect_tail(st.body, blk_vars, cur_bounds, blk_lets, blk_shadowed)
+                else:
+                    if alloc.name in _collect_all_refs((st,)):
+                        outside_use = True
+                        return
+                    if isinstance(st, LIRLet):
+                        blk_vars.add(st.name)
+                        blk_shadowed.add(st.name)
+                        if st.resolved_dtype.is_int:
+                            blk_lets[st.name] = st.value
+                        else:
+                            blk_lets.pop(st.name, None)
+                    elif isinstance(st, LIRAlloc):
+                        if not st.is_buffer:
+                            blk_vars.add(st.name)
+                            blk_lets.pop(st.name, None)
+                        blk_shadowed.add(st.name)
+
+        # Also ensure no earlier statement before a_idx references alloc.name.
+        if alloc.name in _collect_all_refs(stmts[:a_idx]):
+            continue
+
+        inspect_tail(
+            stmts[a_idx + 1 :],
+            set(_vars_at_alloc),
+            base_bounds,
+            lets_at_alloc,
+            set(),
+        )
+        if outside_use or cannot_sink or not target_loops:
+            continue
+
+        if all(
+            _parallel_loop_has_non_disjoint_write(
+                par_loop, alloc, par_outer_vars, par_bounds, par_lets
+            )
+            for par_loop, par_outer_vars, par_bounds, par_lets in target_loops
+        ):
+            sunk_indices.add(a_idx)
+            for par_loop, _ov, _ob, _ol in target_loops:
+                sunk_into_loop.setdefault(id(par_loop), []).append(alloc)
+
+    def inject_and_recurse(
+        body: Sequence[LIRStmt],
+        cur_vars: set[str],
+        cur_bounds: dict[str, tuple[LIRExpr, LIRExpr]],
+        cur_lets: dict[str, LIRExpr],
+        *,
+        drop_indices: set[int] = set(),
+    ) -> tuple[LIRStmt, ...]:
+        blk_vars = set(cur_vars)
+        blk_lets = dict(cur_lets)
+        out: list[LIRStmt] = []
+        for idx, st in enumerate(body):
+            if idx in drop_indices:
+                continue
+            if isinstance(st, LIRFor):
+                injected = sunk_into_loop.get(id(st))
+                inner_body = ((*injected, *st.body) if injected else st.body)
+                sub_vars = set(blk_vars) | {st.var}
+                sub_bounds = dict(cur_bounds)
+                sub_bounds[st.var] = (
+                    _resolve_lets_in_expr(st.start, blk_lets),
+                    _resolve_lets_in_expr(st.stop, blk_lets),
+                )
+                sub_lets = dict(blk_lets)
+                sub_lets.pop(st.var, None)
+                if injected or not sunk_into_loop:
+                    # Target loop (no outer injections pending): recurse via top pass.
+                    new_inner = sink_private_allocs_into_parallel_loops(
+                        inner_body,
+                        outer_vars=frozenset(sub_vars),
+                        loop_bounds=sub_bounds,
+                        let_defs=sub_lets,
+                    )
+                else:
+                    # Inject allocs sunk from this level into nested parallel loops,
+                    # then run the pass on the updated body.
+                    pre_inner = inject_and_recurse(
+                        inner_body, sub_vars, sub_bounds, sub_lets
+                    )
+                    new_inner = sink_private_allocs_into_parallel_loops(
+                        pre_inner,
+                        outer_vars=frozenset(sub_vars),
+                        loop_bounds=sub_bounds,
+                        let_defs=sub_lets,
+                    )
+                out.append(replace(st, body=new_inner))
+            elif isinstance(st, LIRIf):
+                pre_then = (
+                    inject_and_recurse(st.then_body, blk_vars, cur_bounds, blk_lets)
+                    if sunk_into_loop
+                    else st.then_body
+                )
+                new_then = sink_private_allocs_into_parallel_loops(
+                    pre_then,
+                    outer_vars=frozenset(blk_vars),
+                    loop_bounds=cur_bounds,
+                    let_defs=blk_lets,
+                )
+                new_else: tuple[LIRStmt, ...] = ()
+                if st.else_body:
+                    pre_else = (
+                        inject_and_recurse(st.else_body, blk_vars, cur_bounds, blk_lets)
+                        if sunk_into_loop
+                        else st.else_body
+                    )
+                    new_else = sink_private_allocs_into_parallel_loops(
+                        pre_else,
+                        outer_vars=frozenset(blk_vars),
+                        loop_bounds=cur_bounds,
+                        let_defs=blk_lets,
+                    )
+                out.append(replace(st, then_body=new_then, else_body=new_else))
+            elif isinstance(st, LIRWhile):
+                pre_body = (
+                    inject_and_recurse(st.body, blk_vars, cur_bounds, blk_lets)
+                    if sunk_into_loop
+                    else st.body
+                )
+                new_body = sink_private_allocs_into_parallel_loops(
+                    pre_body,
+                    outer_vars=frozenset(blk_vars),
+                    loop_bounds=cur_bounds,
+                    let_defs=blk_lets,
+                )
+                out.append(replace(st, body=new_body))
+            elif isinstance(st, LIRAffineRegion):
+                pre_body = (
+                    inject_and_recurse(st.body, blk_vars, cur_bounds, blk_lets)
+                    if sunk_into_loop
+                    else st.body
+                )
+                new_body = sink_private_allocs_into_parallel_loops(
+                    pre_body,
+                    outer_vars=frozenset(blk_vars),
+                    loop_bounds=cur_bounds,
+                    let_defs=blk_lets,
+                )
+                out.append(replace(st, body=new_body))
+            else:
+                out.append(st)
+                if isinstance(st, LIRLet):
+                    blk_vars.add(st.name)
+                    if st.resolved_dtype.is_int:
+                        blk_lets[st.name] = st.value
+                    else:
+                        blk_lets.pop(st.name, None)
+                elif isinstance(st, LIRAlloc) and not st.is_buffer:
+                    blk_vars.add(st.name)
+                    blk_lets.pop(st.name, None)
+        return tuple(out)
+
+    return inject_and_recurse(
+        stmts,
+        set(outer_vars),
+        base_bounds,
+        base_lets,
+        drop_indices=sunk_indices,
+    )

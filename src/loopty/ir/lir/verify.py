@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from loopty.ir.lir.affine import _is_expr_disjoint_in_var, _resolve_lets_in_expr
 from loopty.ir.lir.nodes import (
     LIRAffineRegion,
     LIRAlloc,
@@ -63,6 +64,8 @@ class _BufferInfo:
     readonly: bool
     is_scalar_alloc: bool = False
     layout: str | None = None
+    is_local_alloc: bool = False
+    decl_parallel_vars: frozenset[str] = frozenset()
 
 
 def verify_lir(kernel: LIRKernel) -> list[str]:
@@ -475,9 +478,17 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
         in_divergent_if: bool,
         in_loop: bool = False,
         innermost_loop_parallel: bool = False,
+        active_parallel: tuple[tuple[str, frozenset[str]], ...] = (),
+        loop_bounds: Mapping[str, tuple[LIRExpr, LIRExpr]] | None = None,
+        let_defs: Mapping[str, LIRExpr] | None = None,
     ) -> None:
         local_vars = dict(vars_scope)
         local_bufs = dict(bufs_scope)
+        local_bounds: dict[str, tuple[LIRExpr, LIRExpr]] = (
+            dict(loop_bounds) if loop_bounds else {}
+        )
+        local_lets: dict[str, LIRExpr] = dict(let_defs) if let_defs else {}
+        current_par_vars = frozenset(pv for pv, _ in active_parallel)
 
         for stmt in stmts:
             if isinstance(stmt, LIRAlloc):
@@ -516,16 +527,21 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                         rank=len(stmt.shape),
                         address_space=stmt.address_space,
                         readonly=False,
+                        is_local_alloc=True,
+                        decl_parallel_vars=current_par_vars,
                     )
                 else:
                     # Scalar alloc: LIRVar for reads, LIRStore(indices=()) for writes.
                     local_vars[stmt.name] = stmt.dtype
+                    local_lets.pop(stmt.name, None)
                     local_bufs[stmt.name] = _BufferInfo(
                         dtype=stmt.dtype,
                         rank=0,
                         address_space=stmt.address_space,
                         readonly=False,
                         is_scalar_alloc=True,
+                        is_local_alloc=True,
+                        decl_parallel_vars=current_par_vars,
                     )
 
             elif isinstance(stmt, LIRLet):
@@ -540,6 +556,10 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                         f"does not match value type {vty.scalar}"
                     )
                 local_vars[stmt.name] = stmt.resolved_dtype
+                if stmt.resolved_dtype.is_int:
+                    local_lets[stmt.name] = stmt.value
+                else:
+                    local_lets.pop(stmt.name, None)
 
             elif isinstance(stmt, LIRStore):
                 written_local_bufs.add(stmt.buffer)
@@ -579,6 +599,31 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                         f"{ctx}: value type {vty.scalar} does not match buffer "
                         f"element type {info.dtype.scalar}"
                     )
+                if info is not None and info.is_local_alloc and active_parallel:
+                    for p_var, outer_vars in active_parallel:
+                        if p_var in info.decl_parallel_vars:
+                            continue
+                        if info.is_scalar_alloc or not stmt.indices:
+                            errors.append(
+                                f"{ctx}: unsynchronized write to enclosing scalar "
+                                f"LIRAlloc {stmt.buffer!r} inside parallel "
+                                f"LIRFor({p_var!r}) (data race)"
+                            )
+                        elif not any(
+                            _is_expr_disjoint_in_var(
+                                ix,
+                                p_var,
+                                outer_vars,
+                                local_bounds,
+                                local_lets,
+                            )
+                            for ix in stmt.indices
+                        ):
+                            errors.append(
+                                f"{ctx}: unsynchronized write to enclosing LIRAlloc "
+                                f"{stmt.buffer!r} inside parallel LIRFor({p_var!r}) "
+                                "is not provably disjoint across threads (data race)"
+                            )
 
             elif isinstance(stmt, LIRAtomic):
                 written_local_bufs.add(stmt.buffer)
@@ -686,6 +731,21 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                     )
                 body_vars = dict(local_vars)
                 body_vars[stmt.var] = sty if sty.is_int else I64
+                body_lets = dict(local_lets)
+                body_lets.pop(stmt.var, None)
+                body_bounds = dict(local_bounds)
+                body_bounds[stmt.var] = (
+                    _resolve_lets_in_expr(stmt.start, local_lets),
+                    _resolve_lets_in_expr(stmt.stop, local_lets),
+                )
+                body_parallel = (
+                    (
+                        *active_parallel,
+                        (stmt.var, frozenset(local_vars.keys())),
+                    )
+                    if stmt.parallel
+                    else active_parallel
+                )
                 check_block(
                     stmt.body,
                     body_vars,
@@ -693,6 +753,9 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                     in_divergent_if,
                     in_loop=True,
                     innermost_loop_parallel=bool(stmt.parallel),
+                    active_parallel=body_parallel,
+                    loop_bounds=body_bounds,
+                    let_defs=body_lets,
                 )
 
             elif isinstance(stmt, LIRIf):
@@ -707,6 +770,9 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                     branch_divergent,
                     in_loop=in_loop,
                     innermost_loop_parallel=innermost_loop_parallel,
+                    active_parallel=active_parallel,
+                    loop_bounds=local_bounds,
+                    let_defs=local_lets,
                 )
                 if stmt.else_body:
                     check_block(
@@ -716,6 +782,9 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                         branch_divergent,
                         in_loop=in_loop,
                         innermost_loop_parallel=innermost_loop_parallel,
+                        active_parallel=active_parallel,
+                        loop_bounds=local_bounds,
+                        let_defs=local_lets,
                     )
 
             elif isinstance(stmt, LIRWhile):
@@ -752,6 +821,9 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                     loop_divergent,
                     in_loop=True,
                     innermost_loop_parallel=False,
+                    active_parallel=active_parallel,
+                    loop_bounds=local_bounds,
+                    let_defs=local_lets,
                 )
 
             elif isinstance(stmt, LIRKernelCall):
@@ -943,6 +1015,46 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                                         f"buffer {bname!r} to writable foreign "
                                         f"parameter {fparam.name!r}"
                                     )
+                                if binfo.is_local_alloc and active_parallel:
+                                    for p_var, outer_vars in active_parallel:
+                                        if p_var in binfo.decl_parallel_vars:
+                                            continue
+                                        if isinstance(arg, str):
+                                            errors.append(
+                                                f"{ctx}: writable foreign parameter "
+                                                f"{fparam.name!r} writes enclosing "
+                                                f"LIRAlloc {bname!r} inside parallel "
+                                                f"LIRFor({p_var!r}) (data race)"
+                                            )
+                                        elif isinstance(arg, LIRBufferSlice):
+                                            disjoint_slice = any(
+                                                _is_expr_disjoint_in_var(
+                                                    ix,
+                                                    p_var,
+                                                    outer_vars,
+                                                    local_bounds,
+                                                    local_lets,
+                                                )
+                                                for ix in arg.indices
+                                            ) or (
+                                                not arg.indices
+                                                and _is_expr_disjoint_in_var(
+                                                    arg.offset,
+                                                    p_var,
+                                                    outer_vars,
+                                                    local_bounds,
+                                                    local_lets,
+                                                )
+                                            )
+                                            if not disjoint_slice:
+                                                errors.append(
+                                                    f"{ctx}: writable foreign param "
+                                                    f"{fparam.name!r} writes enclosing "
+                                                    f"LIRAlloc {bname!r} via "
+                                                    "non-disjoint slice inside "
+                                                    f"parallel LIRFor({p_var!r}) "
+                                                    "(data race)"
+                                                )
                             if fparam.is_read:
                                 read_local_bufs.add(bname)
                             if (
@@ -1088,10 +1200,15 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                         in_divergent_if,
                         in_loop=in_loop,
                         innermost_loop_parallel=innermost_loop_parallel,
+                        active_parallel=active_parallel,
+                        loop_bounds=local_bounds,
+                        let_defs=local_lets,
                     )
                     for inner_s in stmt.body:
                         if isinstance(inner_s, LIRLet):
                             local_vars[inner_s.name] = inner_s.resolved_dtype
+                            if inner_s.resolved_dtype.is_int:
+                                local_lets[inner_s.name] = inner_s.value
                         elif isinstance(inner_s, LIRAlloc):
                             local_bufs[inner_s.name] = _BufferInfo(
                                 dtype=inner_s.dtype,
@@ -1099,6 +1216,8 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                                 address_space=inner_s.address_space,
                                 readonly=False,
                                 is_scalar_alloc=not inner_s.is_buffer,
+                                is_local_alloc=True,
+                                decl_parallel_vars=current_par_vars,
                             )
                             if not inner_s.is_buffer:
                                 local_vars[inner_s.name] = inner_s.dtype
@@ -1110,6 +1229,9 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                         in_divergent_if,
                         in_loop=in_loop,
                         innermost_loop_parallel=innermost_loop_parallel,
+                        active_parallel=active_parallel,
+                        loop_bounds=local_bounds,
+                        let_defs=local_lets,
                     )
 
             elif isinstance(stmt, LIRBarrier):

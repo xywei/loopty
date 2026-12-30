@@ -60,7 +60,7 @@ class LIRTarget(CTarget):
         "extra_preamble_generators",
     )
 
-    schema_version: str = "lir-target-v5"
+    schema_version: str = "lir-target-v6"
 
     def __init__(
         self,
@@ -72,7 +72,7 @@ class LIRTarget(CTarget):
         fortran_abi: bool = False,
     ) -> None:
         super().__init__(fortran_abi=fortran_abi)
-        self.schema_version = "lir-target-v5"
+        self.schema_version = "lir-target-v6"
         self.intrinsics: tuple[IntrinsicSpec, ...] = normalize_intrinsics(
             intrinsics, include_builtins=include_builtin_intrinsics
         )

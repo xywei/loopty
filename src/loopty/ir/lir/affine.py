@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 
 from loopty.ir.lir.nodes import (
     LIRAffineRegion,
@@ -350,3 +350,282 @@ def _const_trip_upper(start: LIRExpr, stop: LIRExpr) -> int | None:
                     if hi > lo:
                         return hi - lo
     return None
+
+
+def _collect_expr_var_names(expr: LIRExpr) -> set[str]:
+    """Return every scalar variable name referenced inside ``expr``."""
+    found: set[str] = set()
+
+    def _walk(node: LIRExpr) -> None:
+        if isinstance(node, LIRVar):
+            found.add(node.name)
+        elif isinstance(node, LIRUnary):
+            _walk(node.operand)
+        elif isinstance(node, LIRBinary):
+            _walk(node.left)
+            _walk(node.right)
+        elif isinstance(node, LIRSelect):
+            _walk(node.cond)
+            _walk(node.then_val)
+            _walk(node.else_val)
+        elif isinstance(node, LIRLoad):
+            for idx in node.indices:
+                _walk(idx)
+        elif isinstance(node, LIRCall):
+            for arg in node.args:
+                _walk(arg)
+        elif isinstance(node, LIRCast):
+            _walk(node.expr)
+
+    _walk(expr)
+    return found
+
+
+def _resolve_lets_in_expr(
+    expr: LIRExpr,
+    let_defs: Mapping[str, LIRExpr],
+    *,
+    _depth: int = 0,
+    _seen: frozenset[str] = frozenset(),
+) -> LIRExpr:
+    """Expand immutable ``LIRLet`` bindings inside an integer index expression."""
+    if not let_defs or _depth >= 16:
+        return expr
+    if isinstance(expr, LIRVar):
+        if expr.name in let_defs and expr.name not in _seen:
+            return _resolve_lets_in_expr(
+                let_defs[expr.name],
+                let_defs,
+                _depth=_depth + 1,
+                _seen=_seen | {expr.name},
+            )
+        return expr
+    if isinstance(expr, LIRUnary):
+        return LIRUnary(
+            expr.op,
+            _resolve_lets_in_expr(
+                expr.operand, let_defs, _depth=_depth + 1, _seen=_seen
+            ),
+            expr.dtype,
+        )
+    if isinstance(expr, LIRBinary):
+        return LIRBinary(
+            expr.op,
+            _resolve_lets_in_expr(expr.left, let_defs, _depth=_depth + 1, _seen=_seen),
+            _resolve_lets_in_expr(expr.right, let_defs, _depth=_depth + 1, _seen=_seen),
+            expr.dtype,
+        )
+    if isinstance(expr, LIRCast):
+        return LIRCast(
+            _resolve_lets_in_expr(expr.expr, let_defs, _depth=_depth + 1, _seen=_seen),
+            expr.dtype,
+        )
+    if isinstance(expr, LIRSelect):
+        return LIRSelect(
+            _resolve_lets_in_expr(expr.cond, let_defs, _depth=_depth + 1, _seen=_seen),
+            _resolve_lets_in_expr(
+                expr.then_val, let_defs, _depth=_depth + 1, _seen=_seen
+            ),
+            _resolve_lets_in_expr(
+                expr.else_val, let_defs, _depth=_depth + 1, _seen=_seen
+            ),
+            expr.dtype,
+        )
+    return expr
+
+
+def _unwrap_int_cast(expr: LIRExpr) -> LIRExpr:
+    while isinstance(expr, LIRCast) and expr.dtype.is_int:
+        expr = expr.expr
+    return expr
+
+
+def _split_additive_terms(expr: LIRExpr, sign: int = 1) -> list[tuple[int, LIRExpr]]:
+    """Flatten nested ``+`` / ``-`` into ``[(+1/-1, term), ...]``."""
+    node = _unwrap_int_cast(expr)
+    if isinstance(node, LIRUnary) and node.op == "-":
+        return _split_additive_terms(node.operand, -sign)
+    if isinstance(node, LIRBinary) and node.op == "+":
+        return _split_additive_terms(node.left, sign) + _split_additive_terms(
+            node.right, sign
+        )
+    if isinstance(node, LIRBinary) and node.op == "-":
+        return _split_additive_terms(node.left, sign) + _split_additive_terms(
+            node.right, -sign
+        )
+    return [(sign, node)]
+
+
+def _expr_bounded_by_stride(
+    rem: LIRExpr,
+    stride: LIRExpr,
+    loop_bounds: Mapping[str, tuple[LIRExpr, LIRExpr]],
+) -> bool:
+    """Return True if ``0 <= rem < stride`` is structurally guaranteed."""
+    rem = _unwrap_int_cast(rem)
+    stride = _unwrap_int_cast(stride)
+    stride_c = _eval_const_int(stride)
+    rem_c = _eval_const_int(rem)
+    if rem_c is not None and stride_c is not None:
+        return 0 <= rem_c < stride_c
+    if isinstance(rem, LIRVar) and rem.name in loop_bounds:
+        lo, hi = loop_bounds[rem.name]
+        lo_c = _eval_const_int(lo)
+        if lo_c is None or lo_c < 0:
+            return False
+        hi_u = _unwrap_int_cast(hi)
+        if hi_u == stride:
+            return True
+        if isinstance(hi_u, LIRBinary) and hi_u.op == "min":
+            if (
+                _unwrap_int_cast(hi_u.left) == stride
+                or _unwrap_int_cast(hi_u.right) == stride
+            ):
+                return True
+            if stride_c is not None:
+                for br in (hi_u.left, hi_u.right):
+                    brc = _eval_const_int(br)
+                    if brc is not None and brc <= stride_c:
+                        return True
+        hi_c = _eval_const_int(hi_u)
+        if hi_c is not None and stride_c is not None and hi_c <= stride_c:
+            return True
+    return False
+
+
+def _is_expr_disjoint_in_var(
+    expr: LIRExpr,
+    p_var: str,
+    outer_vars: Collection[str],
+    loop_bounds: Mapping[str, tuple[LIRExpr, LIRExpr]] = {},
+    let_defs: Mapping[str, LIRExpr] = {},
+) -> bool:
+    """Return True if integer index ``expr`` is provably injective in ``p_var``.
+
+    Proves two sound classes of cross-thread disjointness:
+    1. Direct affine: ``a * p_var + c`` with nonzero constant ``a`` (or a
+       positive enclosing loop extent ``S``) and ``c`` depending only on
+       ``outer_vars`` (invariant in ``p_var`` and all inner loops).
+    2. Flattened/tiled stride: ``S * q + rem`` where ``q`` is recursively
+       disjoint in ``p_var``, ``S`` is loop-invariant in ``outer_vars``, and
+       ``0 <= rem < S`` is structurally guaranteed by enclosing ``loop_bounds``
+       (e.g. ``4 * io + ii`` for ``0 <= ii < 4``, or ``(p * N1 + j1) * N2 + j2``).
+    """
+    outer_set = (
+        outer_vars
+        if isinstance(outer_vars, (set, frozenset))
+        else frozenset(outer_vars)
+    )
+    resolved = _resolve_lets_in_expr(expr, let_defs)
+
+    # Loop upper bounds with start >= 0 are guaranteed > 0 whenever the loop body runs.
+    positive_extents: list[LIRExpr] = []
+    for _lv, (lo, hi) in loop_bounds.items():
+        lo_c = _eval_const_int(lo)
+        if lo_c is not None and lo_c >= 0:
+            positive_extents.append(_unwrap_int_cast(hi))
+
+    def _is_proved_nonzero_inv(factor: LIRExpr) -> bool:
+        f = _unwrap_int_cast(factor)
+        fc = _eval_const_int(f)
+        if fc is not None:
+            return fc != 0
+        if not (_collect_expr_var_names(f) <= outer_set):
+            return False
+        return any(f == pe for pe in positive_extents)
+
+    def _check(node: LIRExpr) -> bool:
+        terms = _split_additive_terms(node)
+        dep_terms: list[tuple[int, LIRExpr]] = []
+        for sgn, t in terms:
+            tvars = _collect_expr_var_names(t)
+            if not (tvars <= outer_set):
+                dep_terms.append((sgn, t))
+        if not dep_terms:
+            return False
+
+        # Partition into terms referencing p_var vs inner-only terms.
+        p_terms: list[tuple[int, LIRExpr]] = []
+        inner_terms: list[tuple[int, LIRExpr]] = []
+        for sgn, t in dep_terms:
+            if p_var in _collect_expr_var_names(t):
+                p_terms.append((sgn, t))
+            else:
+                inner_terms.append((sgn, t))
+        if not p_terms:
+            return False
+
+        # Case 1: Purely affine in p_var (no inner loop variables).
+        if not inner_terms:
+            const_coeff = 0
+            symbolic_terms: list[tuple[int, LIRExpr]] = []
+            all_const_linear = True
+            for sgn, t in p_terms:
+                tu = _unwrap_int_cast(t)
+                if isinstance(tu, LIRVar) and tu.name == p_var:
+                    const_coeff += sgn
+                elif isinstance(tu, LIRBinary) and tu.op == "*":
+                    lu = _unwrap_int_cast(tu.left)
+                    ru = _unwrap_int_cast(tu.right)
+                    lc = _eval_const_int(lu)
+                    rc = _eval_const_int(ru)
+                    if lc is not None and isinstance(ru, LIRVar) and ru.name == p_var:
+                        const_coeff += sgn * lc
+                    elif rc is not None and isinstance(lu, LIRVar) and lu.name == p_var:
+                        const_coeff += sgn * rc
+                    elif (
+                        isinstance(ru, LIRVar)
+                        and ru.name == p_var
+                        and _is_proved_nonzero_inv(lu)
+                    ):
+                        all_const_linear = False
+                        symbolic_terms.append((sgn, lu))
+                    elif (
+                        isinstance(lu, LIRVar)
+                        and lu.name == p_var
+                        and _is_proved_nonzero_inv(ru)
+                    ):
+                        all_const_linear = False
+                        symbolic_terms.append((sgn, ru))
+                    elif lc is not None and lc != 0 and _check(ru):
+                        all_const_linear = False
+                        symbolic_terms.append((sgn, lu))
+                    elif rc is not None and rc != 0 and _check(lu):
+                        all_const_linear = False
+                        symbolic_terms.append((sgn, ru))
+                    else:
+                        return False
+                else:
+                    return False
+            if all_const_linear:
+                return const_coeff != 0
+            return len(symbolic_terms) == 1 and const_coeff == 0
+
+        # Case 2: Flattened / tiled stride `S * q + rem` with `0 <= rem < S`.
+        if len(p_terms) == 1 and len(inner_terms) == 1:
+            p_sgn, p_t = p_terms[0]
+            in_sgn, in_t = inner_terms[0]
+            del p_sgn
+            if in_sgn != 1:
+                return False
+            pu = _unwrap_int_cast(p_t)
+            if isinstance(pu, LIRBinary) and pu.op == "*":
+                lu = _unwrap_int_cast(pu.left)
+                ru = _unwrap_int_cast(pu.right)
+                # Try left as stride S, right as q
+                if (
+                    _collect_expr_var_names(lu) <= outer_set
+                    and _expr_bounded_by_stride(in_t, lu, loop_bounds)
+                    and _check(ru)
+                ):
+                    return True
+                # Try right as stride S, left as q
+                if (
+                    _collect_expr_var_names(ru) <= outer_set
+                    and _expr_bounded_by_stride(in_t, ru, loop_bounds)
+                    and _check(lu)
+                ):
+                    return True
+        return False
+
+    return _check(resolved)

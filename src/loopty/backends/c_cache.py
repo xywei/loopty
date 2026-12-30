@@ -44,6 +44,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from loopty.backends._atomic_io import file_lock
 from loopty.backends._lir_call_plan import _build_term_contract, _CachedCKernelMixin
 
 __all__ = [
@@ -519,11 +520,11 @@ def _atomic_write_bytes(target: Path, data: bytes, *, mode: int) -> bool:
     fd, tmp_name = tempfile.mkstemp(prefix=".tmp_", dir=str(parent))
     tmp_path = Path(tmp_name)
     try:
-        try:
-            os.write(fd, data)
-        finally:
-            os.close(fd)
-        os.chmod(tmp_path, mode)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+        with contextlib.suppress(OSError):
+            os.chmod(tmp_path, mode)
         # Refuse to overwrite an existing symlink.
         try:
             st = os.lstat(target)
@@ -630,82 +631,114 @@ def compile_c_source_cached(
                 safe_root / key[:2], expect_dir=True, create_dir=True
             )
 
+    def _try_load_disk_hit(target_so: Path) -> CachedCSharedLib | None:
+        safe_so = _check_safe_path(target_so, expect_dir=False)
+        if safe_so is None:
+            return None
+        try:
+            loaded_lib = ctypes.CDLL(str(safe_so))
+            loaded_fn = getattr(loaded_lib, entry_name)
+        except (OSError, AttributeError):
+            return None
+        with _LOCK:
+            _MEM_LIB_CACHE[mem_key] = (loaded_lib, loaded_fn, safe_so, cflags)
+            _SESSION_STATS["hits"] += 1
+            _SESSION_STATS["disk_hits"] += 1
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        return CachedCSharedLib(
+            entry_name=entry_name,
+            lib=loaded_lib,
+            fn=loaded_fn,
+            so_path=safe_so,
+            cache_key=key,
+            cache_hit=True,
+            cache_tier="disk",
+            compile_flags=cflags,
+            compiler_id=compiler_id,
+            isa_tag=isa_tag,
+            load_time_ms=dt_ms,
+        )
+
+    def _compile_to_bytes() -> bytes:
+        with tempfile.TemporaryDirectory(prefix="loopty_c_cache_build_") as tmpdir:
+            c_file = Path(tmpdir) / f"{entry_name}.c"
+            built_so = Path(tmpdir) / f"{entry_name}{_SHARED_LIB_SUFFIX}"
+            c_file.write_text(c_source, encoding="utf-8")
+            cmd = [
+                resolved_cc,
+                *cflags,
+                str(c_file),
+                "-o",
+                str(built_so),
+                "-lm",
+                *links,
+            ]
+            proc = subprocess.run(
+                cmd, capture_output=True, text=True, check=False, timeout=120
+            )
+            if proc.returncode != 0 or not built_so.is_file():
+                raise RuntimeError(
+                    f"Zero-loopy C99 compilation failed for {entry_name!r} "
+                    f"(exit {proc.returncode}):\n{proc.stderr}\n"
+                    f"--- command ---\n{' '.join(cmd)}"
+                )
+            return built_so.read_bytes()
+
     if cache and shard_dir is not None:
         disk_so = shard_dir / f"{key}{_SHARED_LIB_SUFFIX}"
-        safe_so = _check_safe_path(disk_so, expect_dir=False)
-        if safe_so is not None:
-            try:
-                lib = ctypes.CDLL(str(safe_so))
-                fn = getattr(lib, entry_name)
-                with _LOCK:
-                    _MEM_LIB_CACHE[mem_key] = (lib, fn, safe_so, cflags)
-                    _SESSION_STATS["hits"] += 1
-                    _SESSION_STATS["disk_hits"] += 1
-                dt_ms = (time.perf_counter() - t0) * 1000.0
-                return CachedCSharedLib(
-                    entry_name=entry_name,
-                    lib=lib,
-                    fn=fn,
-                    so_path=safe_so,
-                    cache_key=key,
-                    cache_hit=True,
-                    cache_tier="disk",
-                    compile_flags=cflags,
-                    compiler_id=compiler_id,
-                    isa_tag=isa_tag,
-                    load_time_ms=dt_ms,
-                )
-            except (OSError, AttributeError):
-                with contextlib.suppress(OSError):
-                    safe_so.unlink()
+        fast_hit = _try_load_disk_hit(disk_so)
+        if fast_hit is not None:
+            return fast_hit
 
-    # 3. Cache miss -> compile C99 to shared library and store atomically.
-    with tempfile.TemporaryDirectory(prefix="loopty_c_cache_build_") as tmpdir:
-        c_file = Path(tmpdir) / f"{entry_name}.c"
-        built_so = Path(tmpdir) / f"{entry_name}{_SHARED_LIB_SUFFIX}"
-        c_file.write_text(c_source, encoding="utf-8")
-        cmd = [resolved_cc, *cflags, str(c_file), "-o", str(built_so), "-lm", *links]
-        proc = subprocess.run(
-            cmd, capture_output=True, text=True, check=False, timeout=120
-        )
-        if proc.returncode != 0 or not built_so.is_file():
-            raise RuntimeError(
-                f"Zero-loopy C99 compilation failed for {entry_name!r} "
-                f"(exit {proc.returncode}):\n{proc.stderr}\n"
-                f"--- command ---\n{' '.join(cmd)}"
-            )
-        so_bytes = built_so.read_bytes()
-
+    # 3. Cache miss -> serialize per-key across processes via flock, double-check,
+    #    compile in a private tempdir, and atomically commit .so then .meta.json.
     final_so: Path
     if cache and shard_dir is not None:
         disk_so = shard_dir / f"{key}{_SHARED_LIB_SUFFIX}"
         meta_path = shard_dir / f"{key}.meta.json"
-        if _atomic_write_bytes(disk_so, so_bytes, mode=0o700):
-            meta_bytes = json.dumps(
-                {
-                    "format_version": C_CACHE_FORMAT_VERSION,
-                    "entry_name": entry_name,
-                    "cache_key": key,
-                    "compiler_id": compiler_id,
-                    "cflags": list(cflags),
-                    "openmp": wants_omp,
-                    "isa_tag": isa_tag,
-                },
-                sort_keys=True,
-            ).encode("utf-8")
-            _atomic_write_bytes(meta_path, meta_bytes, mode=0o600)
-            final_so = disk_so
-            with _LOCK:
-                _SESSION_STATS["writes"] += 1
-        else:
-            final_so = _ephemeral_dir() / f"{entry_name}_{key[:16]}{_SHARED_LIB_SUFFIX}"
-            _atomic_write_bytes(final_so, so_bytes, mode=0o700)
+        lock_path = shard_dir / f".{key}.lock"
+        with file_lock(lock_path, best_effort=True):
+            # Another process may have finished writing while we waited on the lock.
+            locked_hit = _try_load_disk_hit(disk_so)
+            if locked_hit is not None:
+                return locked_hit
+            # If a corrupt file exists on disk, unlink safely under the lock.
+            stale_so = _check_safe_path(disk_so, expect_dir=False)
+            if stale_so is not None:
+                with contextlib.suppress(OSError):
+                    stale_so.unlink()
+            so_bytes = _compile_to_bytes()
+            if _atomic_write_bytes(disk_so, so_bytes, mode=0o700):
+                meta_bytes = json.dumps(
+                    {
+                        "format_version": C_CACHE_FORMAT_VERSION,
+                        "entry_name": entry_name,
+                        "cache_key": key,
+                        "compiler_id": compiler_id,
+                        "cflags": list(cflags),
+                        "openmp": wants_omp,
+                        "isa_tag": isa_tag,
+                    },
+                    sort_keys=True,
+                ).encode("utf-8")
+                _atomic_write_bytes(meta_path, meta_bytes, mode=0o600)
+                final_so = disk_so
+                with _LOCK:
+                    _SESSION_STATS["writes"] += 1
+            else:
+                final_so = (
+                    _ephemeral_dir() / f"{entry_name}_{key[:16]}{_SHARED_LIB_SUFFIX}"
+                )
+                _atomic_write_bytes(final_so, so_bytes, mode=0o700)
+            lib = ctypes.CDLL(str(final_so))
+            fn = getattr(lib, entry_name)
     else:
+        so_bytes = _compile_to_bytes()
         final_so = _ephemeral_dir() / f"{entry_name}_{key[:16]}{_SHARED_LIB_SUFFIX}"
         _atomic_write_bytes(final_so, so_bytes, mode=0o700)
+        lib = ctypes.CDLL(str(final_so))
+        fn = getattr(lib, entry_name)
 
-    lib = ctypes.CDLL(str(final_so))
-    fn = getattr(lib, entry_name)
     with _LOCK:
         _SESSION_STATS["misses"] += 1
         if cache:

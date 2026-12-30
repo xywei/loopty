@@ -7,6 +7,7 @@ import ctypes
 from pathlib import Path
 from typing import Any
 
+from loopty.backends._atomic_io import file_lock
 from loopty.backends.aot.models import (
     _AFFINE_DIM_RE,
     _EXTERNAL_EVIDENCE_LABEL,
@@ -418,55 +419,57 @@ class AOTLibrary:
         the library's embedded ``loopty_aot_manifest_json()`` C symbol.
         """
         lib_path = Path(so_path)
-        if not lib_path.is_file():
-            raise FileNotFoundError(f"AOT shared library not found: {lib_path}")
+        lock_path = lib_path.parent / ".loopty_aot.lock"
+        with file_lock(lock_path, shared=True, best_effort=True):
+            if not lib_path.is_file():
+                raise FileNotFoundError(f"AOT shared library not found: {lib_path}")
 
-        disk_manifest: AOTBuildManifest | None = None
-        cand_manifest = (
-            Path(manifest_path)
-            if manifest_path is not None
-            else lib_path.parent / "manifest.json"
-        )
-        if cand_manifest.is_file():
-            disk_manifest = AOTBuildManifest.from_json(
-                cand_manifest.read_text(encoding="utf-8")
+            disk_manifest: AOTBuildManifest | None = None
+            cand_manifest = (
+                Path(manifest_path)
+                if manifest_path is not None
+                else lib_path.parent / "manifest.json"
             )
-            if verify_sha256:
-                expected = disk_manifest.artifacts.get(lib_path.name)
-                if expected is None:
-                    raise AOTVerificationError(
-                        f"Manifest {cand_manifest} has no SHA-256 entry for "
-                        f"{lib_path.name!r}"
-                    )
-                actual = _sha256_file(lib_path)
-                if actual != expected:
-                    raise AOTVerificationError(
-                        f"SHA-256 mismatch for {lib_path.name!r}: "
-                        f"expected {expected}, got {actual}"
-                    )
-        elif verify_sha256:
-            raise AOTVerificationError(
-                f"verify_sha256=True requires manifest.json next to {lib_path}"
-            )
+            if cand_manifest.is_file():
+                disk_manifest = AOTBuildManifest.from_json(
+                    cand_manifest.read_text(encoding="utf-8")
+                )
+                if verify_sha256:
+                    expected = disk_manifest.artifacts.get(lib_path.name)
+                    if expected is None:
+                        raise AOTVerificationError(
+                            f"Manifest {cand_manifest} has no SHA-256 entry for "
+                            f"{lib_path.name!r}"
+                        )
+                    actual = _sha256_file(lib_path)
+                    if actual != expected:
+                        raise AOTVerificationError(
+                            f"SHA-256 mismatch for {lib_path.name!r}: "
+                            f"expected {expected}, got {actual}"
+                        )
+            elif verify_sha256:
+                raise AOTVerificationError(
+                    f"verify_sha256=True requires manifest.json next to {lib_path}"
+                )
 
-        cdll = ctypes.CDLL(str(lib_path))
+            cdll = ctypes.CDLL(str(lib_path))
 
-        embedded_manifest: AOTBuildManifest | None = None
-        manifest_sym = getattr(cdll, "loopty_aot_manifest_json", None)
-        if manifest_sym is not None:
-            manifest_sym.argtypes = []
-            manifest_sym.restype = ctypes.c_char_p
-            raw = manifest_sym()
-            if raw:
-                embedded_manifest = AOTBuildManifest.from_json(raw.decode("utf-8"))
+            embedded_manifest: AOTBuildManifest | None = None
+            manifest_sym = getattr(cdll, "loopty_aot_manifest_json", None)
+            if manifest_sym is not None:
+                manifest_sym.argtypes = []
+                manifest_sym.restype = ctypes.c_char_p
+                raw = manifest_sym()
+                if raw:
+                    embedded_manifest = AOTBuildManifest.from_json(raw.decode("utf-8"))
 
-        manifest = disk_manifest if disk_manifest is not None else embedded_manifest
-        if manifest is None:
-            raise AOTError(
-                f"Could not find manifest metadata for {lib_path}: neither "
-                "manifest.json nor embedded loopty_aot_manifest_json() was present"
-            )
-        return cls(lib_path, cdll, manifest)
+            manifest = disk_manifest if disk_manifest is not None else embedded_manifest
+            if manifest is None:
+                raise AOTError(
+                    f"Could not find manifest metadata for {lib_path}: neither "
+                    "manifest.json nor embedded loopty_aot_manifest_json() was present"
+                )
+            return cls(lib_path, cdll, manifest)
 
     @property
     def path(self) -> Path:
