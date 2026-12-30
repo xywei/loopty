@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ctypes
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -123,6 +124,9 @@ class NativeCKernel(_NativeCInvocationMixin):
         self._before_first: Callable[[], None] | None = None
         #: What this process built it from; ``None`` for a kernel that was kept.
         self._unit: _Unit | None = None
+        #: Structured diagnostics, compiler feedback, and optional call telemetry.
+        self.diagnostics: Any = None
+        self._record_telemetry: Any = None
         #: Polymorphic ``Fin`` / count-free offset dtype variants (lazily built).
         self._wide_indices: frozenset[str] = frozenset(wide_indices)
         self._variant_lock = threading.RLock()
@@ -454,6 +458,8 @@ class NativeCKernel(_NativeCInvocationMixin):
         )
         clone.basis = self.basis
         clone._unit = self._unit
+        clone.diagnostics = self.diagnostics
+        clone._record_telemetry = self._record_telemetry
         return clone
 
     def checking_once(self, *names: str) -> NativeCKernel:
@@ -794,6 +800,8 @@ class NativeCKernel(_NativeCInvocationMixin):
 
     def __call__(self, *args: Any, **kwargs: Any) -> None:
         """Invoke the compiled native-C kernel in place on host NumPy buffers."""
+        rec = self._record_telemetry
+        t0 = time.perf_counter() if rec is not None else 0.0
         fast = self._fast_try_call
         if (
             fast is not None
@@ -811,6 +819,8 @@ class NativeCKernel(_NativeCInvocationMixin):
                 if plan._has_active_value_checks:
                     plan._record_value_check_runs()
                 self.call_count += 1
+                if rec is not None:
+                    rec.record((time.perf_counter() - t0) * 1000.0)
                 return
             if fast_rc <= -100:
                 from loopty.backends.call_plan import handle_entry_check_failure
@@ -842,12 +852,16 @@ class NativeCKernel(_NativeCInvocationMixin):
             variant = self._variant_for(off_ov, idx_ov)
             variant(**merged)
             self.call_count += 1
+            if rec is not None:
+                rec.record((time.perf_counter() - t0) * 1000.0)
             return
         c_args, _keepalive, _buffers, _meta = self._prepare_invocation(
             merged, for_bind=False, skip_layout_cache=skip_cache
         )
         self._c_fn(*c_args)
         self.call_count += 1
+        if rec is not None:
+            rec.record((time.perf_counter() - t0) * 1000.0)
 
     def __repr__(self) -> str:
         return f"<NativeCKernel {self.name!r} flags={list(self.compile_flags)!r}>"

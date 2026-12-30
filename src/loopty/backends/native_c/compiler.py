@@ -343,6 +343,9 @@ def clear_native_c_cache(*, remove_disk: bool = False) -> None:
     pkg = _pkg()
     with pkg._CACHE_LOCK:
         pkg._LOADED_LIB_CACHE.clear()
+        diag_meta = getattr(pkg, "_LOADED_DIAG_META", None)
+        if diag_meta is not None:
+            diag_meta.clear()
         pkg._SCHEDULE_KERNEL_CACHE.clear()
         pkg._COMPILER_PROBE_CACHE.clear()
     if remove_disk:

@@ -78,7 +78,8 @@ _ENV_NO_DISK_CACHE = "LOOPTY_NO_DISK_CACHE"
 
 _LOCK = threading.RLock()
 _MEM_LIB_CACHE: dict[
-    tuple[str | None, str, str], tuple[ctypes.CDLL, Any, Path, tuple[str, ...]]
+    tuple[str | None, str, str],
+    tuple[ctypes.CDLL, Any, Path, tuple[str, ...], Path | None, str],
 ] = {}
 _COMPILER_META_CACHE: dict[str, tuple[str, str, bool, bool, bool]] = {}
 _COMPILER_PATH_CACHE: dict[tuple[str | None, str, str, str], str] = {}
@@ -156,6 +157,9 @@ class CachedCSharedLib:
     compiler_id: str
     isa_tag: str
     load_time_ms: float
+    source_path: Path | None = None
+    compiler_stderr: str = ""
+    diagnostics_config: Any = None
 
 
 # ---------------------------------------------------------------------------
@@ -430,9 +434,10 @@ def c_cache_key(
     openmp: bool,
     isa_tag: str,
     entry_name: str = "",
+    diagnostics_key: str = "off",
 ) -> str:
     """Compute the SHA-256 content-addressed cache key for a C99 translation unit."""
-    payload = {
+    payload: dict[str, Any] = {
         "v": C_CACHE_FORMAT_VERSION,
         "c_source": _canonical_c_source(c_source),
         "compiler_id": compiler_id,
@@ -441,6 +446,8 @@ def c_cache_key(
         "isa_tag": isa_tag,
         "entry_name": entry_name,
     }
+    if diagnostics_key and diagnostics_key != "off":
+        payload["diagnostics"] = diagnostics_key
     blob = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()
 
@@ -568,9 +575,18 @@ def compile_c_source_cached(
     explicit_cc: str | None = None,
     cache: bool = True,
     fp_contract: bool | None = None,
+    diagnostics: Any = None,
 ) -> CachedCSharedLib:
     """Compile C99 source to a shared lib with content-addressed disk caching."""
     t0 = time.perf_counter()
+    from loopty.diagnostics import (
+        apply_c_diagnostic_flags,
+        ensure_sanitizer_loadable,
+        read_cached_diag_meta,
+        resolve_diagnostics,
+    )
+
+    diag_cfg = resolve_diagnostics(diagnostics)
     cc = _find_compiler(explicit_cc)
     resolved_cc, compiler_id, supports_omp, supports_native, supports_fma = (
         _probe_compiler(cc)
@@ -601,7 +617,7 @@ def compile_c_source_cached(
     if wants_omp:
         cflags_list.append("-fopenmp")
     cflags_list.extend(str(f) for f in extra_flags)
-    cflags = tuple(dict.fromkeys(cflags_list))
+    cflags = apply_c_diagnostic_flags(cflags_list, resolved_cc, diag_cfg)
     links = tuple(str(lf) for lf in link_flags if str(lf))
 
     key = c_cache_key(
@@ -611,6 +627,7 @@ def compile_c_source_cached(
         openmp=wants_omp,
         isa_tag=isa_tag,
         entry_name=entry_name,
+        diagnostics_key=diag_cfg.cache_key(),
     )
     root = c_cache_dir() if cache else None
     mem_key = (str(root) if root is not None else None, key, entry_name)
@@ -620,22 +637,17 @@ def compile_c_source_cached(
         with _LOCK:
             hit = _MEM_LIB_CACHE.get(mem_key)
             if hit is not None:
-                lib, fn, so_path, stored_flags = hit
+                lib, fn, so_path, stored_flags, src_p, c_stderr = hit
                 _SESSION_STATS["hits"] += 1
                 _SESSION_STATS["mem_hits"] += 1
                 dt_ms = (time.perf_counter() - t0) * 1000.0
                 return CachedCSharedLib(
-                    entry_name=entry_name,
-                    lib=lib,
-                    fn=fn,
-                    so_path=so_path,
-                    cache_key=key,
-                    cache_hit=True,
-                    cache_tier="memory",
-                    compile_flags=stored_flags,
-                    compiler_id=compiler_id,
-                    isa_tag=isa_tag,
-                    load_time_ms=dt_ms,
+                    entry_name=entry_name, lib=lib, fn=fn, so_path=so_path,
+                    cache_key=key, cache_hit=True, cache_tier="memory",
+                    compile_flags=stored_flags, compiler_id=compiler_id,
+                    isa_tag=isa_tag, load_time_ms=dt_ms,
+                    source_path=src_p if diag_cfg.keep_source else None,
+                    compiler_stderr=c_stderr, diagnostics_config=diag_cfg,
                 )
 
     # 2. L2 persistent on-disk hit.
@@ -651,43 +663,45 @@ def compile_c_source_cached(
         safe_so = _check_safe_path(target_so, expect_dir=False)
         if safe_so is None:
             return None
+        ensure_sanitizer_loadable(cflags, resolved_cc, so_path=safe_so)
         try:
             loaded_lib = ctypes.CDLL(str(safe_so))
             loaded_fn = getattr(loaded_lib, entry_name)
         except (OSError, AttributeError):
             return None
+        src_p, c_stderr = read_cached_diag_meta(
+            safe_so.with_suffix(".meta.json"), diag_cfg
+        )
+        if diag_cfg.keep_source and src_p is None and shard_dir is not None:
+            cand_c = shard_dir / f"{key}.c"
+            if _atomic_write_bytes(cand_c, c_source.encode("utf-8"), mode=0o600):
+                src_p = cand_c
         with _LOCK:
-            _MEM_LIB_CACHE[mem_key] = (loaded_lib, loaded_fn, safe_so, cflags)
+            _MEM_LIB_CACHE[mem_key] = (
+                loaded_lib, loaded_fn, safe_so, cflags, src_p, c_stderr
+            )
             _SESSION_STATS["hits"] += 1
             _SESSION_STATS["disk_hits"] += 1
         dt_ms = (time.perf_counter() - t0) * 1000.0
         return CachedCSharedLib(
-            entry_name=entry_name,
-            lib=loaded_lib,
-            fn=loaded_fn,
-            so_path=safe_so,
-            cache_key=key,
-            cache_hit=True,
-            cache_tier="disk",
-            compile_flags=cflags,
-            compiler_id=compiler_id,
-            isa_tag=isa_tag,
-            load_time_ms=dt_ms,
+            entry_name=entry_name, lib=loaded_lib, fn=loaded_fn, so_path=safe_so,
+            cache_key=key, cache_hit=True, cache_tier="disk", compile_flags=cflags,
+            compiler_id=compiler_id, isa_tag=isa_tag, load_time_ms=dt_ms,
+            source_path=src_p if diag_cfg.keep_source else None,
+            compiler_stderr=c_stderr, diagnostics_config=diag_cfg,
         )
 
-    def _compile_to_bytes() -> bytes:
+    def _compile_to_bytes(keep_src: Path | None = None) -> tuple[bytes, str]:
         with tempfile.TemporaryDirectory(prefix="loopty_c_cache_build_") as tmpdir:
-            c_file = Path(tmpdir) / f"{entry_name}.c"
+            if keep_src is not None:
+                _atomic_write_bytes(keep_src, c_source.encode("utf-8"), mode=0o600)
+                c_file = keep_src
+            else:
+                c_file = Path(tmpdir) / f"{entry_name}.c"
+                c_file.write_text(c_source, encoding="utf-8")
             built_so = Path(tmpdir) / f"{entry_name}{_SHARED_LIB_SUFFIX}"
-            c_file.write_text(c_source, encoding="utf-8")
             cmd = [
-                resolved_cc,
-                *cflags,
-                str(c_file),
-                "-o",
-                str(built_so),
-                "-lm",
-                *links,
+                resolved_cc, *cflags, str(c_file), "-o", str(built_so), "-lm", *links,
             ]
             proc = subprocess.run(
                 cmd, capture_output=True, text=True, check=False, timeout=120
@@ -698,7 +712,7 @@ def compile_c_source_cached(
                     f"(exit {proc.returncode}):\n{proc.stderr}\n"
                     f"--- command ---\n{' '.join(cmd)}"
                 )
-            return built_so.read_bytes()
+            return built_so.read_bytes(), proc.stderr
 
     if cache and shard_dir is not None:
         disk_so = shard_dir / f"{key}{_SHARED_LIB_SUFFIX}"
@@ -709,35 +723,40 @@ def compile_c_source_cached(
     # 3. Cache miss -> serialize per-key across processes via flock, double-check,
     #    compile in a private tempdir, and atomically commit .so then .meta.json.
     final_so: Path
+    kept_src: Path | None = None
+    c_stderr = ""
     if cache and shard_dir is not None:
         disk_so = shard_dir / f"{key}{_SHARED_LIB_SUFFIX}"
         meta_path = shard_dir / f"{key}.meta.json"
         lock_path = shard_dir / f".{key}.lock"
         with file_lock(lock_path, best_effort=True):
-            # Another process may have finished writing while we waited on the lock.
             locked_hit = _try_load_disk_hit(disk_so)
             if locked_hit is not None:
                 return locked_hit
-            # If a corrupt file exists on disk, unlink safely under the lock.
             stale_so = _check_safe_path(disk_so, expect_dir=False)
             if stale_so is not None:
                 with contextlib.suppress(OSError):
                     stale_so.unlink()
-            so_bytes = _compile_to_bytes()
+            kept_src = (shard_dir / f"{key}.c") if diag_cfg.keep_source else None
+            so_bytes, c_stderr = _compile_to_bytes(kept_src)
             if _atomic_write_bytes(disk_so, so_bytes, mode=0o700):
-                meta_bytes = json.dumps(
-                    {
-                        "format_version": C_CACHE_FORMAT_VERSION,
-                        "entry_name": entry_name,
-                        "cache_key": key,
-                        "compiler_id": compiler_id,
-                        "cflags": list(cflags),
-                        "openmp": wants_omp,
-                        "isa_tag": isa_tag,
-                    },
-                    sort_keys=True,
-                ).encode("utf-8")
-                _atomic_write_bytes(meta_path, meta_bytes, mode=0o600)
+                meta_obj: dict[str, Any] = {
+                    "format_version": C_CACHE_FORMAT_VERSION,
+                    "entry_name": entry_name,
+                    "cache_key": key,
+                    "compiler_id": compiler_id,
+                    "cflags": list(cflags),
+                    "openmp": wants_omp,
+                    "isa_tag": isa_tag,
+                }
+                if kept_src is not None:
+                    meta_obj["source_path"] = str(kept_src)
+                if c_stderr:
+                    meta_obj["compiler_stderr"] = c_stderr
+                _atomic_write_bytes(
+                    meta_path, json.dumps(meta_obj, sort_keys=True).encode("utf-8"),
+                    mode=0o600,
+                )
                 final_so = disk_so
                 with _LOCK:
                     _SESSION_STATS["writes"] += 1
@@ -746,33 +765,33 @@ def compile_c_source_cached(
                     _ephemeral_dir() / f"{entry_name}_{key[:16]}{_SHARED_LIB_SUFFIX}"
                 )
                 _atomic_write_bytes(final_so, so_bytes, mode=0o700)
+            ensure_sanitizer_loadable(cflags, resolved_cc, so_path=final_so)
             lib = ctypes.CDLL(str(final_so))
             fn = getattr(lib, entry_name)
     else:
-        so_bytes = _compile_to_bytes()
+        kept_src = (
+            (_ephemeral_dir() / f"{entry_name}_{key[:16]}.c")
+            if diag_cfg.keep_source
+            else None
+        )
+        so_bytes, c_stderr = _compile_to_bytes(kept_src)
         final_so = _ephemeral_dir() / f"{entry_name}_{key[:16]}{_SHARED_LIB_SUFFIX}"
         _atomic_write_bytes(final_so, so_bytes, mode=0o700)
+        ensure_sanitizer_loadable(cflags, resolved_cc, so_path=final_so)
         lib = ctypes.CDLL(str(final_so))
         fn = getattr(lib, entry_name)
 
     with _LOCK:
         _SESSION_STATS["misses"] += 1
         if cache:
-            _MEM_LIB_CACHE[mem_key] = (lib, fn, final_so, cflags)
+            _MEM_LIB_CACHE[mem_key] = (lib, fn, final_so, cflags, kept_src, c_stderr)
 
     dt_ms = (time.perf_counter() - t0) * 1000.0
     return CachedCSharedLib(
-        entry_name=entry_name,
-        lib=lib,
-        fn=fn,
-        so_path=final_so,
-        cache_key=key,
-        cache_hit=False,
-        cache_tier="miss",
-        compile_flags=cflags,
-        compiler_id=compiler_id,
-        isa_tag=isa_tag,
-        load_time_ms=dt_ms,
+        entry_name=entry_name, lib=lib, fn=fn, so_path=final_so, cache_key=key,
+        cache_hit=False, cache_tier="miss", compile_flags=cflags,
+        compiler_id=compiler_id, isa_tag=isa_tag, load_time_ms=dt_ms,
+        source_path=kept_src, compiler_stderr=c_stderr, diagnostics_config=diag_cfg,
     )
 
 
@@ -841,6 +860,8 @@ class CachedLIRCKernel(_CachedCKernelMixin):
         callees: tuple[Any, ...] = (),
         bounds_checker: Any = None,
         call_gate: CheckedCallGate | None = None,
+        diagnostics: Any = None,
+        precision_floor: float | None = None,
     ) -> None:
         self.name = name
         self.lir_kernel = lir_kernel
@@ -879,6 +900,25 @@ class CachedLIRCKernel(_CachedCKernelMixin):
         )
         self._bounds_checker = self._call_gate.bounds_checker
         self.call_count: int = 0
+        from loopty.diagnostics import build_kernel_diagnostics
+
+        self.diagnostics = (
+            diagnostics
+            if diagnostics is not None
+            else build_kernel_diagnostics(
+                kernel_name=name, backend="lir_c",
+                compiler=shared.compiler_id.split("|", 1)[0],
+                compile_flags=shared.compile_flags,
+                compile_time_ms=shared.load_time_ms,
+                config=shared.diagnostics_config, source_path=shared.source_path,
+                binary_path=shared.so_path, compiler_stderr=shared.compiler_stderr,
+                evidence=self.evidence, precision_floor=precision_floor,
+                cache_hit=shared.cache_hit, cache_tier=shared.cache_tier,
+            )
+        )
+        self._record_telemetry = (
+            self.diagnostics.telemetry if self.diagnostics.telemetry.enabled else None
+        )
 
         # Configure ctypes argtypes & restype from LIR params.
         argtypes: list[Any] = []
@@ -992,6 +1032,7 @@ class CachedLIRCKernel(_CachedCKernelMixin):
             callees=self.callees,
             bounds_checker=self._bounds_checker,
             call_gate=self._call_gate,
+            diagnostics=self.diagnostics,
         )
         size_hints = getattr(self, "_size_hints", None)
         if size_hints:
@@ -1070,6 +1111,7 @@ def compile_lir_c_cached(
     checking_once: Any = (),
     auto_check_once: bool = False,
     preset_record: Any = None,
+    diagnostics: Any = None,
 ) -> CachedLIRCKernel:
     """Lower a ``Schedule``, ``LIRSchedule``, or ``LIRKernel`` to disk-cached C99.
 
@@ -1422,30 +1464,21 @@ def compile_lir_c_cached(
         link_flags=ffi_links,
         explicit_cc=explicit_cc,
         cache=cache,
+        diagnostics=diagnostics,
     )
 
     from loopty.backends._runtime_bounds import build_runtime_bounds_checker
+    from loopty.diagnostics import extract_schedule_precision_floor
 
     bounds_checker = build_runtime_bounds_checker(meta_sched, basis)
 
     return CachedLIRCKernel(
-        name=lir_kernel.name,
-        lir_kernel=lir_kernel,
-        c_source=c_source,
-        shared=shared,
-        user_param_names=user_param_names,
-        term_params=term_params,
-        written_names=written,
-        contract=contract,
-        static_inputs=static_set,
-        size_conditions=size_conditions,
-        const_values=const_values,
-        entry_check_artifact=ec_artifact,
-        basis=basis,
-        evidence=tuple(evidence),
-        readback_report=readback_report,
-        plain_readback_report=plain_readback_report,
-        preset=preset_record,
-        callees=callees,
-        bounds_checker=bounds_checker,
+        name=lir_kernel.name, lir_kernel=lir_kernel, c_source=c_source,
+        shared=shared, user_param_names=user_param_names, term_params=term_params,
+        written_names=written, contract=contract, static_inputs=static_set,
+        size_conditions=size_conditions, const_values=const_values,
+        entry_check_artifact=ec_artifact, basis=basis, evidence=tuple(evidence),
+        readback_report=readback_report, plain_readback_report=plain_readback_report,
+        preset=preset_record, callees=callees, bounds_checker=bounds_checker,
+        precision_floor=extract_schedule_precision_floor(meta_sched),
     )

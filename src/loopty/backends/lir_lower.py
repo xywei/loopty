@@ -417,6 +417,7 @@ def compile_lir_backed_schedule(
     auto_check_once: bool = False,
     strict_soundness: bool | None = None,
     minimum_proof: str | None = None,
+    diagnostics: Any = None,
     preset_overrides: Mapping[str, Any] = (),  # type: ignore[assignment]
 ) -> Any:
     """Compile an LIR-backed ``Schedule`` while enforcing full soundness & evidence."""
@@ -524,4 +525,5 @@ def compile_lir_backed_schedule(
         checking_once=checking_once,
         auto_check_once=auto_check_once,
         preset_record=preset_report,
+        diagnostics=diagnostics,
     )

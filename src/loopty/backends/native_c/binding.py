@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+import time
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -433,6 +434,10 @@ class BoundNativeCKernel:
     def name(self) -> str:
         return self._kernel.name
 
+    @property
+    def diagnostics(self) -> Any:
+        return getattr(self._kernel, "diagnostics", None)
+
     def replace(self, **updates: Any) -> BoundNativeCKernel:
         """Return a new bound call with one or more same-layout buffers swapped."""
         if self._plan_bound is None:
@@ -454,6 +459,8 @@ class BoundNativeCKernel:
         )
 
     def __call__(self, **overrides: Any) -> None:
+        rec = getattr(self._kernel, "_record_telemetry", None)
+        t0 = time.perf_counter() if rec is not None else 0.0
         call_gate = getattr(self._kernel, "_call_gate", None)
         if (
             call_gate is not None
@@ -473,9 +480,13 @@ class BoundNativeCKernel:
             if fast is not None:
                 if fast() == 0:
                     self._kernel.call_count += 1
+                    if rec is not None:
+                        rec.record((time.perf_counter() - t0) * 1000.0)
                     return
         if self._plan_bound is not None:
             self._plan_bound(**overrides)
+            if rec is not None:
+                rec.record((time.perf_counter() - t0) * 1000.0)
             return
         if overrides:
             raise TypeError(
@@ -486,6 +497,8 @@ class BoundNativeCKernel:
         check_buffers(self._buffers)
         self._c_fn(*self._c_args)
         self._kernel.call_count += 1
+        if rec is not None:
+            rec.record((time.perf_counter() - t0) * 1000.0)
 
     def __repr__(self) -> str:
         return f"<BoundNativeCKernel {self._kernel.name!r}>"
