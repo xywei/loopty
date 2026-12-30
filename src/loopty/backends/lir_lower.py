@@ -348,6 +348,7 @@ def build_schedule_aot(
     verify_readback: Any,
     certify: bool,
     strict_soundness: bool | None,
+    minimum_proof: str | None = None,
 ) -> Any:
     """Shared AOT library builder for plain and LIR-backed ``Schedule.compile()``."""
     import tempfile
@@ -373,6 +374,7 @@ def build_schedule_aot(
         source=sched,
         name=kernel_name,
         strict_soundness=strict_soundness,
+        minimum_proof=minimum_proof,
         certify=certify,
         verify_readback=verify_readback,
     )
@@ -387,6 +389,7 @@ def build_schedule_aot(
         "verify_readback": verify_readback,
         "certify": certify,
         "strict_soundness": strict_soundness,
+        "minimum_proof": minimum_proof,
     }
     if arena_bytes is not None:
         build_kw["arena_bytes"] = int(arena_bytes)
@@ -413,6 +416,7 @@ def compile_lir_backed_schedule(
     checking_once: Any = (),
     auto_check_once: bool = False,
     strict_soundness: bool | None = None,
+    minimum_proof: str | None = None,
     preset_overrides: Mapping[str, Any] = (),  # type: ignore[assignment]
 ) -> Any:
     """Compile an LIR-backed ``Schedule`` while enforcing full soundness & evidence."""
@@ -497,6 +501,7 @@ def compile_lir_backed_schedule(
             verify_readback=eff_readback,
             certify=eff_certify,
             strict_soundness=eff_strict,
+            minimum_proof=minimum_proof,
         )
 
     from loopty.backends.c_cache import compile_lir_c_cached
@@ -512,6 +517,7 @@ def compile_lir_backed_schedule(
         optimize=False,
         check_soundness=True,
         strict_soundness=eff_strict,
+        minimum_proof=minimum_proof,
         certify=eff_certify,
         verify_readback=eff_readback,
         static_inputs=static_inputs,

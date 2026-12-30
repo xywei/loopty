@@ -151,9 +151,11 @@ class AOTParamSpec:
     readonly: bool = False
     rank: int = 0
     shape_exprs: tuple[str, ...] = ()
+    value_check_kind: str = "none"
+    value_bound_expr: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "name": self.name,
             "dtype": self.dtype,
             "c_type": self.c_type,
@@ -163,9 +165,15 @@ class AOTParamSpec:
             "rank": self.rank,
             "shape_exprs": list(self.shape_exprs),
         }
+        if self.value_check_kind != "none":
+            out["value_check_kind"] = self.value_check_kind
+        if self.value_bound_expr is not None:
+            out["value_bound_expr"] = self.value_bound_expr
+        return out
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> AOTParamSpec:
+        raw_vb = data.get("value_bound_expr")
         return cls(
             name=str(data["name"]),
             dtype=str(data["dtype"]),
@@ -175,6 +183,43 @@ class AOTParamSpec:
             readonly=bool(data.get("readonly", False)),
             rank=int(data.get("rank", 0)),
             shape_exprs=tuple(str(s) for s in data.get("shape_exprs", ())),
+            value_check_kind=str(data.get("value_check_kind", "none")),
+            value_bound_expr=None if raw_vb is None else str(raw_vb),
+        )
+
+
+@dataclass(frozen=True)
+class AOTRuntimeBoundsCheck:
+    """Serializable indirect-index bounds check enforced by :class:`AOTKernelHandle`."""
+
+    stmt_id: str
+    target_array: str
+    axis: int
+    index_array: str
+    offset: int = 0
+    scale: int = 1
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "stmt_id": self.stmt_id,
+            "target_array": self.target_array,
+            "axis": self.axis,
+            "index_array": self.index_array,
+            "offset": self.offset,
+        }
+        if self.scale != 1:
+            out["scale"] = self.scale
+        return out
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> AOTRuntimeBoundsCheck:
+        return cls(
+            stmt_id=str(data["stmt_id"]),
+            target_array=str(data["target_array"]),
+            axis=int(data.get("axis", 0)),
+            index_array=str(data["index_array"]),
+            offset=int(data.get("offset", 0)),
+            scale=int(data.get("scale", 1)),
         )
 
 
@@ -222,9 +267,12 @@ class AOTKernelEvidence:
     plain_c99_readback_verdict: str = "not run"
     plain_c99_readback_label: str = "not run"
     description: str = ""
+    size_conditions: tuple[str, ...] = ()
+    runtime_bounds_checks: tuple[AOTRuntimeBoundsCheck, ...] = ()
+    requires_concrete_bounds_check: bool = False
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "name": self.name,
             "source_kind": self.source_kind,
             "params": [p.to_dict() for p in self.params],
@@ -248,6 +296,15 @@ class AOTKernelEvidence:
             "plain_c99_readback_label": self.plain_c99_readback_label,
             "description": self.description,
         }
+        if self.size_conditions:
+            out["size_conditions"] = list(self.size_conditions)
+        if self.runtime_bounds_checks:
+            out["runtime_bounds_checks"] = [
+                c.to_dict() for c in self.runtime_bounds_checks
+            ]
+        if self.requires_concrete_bounds_check:
+            out["requires_concrete_bounds_check"] = True
+        return out
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> AOTKernelEvidence:
@@ -286,6 +343,14 @@ class AOTKernelEvidence:
                 data.get("plain_c99_readback_label", "not run")
             ),
             description=str(data.get("description", "")),
+            size_conditions=tuple(str(s) for s in data.get("size_conditions", ())),
+            runtime_bounds_checks=tuple(
+                AOTRuntimeBoundsCheck.from_dict(c)
+                for c in data.get("runtime_bounds_checks", ())
+            ),
+            requires_concrete_bounds_check=bool(
+                data.get("requires_concrete_bounds_check", False)
+            ),
         )
 
 
@@ -776,6 +841,9 @@ class AOTBuildArtifact:
     wasm_c_path: Path | None = None
     execution_verified: bool = False
     execution_output: str = ""
+    _runtime_bounds_checkers: Mapping[str, Any] = field(
+        default_factory=dict, repr=False, compare=False
+    )
 
     def load(self, *, verify_sha256: bool = False) -> AOTLibrary:
         """Load the built shared library via :meth:`AOTLibrary.load`."""
@@ -790,6 +858,7 @@ class AOTBuildArtifact:
             self.shared_lib_path,
             manifest_path=self.manifest_path,
             verify_sha256=verify_sha256,
+            _runtime_bounds_checkers=self._runtime_bounds_checkers or None,
         )
 
     def verify_integrity(self) -> None:

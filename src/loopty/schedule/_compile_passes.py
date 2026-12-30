@@ -15,6 +15,7 @@ from loopty.schedule.helpers import (
     _refuse_compiled_fallback_if_options_dropped,
     _replaying,
     _unbuildable_fix_hint,
+    _validate_compile_overrides,
 )
 from loopty.schedule.records import _GPU_TARGETS
 from loopty.verify.isl_reading import declining_methods
@@ -68,7 +69,13 @@ class _ScheduleCompileMixin:
         )
         with strict_ctx:
             if getattr(self, "_lir_schedule", None) is not None and self._target == "c":
-                return self._lir_schedule.compile(target="c")
+                from loopty.backends.lir_lower import compile_lir_backed_schedule
+
+                return compile_lir_backed_schedule(
+                    self, target="c", static_inputs=static_inputs,
+                    checking_once=checking_once, auto_check_once=auto_check_once,
+                    strict_soundness=eff_strict,
+                )
             if self._target == "wasm":
                 raise NotImplementedError(
                     f"{self._handles.name} is scheduled for WebAssembly, and "
@@ -156,6 +163,7 @@ class _ScheduleCompileMixin:
         checking_once: Any = (),
         auto_check_once: bool = False,
         strict_soundness: bool | None = None,
+        minimum_proof: str | None = None,
         **preset_overrides: Any,
     ) -> Compiled | Any:
         """Compile this schedule (disk-cached ``loopy`` C99 default for affine).
@@ -190,26 +198,21 @@ class _ScheduleCompileMixin:
                 )
             queue = target_or_queue
 
+        _validate_compile_overrides(
+            preset=preset, target=target, backend=backend,
+            preset_overrides=preset_overrides,
+        )
+
         if getattr(self, "_lir_schedule", None) is not None:
             from loopty.backends.lir_lower import compile_lir_backed_schedule
 
             return compile_lir_backed_schedule(
-                self,
-                target=target,
-                preset=preset,
-                cache=cache,
-                backend=backend,
-                openmp=openmp,
-                native=native,
-                opt_level=opt_level,
-                extra_flags=extra_flags,
-                explicit_cc=explicit_cc,
-                certify=certify,
-                verify_readback=verify_readback,
-                static_inputs=static_inputs,
-                checking_once=checking_once,
-                auto_check_once=auto_check_once,
-                strict_soundness=strict_soundness,
+                self, target=target, preset=preset, cache=cache, backend=backend,
+                openmp=openmp, native=native, opt_level=opt_level,
+                extra_flags=extra_flags, explicit_cc=explicit_cc, certify=certify,
+                verify_readback=verify_readback, static_inputs=static_inputs,
+                checking_once=checking_once, auto_check_once=auto_check_once,
+                strict_soundness=strict_soundness, minimum_proof=minimum_proof,
                 preset_overrides=preset_overrides,
             )
 
@@ -274,19 +277,12 @@ class _ScheduleCompileMixin:
             from loopty.backends.lir_lower import build_schedule_aot
 
             return build_schedule_aot(
-                sched,
-                kernel_name=sched._term.name,
-                target=target,
-                hints=hints,
-                overrides=preset_overrides,
-                openmp=eff_openmp,
-                native=native,
-                opt_level=opt_level,
-                extra_flags=extra_flags,
-                explicit_cc=explicit_cc,
-                verify_readback=eff_readback,
-                certify=eff_certify,
-                strict_soundness=eff_strict,
+                sched, kernel_name=sched._term.name, target=target, hints=hints,
+                overrides=preset_overrides, openmp=eff_openmp, native=native,
+                opt_level=opt_level, extra_flags=extra_flags,
+                explicit_cc=explicit_cc, verify_readback=eff_readback,
+                certify=eff_certify, strict_soundness=eff_strict,
+                minimum_proof=minimum_proof,
             )
 
         # 2. GPU targets / presets (`gpu_opencl` / `gpu_cuda` -> lazy LoopyBackend).
@@ -304,13 +300,11 @@ class _ScheduleCompileMixin:
                     "('cpu_fast', 'cpu_ragged_csr', 'aot_native', 'aot_wasm')."
                 ) from exc
             _refuse_compiled_fallback_if_options_dropped(
-                sched,
-                fallback_reason=f"GPU target {sched._target!r} uses compiled()",
-                verify_readback=verify_readback,
-                eff_readback=eff_readback,
-                eff_certify=eff_certify,
-                extra_flags=extra_flags,
-                explicit_cc=explicit_cc,
+                sched, fallback_reason=f"GPU target {sched._target!r} uses compiled()",
+                verify_readback=verify_readback, eff_readback=eff_readback,
+                eff_certify=eff_certify, extra_flags=extra_flags,
+                explicit_cc=explicit_cc, openmp=openmp, native=native,
+                opt_level=opt_level, cache=cache, minimum_proof=minimum_proof,
             )
             return sched.compiled(
                 queue,
@@ -335,22 +329,14 @@ class _ScheduleCompileMixin:
 
             try:
                 inner: Any = compile_lir_c_cached(
-                    sched,
-                    cache=cache,
-                    openmp=eff_openmp,
+                    sched, cache=cache, openmp=eff_openmp,
                     native=True if native is None else bool(native),
-                    opt_level=opt_level,
-                    extra_flags=extra_flags,
-                    explicit_cc=explicit_cc,
-                    optimize=True,
-                    check_soundness=True,
-                    strict_soundness=eff_strict,
-                    certify=eff_certify,
-                    verify_readback=eff_readback,
-                    static_inputs=static_inputs,
-                    checking_once=checking_once,
-                    auto_check_once=auto_check_once,
-                    preset_record=preset_report,
+                    opt_level=opt_level, extra_flags=extra_flags,
+                    explicit_cc=explicit_cc, optimize=True, check_soundness=True,
+                    strict_soundness=eff_strict, minimum_proof=minimum_proof,
+                    certify=eff_certify, verify_readback=eff_readback,
+                    static_inputs=static_inputs, checking_once=checking_once,
+                    auto_check_once=auto_check_once, preset_record=preset_report,
                 )
             except LIRCFallbackNeeded as exc:
                 if backend == "lir":
@@ -384,21 +370,14 @@ class _ScheduleCompileMixin:
 
             try:
                 inner = compile_loopy_c_cached(
-                    sched,
-                    cache=cache,
-                    openmp=eff_openmp,
+                    sched, cache=cache, openmp=eff_openmp,
                     native=True if native is None else bool(native),
-                    opt_level=opt_level,
-                    extra_flags=extra_flags,
-                    explicit_cc=explicit_cc,
-                    check_soundness=True,
-                    strict_soundness=eff_strict,
-                    certify=eff_certify,
-                    verify_readback=eff_readback,
-                    static_inputs=static_inputs,
-                    checking_once=checking_once,
-                    auto_check_once=auto_check_once,
-                    preset_record=preset_report,
+                    opt_level=opt_level, extra_flags=extra_flags,
+                    explicit_cc=explicit_cc, check_soundness=True,
+                    strict_soundness=eff_strict, minimum_proof=minimum_proof,
+                    certify=eff_certify, verify_readback=eff_readback,
+                    static_inputs=static_inputs, checking_once=checking_once,
+                    auto_check_once=auto_check_once, preset_record=preset_report,
                 )
             except LoopyCCacheFallbackNeeded as exc:
                 fallback_reason = str(exc)
@@ -418,9 +397,11 @@ class _ScheduleCompileMixin:
 
         # 5. Ozaki path or `loopy` Compiled runtime fallback (polymorphic/ragged/etc.).
         _refuse_compiled_fallback_if_options_dropped(
-            sched, fallback_reason=fallback_reason,
-            verify_readback=verify_readback, eff_readback=eff_readback,
-            eff_certify=eff_certify, extra_flags=extra_flags, explicit_cc=explicit_cc,
+            sched, fallback_reason=fallback_reason, verify_readback=verify_readback,
+            eff_readback=eff_readback, eff_certify=eff_certify,
+            extra_flags=extra_flags, explicit_cc=explicit_cc, openmp=openmp,
+            native=native, opt_level=opt_level, cache=cache,
+            minimum_proof=minimum_proof,
         )
         return sched.compiled(
             queue,
@@ -850,6 +831,13 @@ class _ScheduleCompileMixin:
         """The same transformations, checked again against another target."""
         if target == self._target:
             return self
+        if getattr(self, "_lir_schedule", None) is not None:
+            origin = getattr(self, "_origin_schedule", None)
+            return type(self)._from_lir_schedule(
+                self._lir_schedule, source=self._source, target=target,
+                strict_soundness=self._strict_soundness,
+                origin_schedule=origin, waivers=self._waivers,
+            )
         if self._workgroup_plan is not None:
             plan = self._workgroup_plan
             base_ret = plan.base.retarget(target)
@@ -860,12 +848,14 @@ class _ScheduleCompileMixin:
                 prefer_inner=plan.prefer_inner,
                 fallback=plan.fallback,
             )
-            if self._examples is not None:
-                out = out.example(**self._examples)
-            return out
-        out = type(self)(self._first_source, target=target, sizes=dict(self._sizes))
-        out._made_at = self._made_at
-        out = _replaying(out, self._steps, self._steps_at)
+        else:
+            out = type(self)(self._first_source, target=target, sizes=dict(self._sizes))
+            out._made_at = self._made_at
+            out = _replaying(out, self._steps, self._steps_at)
+        out._waivers = dict(getattr(self, "_waivers", ()))
+        out._strict_soundness = getattr(self, "_strict_soundness", None)
+        out._ftz_mode = getattr(self, "_ftz_mode", "off")
+        out._ftz_enabled = bool(getattr(self, "_ftz_enabled", False))
         if self._examples is not None:
             out = out.example(**self._examples)
         return out

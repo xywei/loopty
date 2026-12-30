@@ -83,6 +83,22 @@ class _ScheduleAssumptionsMixin:
 
     def assume(self, condition: Any) -> Schedule:
         """Take ``condition`` of the sizes as given: loopy's ``assume``, checked."""
+        if getattr(self, "_lir_schedule", None) is not None:
+            origin = getattr(self, "_origin_schedule", None)
+            if origin is None:
+                raise TypeError(
+                    "assume() requires a polyhedral Schedule origin; "
+                    "apply assume(...) before lowering to an LIR-only schedule"
+                )
+            new_origin = origin.assume(condition)
+            return type(self)._from_lir_schedule(
+                self._lir_schedule,
+                source=self._source,
+                target=self._target,
+                strict_soundness=self._strict_soundness,
+                origin_schedule=new_origin,
+                waivers=self._waivers,
+            )
         from lanky.ledger import Fact, Status
         from pymbolic import parse
 
@@ -377,6 +393,9 @@ class _ScheduleAssumptionsMixin:
     @property
     def assumptions(self) -> tuple[Any, ...]:
         """What the kernel requires of its sizes, then what :meth:`assume` was told."""
+        if getattr(self, "_lir_schedule", None) is not None:
+            origin = getattr(self, "_origin_schedule", None)
+            return origin.assumptions if origin is not None else ()
         return self._assumptions
 
     def realize(

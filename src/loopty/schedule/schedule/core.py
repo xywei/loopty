@@ -752,12 +752,7 @@ class Schedule(
 
         if getattr(self, "_lir_schedule", None) is not None:
             nxt_lir = self._lir_schedule.with_ftz(mode, float_cert=float_cert)
-            return Schedule._from_lir_schedule(
-                nxt_lir,
-                source=self._source,
-                target=self._target,
-                strict_soundness=self._strict_soundness,
-            )
+            return self._wrap_lir_schedule(nxt_lir)
 
         norm = normalize_ftz_mode(mode)
         dtypes: list[Any] = []

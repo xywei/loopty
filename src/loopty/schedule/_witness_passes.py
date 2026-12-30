@@ -893,6 +893,9 @@ class _ScheduleWitnessMixin:
 
     def facts(self) -> tuple:
         """Facts of the steps taken so far: term steps' rows, casts', and precision."""
+        if self._is_lir_backed():
+            origin = getattr(self, "_origin_schedule", None)
+            return origin.facts() if origin is not None else ()
         from loopty.ir.packing import place_fact
         from loopty.schedule.schedule import _SKIP_LOOPY_BUILDABLE_CTX
 
