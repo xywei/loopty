@@ -293,6 +293,7 @@ def apply_schedule_dynamic(
         )
     elif contract is not None:
         from loopty.ir.lir_schedule.types import (
+            build_disjoint_write_obligation,
             collect_index_symbols,
             verify_contract_witness_for_loop,
         )
@@ -315,18 +316,39 @@ def apply_schedule_dynamic(
                     f"{list(contract.buffers)} but leaves unproved {sorted(uncovered)}"
                 )
         unproved_index_syms: dict[str, set[str]] = {b: set() for b in unproved}
+        unproved_store_indices: dict[str, list[tuple[LIRExpr, ...]]] = {
+            b: [] for b in unproved
+        }
         for st in eff.stores:
             if st.buffer in unproved_index_syms:
+                if st.indices:
+                    unproved_store_indices[st.buffer].append(st.indices)
                 for ix in st.indices:
                     unproved_index_syms[st.buffer].update(
                         collect_index_symbols(ix, iv)
                     )
+        dom_size: LIRExpr = (
+            loop_node.stop
+            if _eval_const_int(loop_node.start) == 0
+            else LIRBinary("-", loop_node.stop, loop_node.start, I64)
+        )
+        expected_obs: dict[str, object] = {}
+        for buf, idx_list in unproved_store_indices.items():
+            unique_idx = list(dict.fromkeys(idx_list))
+            if len(unique_idx) == 1:
+                try:
+                    expected_obs[buf] = build_disjoint_write_obligation(
+                        iv, buf, unique_idx[0], dom_size
+                    )
+                except LIRTransformError:
+                    pass
         verify_contract_witness_for_loop(
             contract,
             iv,
             unproved,
             unproved_index_syms,
             context=f"schedule_dynamic({target_label!r})",
+            expected_obligations=expected_obs,
         )
         evidence, used_contract = contract.evidence, contract
         details = (

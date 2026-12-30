@@ -45,6 +45,7 @@ from .types import (
     DisjointWriteContract,
     LIRTransformError,
     LIRTransformRecord,
+    build_disjoint_write_obligation,
     collect_index_symbols,
     verify_contract_witness_for_loop,
 )
@@ -672,8 +673,13 @@ class _ParallelAndMultilayerMixin:
             unproved_index_syms: dict[str, set[str]] = {
                 b: set() for b in unproved_buffers
             }
+            unproved_store_indices: dict[str, list[tuple[LIRExpr, ...]]] = {
+                b: [] for b in unproved_buffers
+            }
             for st in eff.stores:
                 if st.buffer in unproved_index_syms:
+                    if st.indices:
+                        unproved_store_indices[st.buffer].append(st.indices)
                     for ix in st.indices:
                         unproved_index_syms[st.buffer].update(
                             collect_index_symbols(ix, iv)
@@ -693,12 +699,28 @@ class _ParallelAndMultilayerMixin:
                             unproved_index_syms[arg.buffer].update(
                                 collect_index_symbols(arg.offset, iv)
                             )
+            dom_size: LIRExpr = (
+                loop_node.stop
+                if _eval_const_int(loop_node.start) == 0
+                else LIRBinary("-", loop_node.stop, loop_node.start, I64)
+            )
+            expected_obs: dict[str, object] = {}
+            for buf, idx_list in unproved_store_indices.items():
+                unique_idx = list(dict.fromkeys(idx_list))
+                if len(unique_idx) == 1:
+                    try:
+                        expected_obs[buf] = build_disjoint_write_obligation(
+                            iv, buf, unique_idx[0], dom_size
+                        )
+                    except LIRTransformError:
+                        pass
             verify_contract_witness_for_loop(
                 contract,
                 iv,
                 unproved_buffers,
                 unproved_index_syms,
                 context=f"parallelize_disjoint({loop!r})",
+                expected_obligations=expected_obs,
             )
             evidence = contract.evidence
             used_contract = contract

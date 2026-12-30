@@ -63,14 +63,23 @@ class _ScheduleAssumptionsMixin:
 
         Returns a new schedule with the waiver attached so that builds and
         reports (``compiled().basis``, ``compile_c().basis``, ``basis_of(sched)``)
-        record the accepted fact and its ``reason`` explicitly. Refuted facts
-        have a proved counterexample and cannot be waived.
+        record the accepted fact and its ``reason`` explicitly. Enforces the
+        absorbing-``REFUTED`` ``lanky.proof_ir.lattice`` invariant: refuted
+        facts have a proved counterexample and raise ``SoundnessError``
+        (a ``ValueError`` subclass).
         """
-        from loopty.verify.decided import refuse_refuted_waiver
+        from lanky.proof_ir.lattice import can_waive
+
+        from loopty.verify.decided import fact_proof_status, refuse_refuted_waiver
         from loopty.verify.decided import waive as _validate_waive
 
         _validate_waive(name, reason=reason)
         refuse_refuted_waiver(self, name)
+        # Belt-and-suspenders check via lanky.proof_ir.lattice.can_waive on
+        # any locally recorded schedule facts before attaching the waiver.
+        for f in getattr(self, "_facts", ()) or ():
+            if getattr(f, "id", None) == name and not can_waive(fact_proof_status(f)):
+                refuse_refuted_waiver(self, name)
         other = self._clone()
         other._waivers = {**getattr(self, "_waivers", {}), name: reason}
         return other

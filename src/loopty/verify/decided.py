@@ -27,6 +27,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from lanky.ledger import Fact, Status
+from lanky.proof_ir.lattice import (
+    ProofStatus,
+    SoundnessError,
+    assert_not_refuted,
+    can_waive,
+    merge_evidence_tiers,
+)
+from lanky.proof_ir.types import EvidenceTier
 
 __all__ = [
     "ENV_STRICT",
@@ -36,6 +44,8 @@ __all__ = [
     "Claim",
     "DecidedFact",
     "Outcome",
+    "ProofStatus",
+    "SoundnessError",
     "Undecided",
     "UndecidedBuild",
     "UndecidedFact",
@@ -43,7 +53,10 @@ __all__ = [
     "about_the_numbers",
     "basis_of",
     "check_basis",
+    "fact_evidence_tier",
+    "fact_proof_status",
     "known_facts",
+    "merge_fact_evidence_tiers",
     "refuse_refuted_basis",
     "refuse_refuted_waiver",
     "require_decided",
@@ -503,6 +516,62 @@ def basis_of(obj: Any, *, checked_by_calls: bool = False) -> Basis:
     )
 
 
+def fact_proof_status(fact: Any) -> ProofStatus:
+    """Map a fact, status, or outcome onto ``lanky.proof_ir.ProofStatus``."""
+    if isinstance(fact, ProofStatus):
+        return fact
+    if fact is Outcome.REFUTED or getattr(fact, "outcome", None) is Outcome.REFUTED:
+        return ProofStatus.REFUTED
+    status = getattr(fact, "status", fact)
+    if status is Status.REFUTED or status == ProofStatus.REFUTED.value:
+        return ProofStatus.REFUTED
+    if status in (Status.PROVED, Status.CERTIFIED):
+        return ProofStatus.PROVED
+    if status is Status.DECIDED:
+        return ProofStatus.DECIDED
+    if status is Status.TESTED:
+        return ProofStatus.TESTED
+    if status is Status.CHECKED:
+        return ProofStatus.CHECKED
+    return ProofStatus.UNPROVED
+
+
+def fact_evidence_tier(fact: Any) -> EvidenceTier | None:
+    """Map a decided fact to ``lanky.proof_ir.EvidenceTier`` (``REFUTED`` is ``⊥``)."""
+    if isinstance(fact, EvidenceTier):
+        return fact
+    pstatus = fact_proof_status(fact)
+    if pstatus is ProofStatus.REFUTED:
+        return EvidenceTier.REFUTED
+    status = getattr(fact, "status", None)
+    decided_by = str(getattr(fact, "decided_by", "") or "").lower()
+    if status is Status.CERTIFIED or (status is Status.PROVED and "lean" in decided_by):
+        return EvidenceTier.LEAN_PROVED
+    if status is Status.DECIDED:
+        if "cas" in decided_by or "sympy" in decided_by:
+            return EvidenceTier.CAS_CHECKED
+        if "interval" in decided_by:
+            return EvidenceTier.INTERVAL_PROVED
+        if "egraph" in decided_by:
+            return EvidenceTier.EGRAPH_PROVED
+        return EvidenceTier.ISL_DECIDED
+    if status is Status.TESTED:
+        return EvidenceTier.NUMERICALLY_TESTED
+    return None
+
+
+def merge_fact_evidence_tiers(facts: Iterable[Any]) -> EvidenceTier | None:
+    """Lattice meet of fact evidence tiers via ``lanky.proof_ir.lattice``.
+
+    ``EvidenceTier.REFUTED`` is absorbing bottom (``⊥``): if any fact is
+    refuted, the merged tier is always ``EvidenceTier.REFUTED``.
+    """
+    tiers = [fact_evidence_tier(f) for f in facts]
+    if not tiers:
+        return None
+    return merge_evidence_tiers(tiers)
+
+
 def _basis(
     name: str,
     unproved: Iterable[DecidedFact],
@@ -516,11 +585,12 @@ def _basis(
         waivers.update(extra_waivers)
         sched_waivers = tuple(sorted(extra_waivers.items()))
     unproved = tuple(require_decided(unproved))
-    # Refuted facts carry a proved counterexample and can never be waived.
+    # Absorbing-REFUTED lattice (lanky.proof_ir.lattice.can_waive):
+    # refuted facts carry a proved counterexample and can never be waived.
     open_facts: list[DecidedFact] = []
     waived_facts: list[tuple[DecidedFact, str]] = []
     for fact in unproved:
-        if fact.id in waivers and fact.outcome is not Outcome.REFUTED:
+        if fact.id in waivers and can_waive(fact_proof_status(fact)):
             waived_facts.append((fact, waivers[fact.id]))
         else:
             open_facts.append(fact)
@@ -596,39 +666,50 @@ def _what_to_do(fact: DecidedFact) -> str:
 
 
 def refuse_refuted_basis(basis: Basis, *, context: str = "C compilation") -> None:
-    """Raise ``ValueError`` if ``basis`` contains any refuted fact."""
-    refuted = [
-        f
-        for f in (*basis.open, *(wf for wf, _reason in basis.waived))
-        if f.outcome is Outcome.REFUTED
-    ]
-    if refuted:
-        first = refuted[0]
-        kind_note = (
-            "out-of-bounds array access" if first.kind == "in-bounds" else first.kind
-        )
-        raise ValueError(
-            f"Refused {context} for {basis.name!r}: {kind_note} "
-            f"({first.statement}; {first.id})"
-        )
+    """Raise ``SoundnessError`` (``ValueError``) if ``basis`` has any refuted fact."""
+    all_facts = (*basis.open, *(wf for wf, _reason in basis.waived))
+    if not all_facts:
+        return
+    if merge_fact_evidence_tiers(all_facts) is not EvidenceTier.REFUTED:
+        return
+    for fact in all_facts:
+        try:
+            assert_not_refuted(fact_proof_status(fact), action=context)
+        except SoundnessError as exc:
+            kind_note = (
+                "out-of-bounds array access" if fact.kind == "in-bounds" else fact.kind
+            )
+            raise SoundnessError(
+                f"Refused {context} for {basis.name!r}: {kind_note} "
+                f"({fact.statement}; {fact.id})"
+            ) from exc
 
 
 def refuse_refuted_waiver(obj: Any, name: str) -> None:
-    """Raise ``ValueError`` if ``name`` identifies a refuted fact on ``obj``."""
+    """Raise ``SoundnessError`` (``ValueError``) if ``name`` is a refuted fact."""
     from loopty.ir.term import Term
 
-    for f in getattr(obj, "_facts", ()) or ():
-        if (
-            getattr(f, "id", None) == name
-            and getattr(f, "status", None) is Status.REFUTED
-        ):
-            raise ValueError(
-                f"waive({name!r}) cannot waive a refuted fact ({f.statement}). "
-                "Waivers only accept undecided facts; fix the kernel or constrain "
-                "sizes with .assume(...) so the obligation holds."
-            )
-
     origin_sched = getattr(obj, "_origin_schedule", None)
+    attached: list[Any] = list(getattr(obj, "_facts", ()) or ())
+    if origin_sched is not None:
+        attached.extend(getattr(origin_sched, "_facts", ()) or ())
+    halo_fact = getattr(obj, "halo_fact", None)
+    if halo_fact is not None:
+        attached.append(halo_fact)
+    for f in attached:
+        if getattr(f, "id", None) != name:
+            continue
+        pstatus = fact_proof_status(f)
+        if not can_waive(pstatus):
+            try:
+                assert_not_refuted(pstatus, action=f"waive({name!r})")
+            except SoundnessError as exc:
+                raise SoundnessError(
+                    f"waive({name!r}) cannot waive a refuted fact ({f.statement}). "
+                    "Waivers only accept undecided facts; fix the kernel or constrain "
+                    "sizes with .assume(...) so the obligation holds."
+                ) from exc
+
     term = obj if isinstance(obj, Term) else getattr(obj, "_term", None)
     if term is None and origin_sched is not None:
         term = getattr(origin_sched, "_term", None)
@@ -648,15 +729,21 @@ def refuse_refuted_waiver(obj: Any, name: str) -> None:
     except Exception:  # noqa: BLE001
         return
     for fact in facts:
-        if fact.id == name and fact.outcome is Outcome.REFUTED:
-            reason = str(fact.provenance.get("reason") or "")
-            detail = f": {reason}" if reason else ""
-            raise ValueError(
-                f"waive({name!r}) cannot waive a refuted fact "
-                f"({fact.statement}{detail}). Waivers only accept undecided "
-                "facts; fix the kernel or constrain sizes with .assume(...) "
-                "so the access is in bounds."
-            )
+        if fact.id != name:
+            continue
+        pstatus = fact_proof_status(fact)
+        if not can_waive(pstatus):
+            try:
+                assert_not_refuted(pstatus, action=f"waive({name!r})")
+            except SoundnessError as exc:
+                reason = str(fact.provenance.get("reason") or "")
+                detail = f": {reason}" if reason else ""
+                raise SoundnessError(
+                    f"waive({name!r}) cannot waive a refuted fact "
+                    f"({fact.statement}{detail}). Waivers only accept undecided "
+                    "facts; fix the kernel or constrain sizes with .assume(...) "
+                    "so the access is in bounds."
+                ) from exc
 
 
 def check_basis(
