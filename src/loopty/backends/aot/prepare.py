@@ -308,6 +308,9 @@ class _PreparedKernel:
     entry_check_fn_name: str = ""
     entry_check_c: str = ""
     entry_check_wasm_c: str = ""
+    bounds_check_fn_name: str = ""
+    bounds_check_sig: str = ""
+    bounds_check_c: str = ""
     bounds_checker: Any = None
 
 
@@ -633,6 +636,9 @@ def _prepare_kernel(
     bounds_checker = build_runtime_bounds_checker(soundness_src, s2_basis)
     runtime_bounds_checks: tuple[AOTRuntimeBoundsCheck, ...] = ()
     requires_concrete_bounds_check = False
+    bounds_check_fn_name = ""
+    bounds_check_sig = ""
+    bounds_check_c = ""
     if bounds_checker is not None:
         ser = bounds_checker.serialize_fast()
         if ser is not None:
@@ -641,6 +647,16 @@ def _prepare_kernel(
             )
         else:
             requires_concrete_bounds_check = True
+            if target == "c":
+                from loopty.backends.aot._bounds_c import emit_aot_bounds_check_c
+
+                bc_art = emit_aot_bounds_check_c(
+                    lir_kernel, callees=callees, restrict=restrict
+                )
+                if bc_art is not None:
+                    bounds_check_fn_name = bc_art.fn_name
+                    bounds_check_sig = bc_art.c_signature
+                    bounds_check_c = bc_art.c_source
 
     lean_label = (
         "Lean-proved"
@@ -678,6 +694,7 @@ def _prepare_kernel(
         size_conditions=size_condition_texts,
         runtime_bounds_checks=runtime_bounds_checks,
         requires_concrete_bounds_check=requires_concrete_bounds_check,
+        bounds_check_fn=bounds_check_fn_name,
     )
     # 5. Generate companion freestanding C99/WASM entry-check function.
     from loopty.backends.entry_check import build_entry_check_lir
@@ -714,6 +731,9 @@ def _prepare_kernel(
         entry_check_fn_name=ec_art_c.check_fn_name,
         entry_check_c=ec_art_c.c_source,
         entry_check_wasm_c=ec_wasm_code,
+        bounds_check_fn_name=bounds_check_fn_name,
+        bounds_check_sig=bounds_check_sig,
+        bounds_check_c=bounds_check_c,
         bounds_checker=bounds_checker,
     )
 

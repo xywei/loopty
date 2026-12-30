@@ -270,6 +270,7 @@ class AOTKernelEvidence:
     size_conditions: tuple[str, ...] = ()
     runtime_bounds_checks: tuple[AOTRuntimeBoundsCheck, ...] = ()
     requires_concrete_bounds_check: bool = False
+    bounds_check_fn: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -304,6 +305,8 @@ class AOTKernelEvidence:
             ]
         if self.requires_concrete_bounds_check:
             out["requires_concrete_bounds_check"] = True
+        if self.bounds_check_fn:
+            out["bounds_check_fn"] = self.bounds_check_fn
         return out
 
     @classmethod
@@ -351,6 +354,7 @@ class AOTKernelEvidence:
             requires_concrete_bounds_check=bool(
                 data.get("requires_concrete_bounds_check", False)
             ),
+            bounds_check_fn=str(data.get("bounds_check_fn", "")),
         )
 
 

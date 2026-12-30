@@ -106,6 +106,14 @@ Even if `libsaxpy_kernels.so` is copied standalone without `manifest.json`,
 `AOTLibrary.load()` reads the library's embedded `loopty_aot_manifest_json()`
 C symbol to bind exact `ctypes` argument types.
 
+> **Call-time validation (Python vs. direct C / `ctypes`):**
+> `AOTKernelHandle` enforces array shapes, `.assume(...)` size conditions,
+> typed index-array bounds, and undecided indirect/guarded subscript bounds
+> before entering native code. Direct C or raw `ctypes` callers invoking the
+> exported `<name>(...)` symbol bypass Python checks and must call the exported
+> `<name>__loopty_entry_check(...)` (and, when declared in `<name>.h`,
+> `<name>_loopty_bounds_check(...)`) function or validate inputs themselves.
+
 ## Build a standalone native executable
 
 `build_binary` links checked kernels with a C99 `main()` driver into a single

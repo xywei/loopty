@@ -296,6 +296,7 @@ class AOTKernelHandle:
 
     __slots__ = (
         "_bounds_checker",
+        "_c_bounds_check_fn",
         "_dummy_ptrs",
         "_evidence",
         "_fn",
@@ -313,8 +314,10 @@ class AOTKernelHandle:
         evidence: AOTKernelEvidence | AOTExternalFuncEvidence,
         *,
         bounds_checker: Any = None,
+        c_bounds_check_fn: Any = None,
     ) -> None:
         self._fn = fn
+        self._c_bounds_check_fn = c_bounds_check_fn
         self._evidence = evidence
         self._params = evidence.params
         self._param_index = {p.name: idx for idx, p in enumerate(self._params)}
@@ -382,6 +385,9 @@ class AOTKernelHandle:
                 evidence.return_type, evidence.return_type
             )
             fn.restype = _NUMPY_TO_CTYPES[np_ret]
+        if c_bounds_check_fn is not None:
+            c_bounds_check_fn.argtypes = list(argtypes)
+            c_bounds_check_fn.restype = ctypes.c_int32
 
     @property
     def name(self) -> str:
@@ -622,7 +628,10 @@ class AOTKernelHandle:
                 self._validate_param_values(bound, sizes)
             if self._bounds_checker is not None:
                 self._bounds_checker.check(bound, sizes)
-            elif self._requires_concrete_bounds_check:
+            elif (
+                self._c_bounds_check_fn is None
+                and self._requires_concrete_bounds_check
+            ):
                 raise AOTVerificationError(
                     f"{self.name}(): kernel has unwaived non-affine/guarded "
                     "in-bounds facts that require concrete call-time verification "
@@ -673,6 +682,19 @@ class AOTKernelHandle:
                 else:
                     c_args.append(int(val))
 
+        if self._c_bounds_check_fn is not None:
+            rc = int(self._c_bounds_check_fn(*c_args))
+            if rc != 0:
+                if rc == 2:
+                    raise MemoryError(
+                        f"{self.name}(): temporary allocation failed during "
+                        "runtime bounds verification"
+                    )
+                raise IndexError(
+                    f"{self.name}(): index out of bounds during runtime "
+                    "bounds verification"
+                )
+
         return self._fn(*c_args)
 
     def __repr__(self) -> str:
@@ -703,7 +725,16 @@ class AOTExternalFuncHandle(AOTKernelHandle):
 
 
 class AOTLibrary:
-    """Zero-codegen ``ctypes`` loader for prebuilt Loopty AOT shared libraries."""
+    """Zero-codegen ``ctypes`` loader for prebuilt Loopty AOT shared libraries.
+
+    Calling a kernel through :class:`AOTKernelHandle` enforces array ranks and
+    shapes, ``.assume(...)`` size conditions, typed index-array values, and
+    undecided indirect/guarded subscript bounds before entering native C code.
+    Direct C or raw ``ctypes`` callers invoking the exported C symbol bypass
+    these Python checks and must call the exported ``*_loopty_entry_check(...)``
+    (and, when present, ``*_loopty_bounds_check(...)``) function or validate
+    inputs themselves.
+    """
 
     def __init__(
         self,
@@ -722,16 +753,25 @@ class AOTLibrary:
         resolved_path = str(path.resolve())
         for ke in manifest.kernels:
             fn = getattr(cdll, ke.name)
-            bc = (
-                _runtime_bounds_checkers.get(ke.name)
-                if _runtime_bounds_checkers is not None
+            c_bc_fn = (
+                getattr(cdll, ke.bounds_check_fn, None)
+                if ke.bounds_check_fn
                 else None
             )
-            if bc is None and ke.requires_concrete_bounds_check:
-                bc = _LIVE_BOUNDS_CHECKERS.get(
-                    (resolved_path, ke.name, ke.c_source_sha256)
+            bc = None
+            if c_bc_fn is None:
+                bc = (
+                    _runtime_bounds_checkers.get(ke.name)
+                    if _runtime_bounds_checkers is not None
+                    else None
                 )
-            handle = AOTKernelHandle(fn, ke, bounds_checker=bc)
+                if bc is None and ke.requires_concrete_bounds_check:
+                    bc = _LIVE_BOUNDS_CHECKERS.get(
+                        (resolved_path, ke.name, ke.c_source_sha256)
+                    )
+            handle = AOTKernelHandle(
+                fn, ke, bounds_checker=bc, c_bounds_check_fn=c_bc_fn
+            )
             self._kernel_handles[ke.name] = handle
             self._handles[ke.name] = handle
         for ef in manifest.external_functions:

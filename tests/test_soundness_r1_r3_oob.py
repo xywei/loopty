@@ -5,6 +5,9 @@ preservation, and compile() option validation (#1071, #1072, #1073).
 
 from __future__ import annotations
 
+import shutil
+import subprocess
+import sys
 import warnings
 from pathlib import Path
 
@@ -84,6 +87,21 @@ def _guarded_put(
     for i in ix.dom:
         if mask[i] > 0:
             y[ix[i]] = 1.0
+
+
+@kernel(non_polyhedral=True)
+def _loop_guarded_put(ix: Arr[Fin[_n], Int], y: Arr[Fin[_m], Real]):
+    for i in ix.dom:
+        if i >= 1:
+            y[ix[i]] = 1.0
+
+
+@kernel(non_polyhedral=True)
+def _self_mod_put(ix: Arr[Fin[_n], Int], y: Arr[Fin[_m], Real]):
+    for i in ix.dom:
+        ix[i] = ix[i] + 1
+    for i in ix.dom:
+        y[ix[i]] = 1.0
 
 
 @kernel(non_polyhedral=True)
@@ -401,6 +419,122 @@ class TestAOTLibraryRuntimeSoundness:
                 output_dir=tmp_path / "aot_strict_refused",
             )
 
+    def test_aot_library_guarded_and_non_affine_checks_work_across_processes(
+        self, tmp_path: Path
+    ) -> None:
+        """Copied .so enforces guarded/non-affine bounds in fresh processes."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            art_i = Schedule(_loop_guarded_put).compile(
+                "aot_native", output_dir=tmp_path / "aot_i_guard"
+            )
+            art_m = Schedule(_guarded_put).compile(
+                "aot_native", output_dir=tmp_path / "aot_mask_guard"
+            )
+            art_q = Schedule(_quad_put).compile(
+                "aot_native", output_dir=tmp_path / "aot_quad_xproc"
+            )
+            art_sm = Schedule(_self_mod_put).compile(
+                "aot_native", output_dir=tmp_path / "aot_self_mod"
+            )
+
+        # Copy standalone .so files WITHOUT manifest.json to a fresh directory.
+        ship_dir = tmp_path / "shipped"
+        ship_dir.mkdir()
+        so_i = ship_dir / art_i.shared_lib_path.name
+        so_m = ship_dir / art_m.shared_lib_path.name
+        so_q = ship_dir / art_q.shared_lib_path.name
+        so_sm = ship_dir / art_sm.shared_lib_path.name
+        shutil.copy2(art_i.shared_lib_path, so_i)
+        shutil.copy2(art_m.shared_lib_path, so_m)
+        shutil.copy2(art_q.shared_lib_path, so_q)
+        shutil.copy2(art_sm.shared_lib_path, so_sm)
+
+        script = """
+import sys
+import numpy as np
+from loopty.backends.aot import AOTLibrary
+
+so_i, so_m, so_q, so_sm = sys.argv[1:5]
+
+# 1. Loop-guarded indirect write (if i >= 1: y[ix[i]] = 1.0)
+lib_i = AOTLibrary.load(so_i)
+y_ok = np.zeros(8)
+lib_i._loop_guarded_put(ix=np.array([99, 3, 1]), y=y_ok[:4])
+np.testing.assert_allclose(y_ok[:4], [0.0, 1.0, 0.0, 1.0])
+assert np.all(y_ok[4:] == 0.0)
+
+y_bad = np.zeros(8)
+try:
+    lib_i._loop_guarded_put(ix=np.array([0, 6, 1]), y=y_bad[:4])
+except IndexError:
+    pass
+else:
+    raise AssertionError("Expected IndexError for taken-branch OOB")
+assert np.all(y_bad == 0.0)
+
+# 2. Data-masked indirect write (if mask[i] > 0: y[ix[i]] = 1.0)
+lib_m = AOTLibrary.load(so_m)
+ym_ok = np.zeros(8)
+lib_m._guarded_put(ix=np.array([0, 99, 2]), mask=np.array([1, 0, 1]), y=ym_ok[:4])
+np.testing.assert_allclose(ym_ok[:4], [1.0, 0.0, 1.0, 0.0])
+assert np.all(ym_ok[4:] == 0.0)
+
+ym_bad = np.zeros(8)
+try:
+    lib_m._guarded_put(ix=np.array([0, 6, 2]), mask=np.array([1, 1, 1]), y=ym_bad[:4])
+except IndexError:
+    pass
+else:
+    raise AssertionError("Expected IndexError for unmasked OOB")
+assert np.all(ym_bad == 0.0)
+
+# 3. Non-affine quadratic write (y[i * i] = x[i])
+lib_q = AOTLibrary.load(so_q)
+yq_ok = np.zeros(8)
+lib_q._quad_put(x=np.array([1.0, 2.0, 3.0]), y=yq_ok[:5])
+np.testing.assert_allclose(yq_ok[:5], [1.0, 2.0, 0.0, 0.0, 3.0])
+assert np.all(yq_ok[5:] == 0.0)
+
+yq_bad = np.zeros(8)
+try:
+    lib_q._quad_put(x=np.ones(3), y=yq_bad[:4])
+except IndexError:
+    pass
+else:
+    raise AssertionError("Expected IndexError for non-affine OOB")
+assert np.all(yq_bad == 0.0)
+
+# 4. Self-modifying index array must not mutate ix or y on OOB
+lib_sm = AOTLibrary.load(so_sm)
+ix_bad = np.array([0, 3, 1])
+y_sm_bad = np.zeros(8)
+try:
+    lib_sm._self_mod_put(ix=ix_bad, y=y_sm_bad[:4])  # 3 + 1 == 4 >= 4
+except IndexError:
+    pass
+else:
+    raise AssertionError("Expected IndexError for self-modified index OOB")
+np.testing.assert_array_equal(ix_bad, [0, 3, 1])
+assert np.all(y_sm_bad == 0.0)
+
+ix_ok = np.array([0, 2, 1])
+y_sm_ok = np.zeros(8)
+lib_sm._self_mod_put(ix=ix_ok, y=y_sm_ok[:4])
+np.testing.assert_array_equal(ix_ok, [1, 3, 2])
+np.testing.assert_allclose(y_sm_ok[:4], [0.0, 1.0, 1.0, 1.0])
+assert np.all(y_sm_ok[4:] == 0.0)
+print("CROSS_PROCESS_OK")
+"""
+        proc = subprocess.run(
+            [sys.executable, "-c", script, str(so_i), str(so_m), str(so_q), str(so_sm)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        assert "CROSS_PROCESS_OK" in proc.stdout
+
 
 # ---------------------------------------------------------------------------
 # #1073: optimize_lir().with_ftz() & LIR-backed schedule origin preservation
@@ -525,12 +659,20 @@ class TestCompileKwargAndFallbackValidation:
             Schedule(_double_it).compile(preset="cpu_fast", certfy=True)
 
     def test_generic_compile_refuses_silently_dropped_options(self) -> None:
-        # Default call on generic kernel still works cleanly.
-        fn_generic = Schedule(_double_generic).compile()
+        # Default call and benign off-switches satisfied by compiled() succeed.
         x = np.array([1.0, 2.0, 3.0], dtype=np.float64)
-        y = np.zeros(3, dtype=np.float64)
-        fn_generic(x=x, y=y)
-        np.testing.assert_allclose(y, [2.0, 4.0, 6.0])
+        for kw in (
+            {},
+            {"openmp": False},
+            {"native": False},
+            {"cache": False},
+            {"opt_level": 3},
+            {"openmp": False, "native": False, "cache": False},
+        ):
+            fn_generic = Schedule(_double_generic).compile(**kw)
+            y = np.zeros(3, dtype=np.float64)
+            fn_generic(x=x, y=y)
+            np.testing.assert_allclose(y, [2.0, 4.0, 6.0], err_msg=str(kw))
 
         # Explicitly passed options that PolymorphicCompiled drops must raise.
         with pytest.raises(ValueError, match="openmp=True"):
@@ -539,11 +681,20 @@ class TestCompileKwargAndFallbackValidation:
         with pytest.raises(ValueError, match="minimum_proof='Lean-proved'"):
             Schedule(_double_generic).compile(minimum_proof="Lean-proved")
 
-        with pytest.raises(ValueError, match="native=False"):
-            Schedule(_double_generic).compile(native=False)
-
         with pytest.raises(ValueError, match="opt_level=0"):
             Schedule(_double_generic).compile(opt_level=0)
 
-        with pytest.raises(ValueError, match="cache=False"):
-            Schedule(_double_generic).compile(cache=False)
+        with pytest.raises(ValueError, match="verify_readback"):
+            Schedule(_double_generic).compile(verify_readback=True)
+
+        with pytest.raises(ValueError, match="verify_readback"):
+            Schedule(_double_generic).compile(verify_readback="strict")
+
+        with pytest.raises(ValueError, match="certify=True"):
+            Schedule(_double_generic).compile(certify=True)
+
+        with pytest.raises(ValueError, match="extra_flags"):
+            Schedule(_double_generic).compile(extra_flags=("-O2",))
+
+        with pytest.raises(ValueError, match="explicit_cc"):
+            Schedule(_double_generic).compile(explicit_cc="gcc")

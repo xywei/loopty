@@ -295,6 +295,8 @@ def _emit_bundle_header(
                     "const uintptr_t *ptrs, const int64_t *extents, "
                     "const int64_t *strides, const int64_t *size_scalars);"
                 )
+            if item.bounds_check_sig:
+                lines.append(f"{item.bounds_check_sig};")
     lines.extend(
         [
             "",
@@ -344,11 +346,15 @@ def _emit_bundle_c_source(
     inline_external_modules: Sequence[AOTExternalCModule] = (),
 ) -> str:
     all_helpers: dict[str, str] = {}
-    kernel_bodies: list[tuple[_PreparedKernel, str]] = []
+    kernel_bodies: list[tuple[_PreparedKernel, str, str]] = []
     for item in prepared:
         helpers, body = _extract_c_helpers_and_body(item.c_source)
         all_helpers.update(helpers)
-        kernel_bodies.append((item, body))
+        bc_body = ""
+        if item.bounds_check_c:
+            bc_helpers, bc_body = _extract_c_helpers_and_body(item.bounds_check_c)
+            all_helpers.update(bc_helpers)
+        kernel_bodies.append((item, body, bc_body))
 
     extra_includes: list[str] = []
     seen_inc: set[str] = {
@@ -424,7 +430,7 @@ def _emit_bundle_c_source(
         lines.append(mod.c_source.strip())
         lines.append("")
 
-    for item, body in kernel_bodies:
+    for item, body, bc_body in kernel_bodies:
         labels = ", ".join(item.evidence.evidence_labels) or "verified-lir"
         lines.append(
             f"/* --- Kernel: {item.evidence.name} "
@@ -433,6 +439,8 @@ def _emit_bundle_c_source(
         lines.append(body)
         if item.entry_check_c:
             lines.append(item.entry_check_c)
+        if bc_body:
+            lines.append(bc_body)
         lines.append("")
 
     return "\n".join(lines)
