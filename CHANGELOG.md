@@ -6,6 +6,37 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.20.1] - 2026-12-29
+
+### Added
+
+- **Complete C99 `<math.h>` builtins across LIR frontend and multi-target emitters** (#1069):
+  - Added `asinh`, `acosh`, `atanh`, `expm1`, `log1p`, `cbrt`, `hypot`, `copysign`, and `fma` (alongside `sinh`, `cosh`, `tanh`, `exp2`, `erf`, `erfc`, `fmin`, and `fmax`) with exact `f32`/`f64` dispatch across C99, OpenCL, CUDA, and WASM C emitters (**structural-checked**, **numerically tested**).
+- **`LIRTarget` bitwise operators and `u8`/`u16` scalar types** (#1069):
+  - Added bitwise `&`, `|`, and `^` (`map_bitwise_and`, `map_bitwise_or`, `map_bitwise_xor`, `_BITWISE_BINARY_OPS`) and `U8`/`U16` (`uint8_t`/`uint16_t`) scalar types across LIR, `verify_lir`, `StageBundle`, FFI/AOT models, and all LIR emitters (**structural-checked**, **numerically tested**).
+
+### Changed
+
+- **Sub-`@kernel(non_polyhedral=True)` LIR and AST/anchor caching** (#1069):
+  - Reused `callee._lir_lowered_cache` in `_lower_callee` (when `out_param is None`), cached parsed AST/source anchors (`_get_func_ast_and_anchors`) and `kernel_key._text` via `WeakKeyDictionary`, and forwarded pre-read source text to `extract_source_anchors` to eliminate repeated sub-kernel re-lowering overhead (**structural-checked**, **numerically tested**).
+
+### Fixed
+
+- **Negative-step and symbolic-step `range`/`LIRFor` lowering and multi-target codegen** (#1069):
+  - Canonicalized negative- and symbolic-step `range(start, stop, step)` loops to ascending `LIRFor`, emitted signed loop-bound conditions for symbolic `LIRFor.step` across all five LIR emitters (C99, OpenCL, CUDA, WASM C, WASM WAT) to prevent silent 0-iteration miscompilation, and rejected statically non-positive `LIRFor.step` in `verify_lir` (**structural-checked**, **numerically tested**).
+- **Peeled parallel ragged-scalar privatization (`LIRTarget.schema_version = "lir-target-v7"`)** (#1069):
+  - Privatized dead-on-entry/dead-on-exit `PRIVATE` scalar allocations inside parallel loops when sequential peeled tail loops also reference them, and bumped `LIRTarget.schema_version` to `"lir-target-v7"` to invalidate stale cache entries (**structural-checked**, **numerically tested**).
+- **Parallel-safe `__loopty_stage_err` under `compose_inner_contracts=True`** (#1069):
+  - Lowered `__loopty_stage_err` to a 1-element `AddressSpace.SHARED` `LIRAlloc` updated via `LIRAtomic("xchg", ...)` inside parallel `LIRFor` loops (emitting `#pragma omp atomic write` under OpenMP), passing `verify_lir` with zero data race (**structural-checked**, **numerically tested**).
+- **Signed negative `Int` scalar parameters in compiled `CallPlan` entry checks** (#1069):
+  - Restricted `size_scalar_names` in `loopty.backends.entry_check` to `Nat`/`Dim` parameters or scalars referenced in buffer `shape_exprs`, `bound_expr`, or `size_conditions`, allowing negative signed `Int` runtime arguments (**structural-checked**, **numerically tested**).
+- **Specialized `Const[...]` sub-`@kernel` positional argument binding** (#1069):
+  - Excluded specialized-away `Const[...]` parameters from positional parameter lists in `_bind_callee_args`, `_lower_array_returning_call`, and `_collect_mutated_buffers` so positional calls to `.specialize(...)` sub-`@kernel`s bind arguments and track mutated buffers accurately (**structural-checked**, **numerically tested**).
+- **`LIRTarget` `map_subscript_parts` fallback on `TypeCast` subscripts** (#1069):
+  - Caught `UnsupportedExpressionError` / `ExpressionToAffineConversionError` around `simplify_using_aff` so `TypeCast` subscripts inside ragged loops lower cleanly (**structural-checked**, **numerically tested**).
+- **`RuntimeBoundsChecker._check_concrete` handling of `Rows` with `UndecidedFact`** (#1069):
+  - Converted `Rows` arguments via `.numpy()` before passing them into `_executor_copy` and `_check_concrete_values` so `StageBundle`-compiled kernels with both `Ragged` (`Rows`) parameters and open `UndecidedFact`s check concrete bounds without raising `InterpretError` (**structural-checked**, **numerically tested**).
+
 ## [0.20.0] - 2026-12-29
 
 ### Added
