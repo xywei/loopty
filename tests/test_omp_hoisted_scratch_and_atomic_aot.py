@@ -263,12 +263,14 @@ def test_omp_nested_dynamic_and_fixed_scratch_and_reduction_sunk(
     assert verify_lir(lir_fix) == []
     assert verify_lir(lir_red) == []
 
-    # Dynamic scratch: heap alloc & free MUST appear AFTER `#pragma omp parallel for`
+    # Dynamic scratch: heap alloc & free are hoisted to `#pragma omp parallel` scope
+    # (AFTER `#pragma omp parallel`, BEFORE `#pragma omp for`, freed AFTER loop).
     c_dyn = emit_c(lir_dyn, openmp=True)
-    omp_pos = c_dyn.index("#pragma omp parallel for")
+    omp_par_pos = c_dyn.index("#pragma omp parallel\n")
     alloc_pos = c_dyn.index("buf = (double *)loopty_heap_alloc(")
+    omp_for_pos = c_dyn.index("#pragma omp for schedule(static)")
     free_pos = c_dyn.index("free(buf);")
-    assert omp_pos < alloc_pos < free_pos
+    assert omp_par_pos < alloc_pos < omp_for_pos < free_pos
 
     # Fixed scratch: stack array `double buf[16];` MUST follow `#pragma omp`
     c_fix = emit_c(lir_fix, openmp=True)

@@ -431,7 +431,10 @@ def _structural_arrays(term: Term) -> set[str]:
 
 
 def _infer_shared_and_batched(
-    term: Term, shared_arrays: Iterable[Any] | None
+    term: Term,
+    shared_arrays: Iterable[Any] | None,
+    *,
+    layout: str = "trailing",
 ) -> tuple[frozenset[str], frozenset[str]]:
     """Determine which arrays stay shared and which receive the batch axis."""
     from loopty.ir.flow import statement_accesses
@@ -441,6 +444,15 @@ def _infer_shared_and_batched(
 
     arr_params = {name: typ for name, typ in term.params if isinstance(typ, ArrType)}
     temp_names = {name for name, _ in term.temporaries}
+    scoped_names = {st.name for st in term.scoped_temporaries}
+    # In leading layout, ``axis_name`` is the outermost loop enclosing every
+    # statement, so every ScopedTemp is strictly private to one batch lane and
+    # stays unlifted (shape unchanged, ``axis_name`` prepended to its scope).
+    lifted_temps = (
+        temp_names - scoped_names
+        if layout == "leading" and term.stmts
+        else temp_names
+    )
     written: set[str] = set()
     #: The arrays read in a subscript, and those read at an outer loop and at
     #: the binder of a sum.
@@ -512,7 +524,7 @@ def _infer_shared_and_batched(
                 f"{'it' if len(left) == 1 else 'them'} out",
                 fix=f"write shared_arrays={every!r}",
             )
-        batched = (set(arr_params) - explicit) | temp_names
+        batched = (set(arr_params) - explicit) | lifted_temps
         return frozenset(explicit), frozenset(batched)
 
     # An array that says where to read, or how much, is a table of the kernel.
@@ -531,7 +543,7 @@ def _infer_shared_and_batched(
         or name in outer_reads & sum_reads
     }
     shared = tables | (candidates if len(candidates) < len(readonly) else set())
-    return frozenset(shared), frozenset((set(arr_params) - shared) | temp_names)
+    return frozenset(shared), frozenset((set(arr_params) - shared) | lifted_temps)
 
 
 def _lift_isl_set(
@@ -813,7 +825,9 @@ def _lift_term(
         | {axis_name},
     )
 
-    inferred_shared, batched_arrays = _infer_shared_and_batched(term, shared_arrays)
+    inferred_shared, batched_arrays = _infer_shared_and_batched(
+        term, shared_arrays, layout=layout
+    )
 
     def _lift_arrtype(name: str, typ: ArrType) -> ArrType:
         if typ.domain is not None:
@@ -850,11 +864,14 @@ def _lift_term(
         ScopedTemp(
             name=st.name,
             typ=_lift_arrtype(st.name, st.typ) if st.name in batched_arrays else st.typ,
-            # In the trailing layout each nest has a batch loop of its own, and
-            # the array has an axis for it, so its scope stays what it was.
+            # In the leading layout ``axis_name`` wraps every statement
+            # outermost, so even a top-level ScopedTemp (``st.scope == ()``) is
+            # private to one lane and keeps its unlifted shape. In the trailing
+            # layout each nest has its own innermost batch loop and the array
+            # has an axis for it, so its scope stays what it was.
             scope=(
                 (axis_name, *st.scope)
-                if st.scope and layout == "leading"
+                if layout == "leading" and term.stmts
                 else st.scope
             ),
             memory=st.memory,
