@@ -6,6 +6,40 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-30
+
+### Added
+
+- **StageBundle precision-budget propagation & compile-time cancellation lint (`PrecisionBudget`, `lint_numerics`)** (#1090):
+  - Added `PrecisionBudget` propagation across `StageBundle` pipelines and compile-time numeric/cancellation lint (`lint_numerics`, `Schedule.check_cancellation()`, `Schedule.verify_numerics()`) backed by planted-bug soundness checks (**structural-checked**, **numerically tested**).
+- **Differential testing, ASan/UBSan & sentinel MPI oracle (`loopty.testing`)** (#1092):
+  - Added `loopty.testing` providing a cross-backend differential expression/dtype oracle, an ASan/UBSan C99 runner, and a non-zero sentinel MPI verification harness (**structural-checked**, **numerically tested**).
+- **Verified LLM inference kernel primitives (`loopty.stdlib.llm`)** (#1094):
+  - Added verified LLM inference primitives in `loopty.stdlib.llm` with independent mathematical soundness definitions (**structural-checked**, **numerically tested**).
+- **Modular declarative hardware architecture & emitter/profile registries** (#1095, #1099):
+  - Added declarative `CudaArchSpec`, `CpuArchSpec`, and `WasmArchSpec` registries with modular CUDA emitter hooks and unified roofline profile aliases derived from a single source of truth (**structural-checked**, **numerically tested**).
+- **Unified single-toggle diagnostics, telemetry, and debug-symbols layer (`loopty.diagnostics`)** (#1096, #1104):
+  - Added `loopty.diagnostics` providing single-toggle structured telemetry, compile/launch diagnostics, and debug symbols wired across CPU and CUDA backends, and synced the bundled v0.22 skills (**structural-checked**, **numerically tested**).
+- **Fast CUDA executor/launcher interop (`bf16`/`fp8`, stream handles, CUDA-Graph prepare) & shared compile-time `isl_codegen`** (#1098, #1100):
+  - Added fast CUDA launcher interop for `bf16`/`fp8` storage types, raw CUDA stream handles, and CUDA-Graph `.prepare()` capture, backed by shared compile-time ISL and expression bytecode codegen across CUDA and Compiled backends (**structural-checked**, **numerically tested**).
+
+### Changed
+
+- **Minimum `lanky` dependency bumped to `lanky>=0.19.0`** (resolved from PyPI).
+- **Compiled C99 runtime bounds pre-checker redesign (`-51.6%` LOC, `117×` faster)** (#1097, #1103):
+  - Replaced the Python/NumPy runtime bounds interpreters with a compiled C99 pre-checker plus O(1) static self-clamped/self-guarded proofs, cutting subsystem LOC by 51.6% and accelerating runtime bounds validation by 117× with zero soundness weakening (**ISL-decided**, **structural-checked**, **numerically tested**).
+- **Canonical Proof L3 C99 readback redesign (`loopty.verify.c_readback`)** (#1102):
+  - Modularized the Proof L3 C99 readback lexer/parser/checker layers and added canonical LIR helper recognition (**readback-checked**, **structural-checked**, **numerically tested**).
+- **Refreshed 95-page documentation site** (#1093, #1105):
+  - Updated the documentation site for v0.21/v0.22 APIs, soundness architecture, declarative hardware registries, CUDA interop, `loopty.diagnostics`, and `loopty.stdlib.llm`.
+
+### Fixed
+
+- **Soundness hardening across LIR/AOT integer & float semantics, exact-domain disjoint witnesses, and IR-sliced `distribute_mpi` reductions** (#1091, #1101):
+  - Added UB-free signed `abs` helpers (`INT_MIN`-safe), first-class `I8`/`I16` types and `<<`/`>>` shifts, unsigned `uint64` division/mod/extremum helpers, Python/Loopy floored float `%`/`//` helpers, exact `np.result_type` mixed-integer promotion (respecting NEP 50 weak int literals), C stdlib kernel-name sanitization (`div` -> `div_knl`), and freestanding `*_loopty_bounds_check` AOT exports (**readback-checked**, **structural-checked**, **numerically tested**).
+  - Hardened `_disjoint_witness` to require direct bare `p[i] != p[j]` injectivity and strict exact-domain range bounds (`0 <= v < bound`), rejecting narrowing/tautological witness hypotheses (**structural-checked**, **numerically tested**).
+  - Replaced single bit-flipped MPI reduction sentinels with IR-level target slicing and a 1-byte scalar active flag per guarded reduction statement, properly initialized rank output slices, and refused data-dependent per-element guarded reductions under `strict_soundness=True` (**ISL-decided**, **structural-checked**, **numerically tested**).
+
 ## [0.21.0] - 2026-12-30
 
 ### Added
