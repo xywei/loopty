@@ -52,6 +52,19 @@ RUNTIME_MODULES: tuple[str, ...] = (
     "workers",
 )
 
+RUNTIME_EXTRA_EXPORTS: tuple[str, ...] = (
+    "threads",
+    "NumThreadsGuard",
+    "OpenMPRuntimeInfo",
+    "get_num_threads",
+    "num_threads",
+    "openmp_runtime_info",
+    "set_num_threads",
+    "dispatch_bundle",
+    "DispatchBundle",
+    "BoundDispatchCall",
+)
+
 
 def test_recipes_package_surface() -> None:
     import loopty.schedule
@@ -67,8 +80,9 @@ def test_recipes_package_surface() -> None:
 def test_runtime_package_surface() -> None:
     import loopty.runtime as runtime
 
-    assert set(runtime.__all__) == set(RUNTIME_MODULES)
-    assert set(RUNTIME_MODULES).issubset(set(dir(runtime)))
+    expected = {*RUNTIME_MODULES, *RUNTIME_EXTRA_EXPORTS}
+    assert set(runtime.__all__) == expected
+    assert expected.issubset(set(dir(runtime)))
     with pytest.raises(AttributeError):
         _ = runtime.nonexistent_runtime_module
 

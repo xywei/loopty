@@ -181,6 +181,7 @@ __all__ = [
     "AOTArena",
     "AOTBuildArtifact",
     "AOTBuildManifest",
+    "AOTBundle",
     "AOTCompilationError",
     "AOTError",
     "AOTExternalCFunc",
@@ -194,10 +195,45 @@ __all__ = [
     "AOTLibrary",
     "AOTParamSpec",
     "AOTVerificationError",
+    "LoadedWheelAOTBundle",
     "StageBundle",
+    "WheelAOTBundleSpec",
+    "WheelAOTManifest",
+    "WheelBundleRecord",
+    "WheelISAArtifact",
+    "WheelISATarget",
     "build_binary",
     "build_library",
+    "build_wheel_aot_artifacts",
+    "default_wheel_isa_targets",
+    "hatch_hook",
+    "load_wheel_aot_bundle",
+    "make_hatch_build_hook",
+    "make_setuptools_build_ext",
+    "run_build_ext_aot",
+    "select_wheel_isa",
+    "wheel",
 ]
+
+_WHEEL_EXPORTS: frozenset[str] = frozenset(
+    {
+        "AOTBundle",
+        "LoadedWheelAOTBundle",
+        "WheelAOTBundleSpec",
+        "WheelAOTManifest",
+        "WheelBundleRecord",
+        "WheelISAArtifact",
+        "WheelISATarget",
+        "build_wheel_aot_artifacts",
+        "default_wheel_isa_targets",
+        "hatch_hook",
+        "load_wheel_aot_bundle",
+        "make_hatch_build_hook",
+        "make_setuptools_build_ext",
+        "run_build_ext_aot",
+        "select_wheel_isa",
+    }
+)
 
 
 def __getattr__(name: str) -> object:
@@ -206,4 +242,17 @@ def __getattr__(name: str) -> object:
 
         globals()[name] = StageBundle
         return StageBundle
+    if name == "wheel":
+        import importlib
+
+        mod = importlib.import_module("loopty.backends.aot.wheel")
+        globals()[name] = mod
+        return mod
+    if name in _WHEEL_EXPORTS:
+        import importlib
+
+        mod = importlib.import_module("loopty.backends.aot.wheel")
+        val = getattr(mod, name)
+        globals()[name] = val
+        return val
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

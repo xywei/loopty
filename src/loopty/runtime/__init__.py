@@ -39,6 +39,7 @@ _SUBMODULES: frozenset[str] = frozenset(
         "contracts",
         "coordinates",
         "devices",
+        "dispatch_bundle",
         "execution",
         "observations",
         "physical",
@@ -54,6 +55,8 @@ _SUBMODULES: frozenset[str] = frozenset(
 )
 
 _EXPORTS: dict[str, str] = {
+    "BoundDispatchCall": "loopty.runtime.dispatch_bundle",
+    "DispatchBundle": "loopty.runtime.dispatch_bundle",
     "NumThreadsGuard": "loopty.runtime.threads",
     "OpenMPRuntimeInfo": "loopty.runtime.threads",
     "get_num_threads": "loopty.runtime.threads",
