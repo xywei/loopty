@@ -314,21 +314,25 @@ class _ScheduleCompileMixin:
                 strict_soundness=eff_strict,
             )
 
-        fallback_reason: str | None = None
-        # 3. Explicit `backend="lir"` opt-in (pure-LIR C99 glue path).
-        if (
-            sched._target == "c"
-            and queue is None
-            and eff_backend == "lir"
-            and sched._resolve_c_ozaki_lowering() is None
-        ):
-            from loopty.backends.c_cache import (
-                LIRCFallbackNeeded,
-                compile_lir_c_cached,
-            )
+        def _wrap_c_kernel(compiled_inner: Any) -> Any:
+            sym_guards = sched.__dict__.get("_symmetry_guards")
+            if sym_guards:
+                from loopty.schedule.algebraic import SymmetryGuardedCompiled
 
-            try:
-                inner: Any = compile_lir_c_cached(
+                compiled_inner = SymmetryGuardedCompiled(
+                    compiled_inner, sym_guards, tuple(sched._term.param_names)
+                )
+            if sched.__dict__.get("_split_complex_meta") is not None:
+                from loopty.schedule.split_complex import taking_arguments
+
+                compiled_inner = taking_arguments(compiled_inner, sched)
+            return compiled_inner
+
+        def _try_lir_c_cached() -> Any:
+            from loopty.backends.c_cache import compile_lir_c_cached
+
+            return _wrap_c_kernel(
+                compile_lir_c_cached(
                     sched, cache=cache, openmp=eff_openmp,
                     native=True if native is None else bool(native),
                     opt_level=opt_level, extra_flags=extra_flags,
@@ -338,62 +342,59 @@ class _ScheduleCompileMixin:
                     static_inputs=static_inputs, checking_once=checking_once,
                     auto_check_once=auto_check_once, preset_record=preset_report,
                 )
+            )
+
+        fallback_reason: str | None = None
+        # 3. Explicit `backend="lir"` opt-in (pure-LIR C99 glue path).
+        if (
+            sched._target == "c"
+            and queue is None
+            and eff_backend == "lir"
+            and sched._resolve_c_ozaki_lowering() is None
+        ):
+            from loopty.backends.c_cache import LIRCFallbackNeeded
+
+            try:
+                return _try_lir_c_cached()
             except LIRCFallbackNeeded as exc:
                 if backend == "lir":
                     raise
                 fallback_reason = str(exc)
-            else:
-                sym_guards = sched.__dict__.get("_symmetry_guards")
-                if sym_guards:
-                    from loopty.schedule.algebraic import SymmetryGuardedCompiled
 
-                    inner = SymmetryGuardedCompiled(
-                        inner, sym_guards, tuple(sched._term.param_names)
-                    )
-                if sched.__dict__.get("_split_complex_meta") is not None:
-                    from loopty.schedule.split_complex import taking_arguments
-
-                    inner = taking_arguments(inner, sched)
-                return inner
-
-        # 4. Default affine C99 path: lower via `loopy` with persistent disk cache.
+        # 4. Default affine C99 path: lower via `loopy` with persistent disk cache,
+        # falling back to LIR C99 cache before `compiled()` when `backend` is unset.
         if (
             sched._target == "c"
             and queue is None
             and eff_backend in (None, "loopy")
             and sched._resolve_c_ozaki_lowering() is None
         ):
+            from loopty.backends.c_cache import LIRCFallbackNeeded
             from loopty.backends.loopy_c_cache import (
                 LoopyCCacheFallbackNeeded,
                 compile_loopy_c_cached,
             )
 
             try:
-                inner = compile_loopy_c_cached(
-                    sched, cache=cache, openmp=eff_openmp,
-                    native=True if native is None else bool(native),
-                    opt_level=opt_level, extra_flags=extra_flags,
-                    explicit_cc=explicit_cc, check_soundness=True,
-                    strict_soundness=eff_strict, minimum_proof=minimum_proof,
-                    certify=eff_certify, verify_readback=eff_readback,
-                    static_inputs=static_inputs, checking_once=checking_once,
-                    auto_check_once=auto_check_once, preset_record=preset_report,
+                return _wrap_c_kernel(
+                    compile_loopy_c_cached(
+                        sched, cache=cache, openmp=eff_openmp,
+                        native=True if native is None else bool(native),
+                        opt_level=opt_level, extra_flags=extra_flags,
+                        explicit_cc=explicit_cc, check_soundness=True,
+                        strict_soundness=eff_strict, minimum_proof=minimum_proof,
+                        certify=eff_certify, verify_readback=eff_readback,
+                        static_inputs=static_inputs, checking_once=checking_once,
+                        auto_check_once=auto_check_once, preset_record=preset_report,
+                    )
                 )
             except LoopyCCacheFallbackNeeded as exc:
                 fallback_reason = str(exc)
-            else:
-                sym_guards = sched.__dict__.get("_symmetry_guards")
-                if sym_guards:
-                    from loopty.schedule.algebraic import SymmetryGuardedCompiled
-
-                    inner = SymmetryGuardedCompiled(
-                        inner, sym_guards, tuple(sched._term.param_names)
-                    )
-                if sched.__dict__.get("_split_complex_meta") is not None:
-                    from loopty.schedule.split_complex import taking_arguments
-
-                    inner = taking_arguments(inner, sched)
-                return inner
+                if eff_backend is None:
+                    try:
+                        return _try_lir_c_cached()
+                    except LIRCFallbackNeeded:
+                        pass
 
         # 5. Ozaki path or `loopy` Compiled runtime fallback (polymorphic/ragged/etc.).
         _refuse_compiled_fallback_if_options_dropped(
