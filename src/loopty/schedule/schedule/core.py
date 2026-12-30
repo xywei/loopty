@@ -58,6 +58,9 @@ else:
 _lower: Any = _lazy_module("loopty.backends.lower", globals(), "_lower")
 
 
+_UNSET: Any = object()
+
+
 def _plain(expr: Any) -> Any:
     from loopty.schedule.records import _plain_expr
 
@@ -115,11 +118,20 @@ class Schedule(
         source: Any = None,
         target: str = "c",
         strict_soundness: bool | None = None,
+        origin_schedule: Schedule | None = None,
+        waivers: dict[str, str] | None = None,
+        assumptions: tuple[Any, ...] | None = None,
+        assumption_ids: tuple[str, ...] | None = None,
+        ftz_mode: str = "off",
+        ftz_enabled: bool = False,
+        quirks: tuple[Any, ...] = (),
+        sizes: dict[str, int] | None = None,
     ) -> Schedule:
         """Construct a multi-stage ``Schedule`` backed by an internal stage plan."""
         inst = object.__new__(cls)
         inst._pipeline = pipe
         inst._lir_schedule = None
+        inst._origin_schedule = origin_schedule
         inst._source = pipe if source is None else source
         inst._first_source = inst._source
         inst._target = _normalize_target_name(target)
@@ -128,8 +140,26 @@ class Schedule(
             None if strict_soundness is None else bool(strict_soundness)
         )
         inst._preset_report = None
-        inst._waivers = {}
-        inst._sizes = dict(getattr(pipe, "size_hints", {}) or {})
+        inst._waivers = dict(waivers) if waivers else {}
+        if assumptions is not None:
+            inst._assumptions = tuple(assumptions)
+        elif origin_schedule is not None:
+            inst._assumptions = tuple(getattr(origin_schedule, "_assumptions", ()))
+        else:
+            inst._assumptions = ()
+        if assumption_ids is not None:
+            inst._assumption_ids = tuple(assumption_ids)
+        elif origin_schedule is not None:
+            inst._assumption_ids = tuple(
+                getattr(origin_schedule, "_assumption_ids", ())
+            )
+        else:
+            inst._assumption_ids = ()
+        inst._ftz_mode = str(ftz_mode)
+        inst._ftz_enabled = bool(ftz_enabled)
+        inst._quirks = tuple(quirks)
+        pipe_hints = dict(getattr(pipe, "size_hints", {}) or {})
+        inst._sizes = {**pipe_hints, **dict(sizes or {})}
         return inst
 
     @classmethod
@@ -142,6 +172,12 @@ class Schedule(
         strict_soundness: bool | None = None,
         origin_schedule: Schedule | None = None,
         waivers: dict[str, str] | None = None,
+        assumptions: tuple[Any, ...] | None = None,
+        assumption_ids: tuple[str, ...] | None = None,
+        ftz_mode: str | None = None,
+        ftz_enabled: bool | None = None,
+        quirks: tuple[Any, ...] | None = None,
+        sizes: dict[str, int] | None = None,
     ) -> Schedule:
         """Construct an LIR-backed unified ``Schedule`` (zero ``loopy``)."""
         inst = object.__new__(cls)
@@ -157,8 +193,52 @@ class Schedule(
         )
         inst._preset_report = lir_schedule.preset
         inst._waivers = dict(waivers) if waivers else {}
-        inst._ftz_mode = getattr(lir_schedule, "_ftz_mode", "off")
-        inst._ftz_enabled = bool(getattr(lir_schedule, "_ftz_enabled", False))
+        if assumptions is not None:
+            inst._assumptions = tuple(assumptions)
+        elif origin_schedule is not None:
+            inst._assumptions = tuple(getattr(origin_schedule, "_assumptions", ()))
+        else:
+            inst._assumptions = ()
+        if assumption_ids is not None:
+            inst._assumption_ids = tuple(assumption_ids)
+        elif origin_schedule is not None:
+            inst._assumption_ids = tuple(
+                getattr(origin_schedule, "_assumption_ids", ())
+            )
+        else:
+            inst._assumption_ids = ()
+        inst._ftz_mode = (
+            str(ftz_mode)
+            if ftz_mode is not None
+            else str(
+                getattr(
+                    lir_schedule,
+                    "_ftz_mode",
+                    getattr(origin_schedule, "_ftz_mode", "off"),
+                )
+            )
+        )
+        inst._ftz_enabled = (
+            bool(ftz_enabled)
+            if ftz_enabled is not None
+            else bool(
+                getattr(
+                    lir_schedule,
+                    "_ftz_enabled",
+                    getattr(origin_schedule, "_ftz_enabled", False),
+                )
+            )
+        )
+        inst._quirks = (
+            tuple(quirks)
+            if quirks is not None
+            else tuple(getattr(origin_schedule, "_quirks", ()))
+        )
+        inst._sizes = (
+            dict(sizes)
+            if sizes is not None
+            else dict(getattr(origin_schedule, "_sizes", {}))
+        )
         return inst
 
     def __init__(
@@ -175,39 +255,22 @@ class Schedule(
         _force_loopy: bool = False,
     ) -> None:
         if isinstance(kernel, Schedule):
-            if kernel._is_pipeline_backed():
-                self._pipeline = kernel._pipeline
-                self._lir_schedule = None
-                self._source = kernel._source
-                self._first_source = kernel._first_source
-                self._target = _normalize_target_name(target or kernel._target)
-                self._raw_target = target or kernel._raw_target
-                self._strict_soundness = (
-                    kernel._strict_soundness
-                    if strict_soundness is None
-                    else bool(strict_soundness)
+            if kernel._is_pipeline_backed() or kernel._is_lir_backed():
+                merged_sizes = (
+                    {**dict(getattr(kernel, "_sizes", {})), **sizes}
+                    if sizes is not None
+                    else _UNSET
                 )
-                self._preset_report = kernel._preset_report
-                self._waivers = dict(kernel._waivers)
-                self._sizes = {**dict(getattr(kernel, "_sizes", {})), **(sizes or {})}
-                return
-            if kernel._is_lir_backed():
-                self._pipeline = None
-                self._lir_schedule = kernel._lir_schedule
-                self._origin_schedule = getattr(kernel, "_origin_schedule", None)
-                self._source = kernel._source
-                self._first_source = kernel._first_source
-                self._target = _normalize_target_name(target or kernel._target)
-                self._raw_target = target or kernel._raw_target
-                self._strict_soundness = (
-                    kernel._strict_soundness
-                    if strict_soundness is None
-                    else bool(strict_soundness)
+                derived = kernel._derive(
+                    target=target if target is not None else _UNSET,
+                    strict_soundness=(
+                        strict_soundness
+                        if strict_soundness is not None
+                        else _UNSET
+                    ),
+                    sizes=merged_sizes,
                 )
-                self._preset_report = kernel._preset_report
-                self._waivers = dict(kernel._waivers)
-                self._ftz_mode = getattr(kernel, "_ftz_mode", "off")
-                self._ftz_enabled = bool(getattr(kernel, "_ftz_enabled", False))
+                self.__dict__.update(derived.__dict__)
                 return
             self._start_from(kernel, target, sizes)
             if strict_soundness is not None:
@@ -224,6 +287,7 @@ class Schedule(
         ):
             self._pipeline = kernel
             self._lir_schedule = None
+            self._origin_schedule = None
             self._source = kernel
             self._first_source = kernel
             self._target = _normalize_target_name(target)
@@ -233,6 +297,11 @@ class Schedule(
             )
             self._preset_report = None
             self._waivers = {}
+            self._assumptions = ()
+            self._assumption_ids = ()
+            self._ftz_mode = "off"
+            self._ftz_enabled = False
+            self._quirks = ()
             self._sizes = {
                 **dict(getattr(kernel, "size_hints", {}) or {}),
                 **(sizes or {}),
@@ -256,6 +325,12 @@ class Schedule(
             )
             self._preset_report = kernel.preset
             self._waivers = {}
+            self._assumptions = ()
+            self._assumption_ids = ()
+            self._ftz_mode = str(getattr(kernel, "_ftz_mode", "off"))
+            self._ftz_enabled = bool(getattr(kernel, "_ftz_enabled", False))
+            self._quirks = ()
+            self._sizes = dict(sizes or {})
             return
         if isinstance(kernel, LIRKernel):
             lir_sched = LIRSchedule(kernel)
@@ -271,6 +346,12 @@ class Schedule(
             )
             self._preset_report = None
             self._waivers = {}
+            self._assumptions = ()
+            self._assumption_ids = ()
+            self._ftz_mode = "off"
+            self._ftz_enabled = False
+            self._quirks = ()
+            self._sizes = dict(sizes or {})
             return
         if _term is None and hasattr(kernel, "_enforce_polyhedral"):
             kernel._enforce_polyhedral()
@@ -289,15 +370,23 @@ class Schedule(
             )
             self._preset_report = None
             self._waivers = {}
+            self._assumptions = ()
+            self._assumption_ids = ()
+            self._ftz_mode = "off"
+            self._ftz_enabled = False
+            self._quirks = ()
+            self._sizes = dict(sizes or {})
             return
 
         self._pipeline: Any = None
         self._lir_schedule: Any = None
+        self._origin_schedule: Schedule | None = None
         self._region_lineage: Any = None
         self._source = kernel
         self._waivers: dict[str, str] = {}
         self._ftz_mode: str = "off"
         self._ftz_enabled: bool = False
+        self._quirks: tuple[Any, ...] = ()
         self._strict_soundness: bool | None = (
             None if strict_soundness is None else bool(strict_soundness)
         )
@@ -350,9 +439,13 @@ class Schedule(
                 except Exception:  # noqa: BLE001
                     raise trace_exc from None
                 self._lir_schedule = lir_sched
+                self._origin_schedule = None
                 self._target = _normalize_target_name(target)
                 self._raw_target = target
                 self._preset_report = None
+                self._assumptions = ()
+                self._assumption_ids = ()
+                self._sizes = dict(sizes or {})
                 return
             raise
         self._term = self._traced if _term is None else _term
@@ -563,18 +656,96 @@ class Schedule(
                     f"Schedule({self._term.name}, target={self._target!r})"
                 )
 
+    def _transfer_soundness_to(
+        self,
+        other: Schedule,
+        *,
+        preserve_assumptions: bool = True,
+    ) -> Schedule:
+        """Copy all soundness/configuration metadata from ``self`` onto ``other``."""
+        other._waivers = dict(getattr(self, "_waivers", ()))
+        other._strict_soundness = getattr(self, "_strict_soundness", None)
+        other._ftz_mode = str(getattr(self, "_ftz_mode", "off"))
+        other._ftz_enabled = bool(getattr(self, "_ftz_enabled", False))
+        other._quirks = tuple(getattr(self, "_quirks", ()))
+        if not hasattr(other, "_origin_schedule"):
+            other._origin_schedule = getattr(self, "_origin_schedule", None)
+        elif (
+            other._origin_schedule is None
+            and getattr(self, "_origin_schedule", None) is not None
+        ):
+            other._origin_schedule = self._origin_schedule
+        if preserve_assumptions:
+            src_assumptions = tuple(getattr(self, "_assumptions", ()) or ())
+            if src_assumptions:
+                cur_assumptions = tuple(getattr(other, "_assumptions", ()) or ())
+                extra = tuple(a for a in src_assumptions if a not in cur_assumptions)
+                if extra:
+                    other._assumptions = (*cur_assumptions, *extra)
+            src_ids = tuple(getattr(self, "_assumption_ids", ()) or ())
+            if src_ids:
+                cur_ids = tuple(getattr(other, "_assumption_ids", ()) or ())
+                extra_ids = tuple(i for i in src_ids if i not in cur_ids)
+                if extra_ids:
+                    other._assumption_ids = (*cur_ids, *extra_ids)
+        return other
+
+    def _rebuild(
+        self,
+        kernel: Any,
+        *,
+        target: str | None = None,
+        sizes: dict[str, int] | None = None,
+        layouts: dict[str, str] | None = None,
+        term: Any = None,
+        names_from: Any = None,
+        parent_source: Any = None,
+        force_loopy: bool = False,
+        replay_steps: tuple[tuple[str, tuple, dict], ...] = (),
+        replay_at: tuple[str, ...] = (),
+        preserve_made_at: bool = False,
+        preserve_examples: bool = False,
+        preserve_assumptions: bool = True,
+    ) -> Schedule:
+        """Rebuild a polyhedral ``Schedule`` while preserving all soundness metadata."""
+        out = type(self)(
+            kernel,
+            target=self._target if target is None else target,
+            sizes=dict(getattr(self, "_sizes", {})) if sizes is None else dict(sizes),
+            strict_soundness=getattr(self, "_strict_soundness", None),
+            _layouts=layouts,
+            _term=term,
+            _names_from=names_from,
+            _parent_source=parent_source,
+            _force_loopy=force_loopy,
+        )
+        if preserve_made_at and hasattr(self, "_made_at"):
+            out._made_at = self._made_at
+        if replay_steps:
+            out = _replaying(out, replay_steps, replay_at)
+        self._transfer_soundness_to(
+            out, preserve_assumptions=preserve_assumptions
+        )
+        if preserve_examples and getattr(self, "_examples", None) is not None:
+            out = out.example(**self._examples)
+        return out
+
     def _start_from(
         self, schedule: Schedule, target: str | None, sizes: dict[str, int] | None
     ) -> None:
         """Become ``schedule``, built again, on ``target`` and with ``sizes``."""
         plan = schedule._workgroup_plan
+        eff_target = schedule._target if target is None else target
+        eff_sizes = dict(schedule._sizes) if sizes is None else dict(sizes)
         if plan is not None:
-            base = Schedule(
+            base = plan.base._rebuild(
                 plan.base._first_source,
-                target=schedule._target if target is None else target,
-                sizes=dict(schedule._sizes) if sizes is None else sizes,
+                target=eff_target,
+                sizes=eff_sizes,
+                replay_steps=plan.base._steps,
+                replay_at=plan.base._steps_at,
+                preserve_assumptions=False,
             )
-            base = _replaying(base, plan.base._steps, plan.base._steps_at)
             loops_arg = plan.loops if len(plan.loops) > 1 else plan.loops[0]
             out = base.parallel_for(
                 loops_arg,
@@ -582,19 +753,18 @@ class Schedule(
                 prefer_inner=plan.prefer_inner,
                 fallback=plan.fallback,
             )
+            schedule._transfer_soundness_to(out)
+            if schedule._examples is not None:
+                out = out.example(**schedule._examples)
         else:
-            out = Schedule(
+            out = schedule._rebuild(
                 schedule._first_source,
-                target=schedule._target if target is None else target,
-                sizes=dict(schedule._sizes) if sizes is None else sizes,
+                target=eff_target,
+                sizes=eff_sizes,
+                replay_steps=schedule._steps,
+                replay_at=schedule._steps_at,
+                preserve_examples=True,
             )
-            out = _replaying(out, schedule._steps, schedule._steps_at)
-        if schedule._examples is not None:
-            out = out.example(**schedule._examples)
-        out._waivers = dict(getattr(schedule, "_waivers", ()))
-        out._strict_soundness = getattr(schedule, "_strict_soundness", None)
-        out._ftz_mode = getattr(schedule, "_ftz_mode", "off")
-        out._ftz_enabled = bool(getattr(schedule, "_ftz_enabled", False))
         self.__dict__.update(out.__dict__)
 
     @property
@@ -614,17 +784,247 @@ class Schedule(
     def _before(self, value: isl.Map) -> None:
         self._before_cache = value
 
-    def _clone(self) -> Schedule:
-        """A shallow copy; every public method builds one rather than mutating."""
-        other = object.__new__(Schedule)
+    def _derive(
+        self,
+        *,
+        lir_schedule: Any = _UNSET,
+        pipeline: Any = _UNSET,
+        source: Any = _UNSET,
+        target: Any = _UNSET,
+        raw_target: Any = _UNSET,
+        strict_soundness: Any = _UNSET,
+        origin_schedule: Any = _UNSET,
+        waivers: Any = _UNSET,
+        assumptions: Any = _UNSET,
+        assumption_ids: Any = _UNSET,
+        ftz_mode: Any = _UNSET,
+        ftz_enabled: Any = _UNSET,
+        quirks: Any = _UNSET,
+        sizes: Any = _UNSET,
+        preset_report: Any = _UNSET,
+        examples: Any = _UNSET,
+        logged: Any = _UNSET,
+        storage_binding: Any = _UNSET,
+        workgroup_plan: Any = _UNSET,
+    ) -> Schedule:
+        """Canonical copy-with-updates constructor that preserves soundness metadata.
+
+        All transform and modifier methods on :class:`Schedule` route through
+        ``_derive(...)`` (or :meth:`_rebuild` for full-replay transforms), making
+        it impossible to silently drop ``_origin_schedule``, ``_waivers``,
+        ``_assumptions``, ``_assumption_ids``, ``_strict_soundness``,
+        ``_ftz_mode``, ``_ftz_enabled``, ``_quirks``, ``_sizes``, or
+        ``_lir_schedule``.
+        """
+        cls = type(self)
+        eff_target = self._target if target is _UNSET else target
+        default_raw = (
+            self.__dict__.get("_raw_target", self._target)
+            if target is _UNSET
+            else target
+        )
+        eff_raw_target = default_raw if raw_target is _UNSET else raw_target
+        eff_strict = (
+            getattr(self, "_strict_soundness", None)
+            if strict_soundness is _UNSET
+            else (None if strict_soundness is None else bool(strict_soundness))
+        )
+        eff_waivers = (
+            dict(getattr(self, "_waivers", ()))
+            if waivers is _UNSET
+            else (dict(waivers) if waivers else {})
+        )
+        eff_sizes = (
+            dict(getattr(self, "_sizes", ()))
+            if sizes is _UNSET
+            else dict(sizes)
+        )
+        eff_quirks = (
+            tuple(getattr(self, "_quirks", ()))
+            if quirks is _UNSET
+            else tuple(quirks)
+        )
+        eff_ftz_mode = (
+            str(getattr(self, "_ftz_mode", "off"))
+            if ftz_mode is _UNSET
+            else str(ftz_mode)
+        )
+        eff_ftz_enabled = (
+            bool(getattr(self, "_ftz_enabled", False))
+            if ftz_enabled is _UNSET
+            else bool(ftz_enabled)
+        )
+        eff_assumptions = (
+            tuple(getattr(self, "_assumptions", ()) or ())
+            if assumptions is _UNSET
+            else tuple(assumptions)
+        )
+        eff_assumption_ids = (
+            tuple(getattr(self, "_assumption_ids", ()) or ())
+            if assumption_ids is _UNSET
+            else tuple(assumption_ids)
+        )
+
+        # Transition from polyhedral (or pipeline) -> LIR-backed Schedule:
+        # keep polyhedral internals on _origin_schedule so _term checks stay exact.
+        if (
+            lir_schedule is not _UNSET
+            and lir_schedule is not None
+            and not self._is_lir_backed()
+        ):
+            cur_origin = (
+                origin_schedule
+                if origin_schedule is not _UNSET
+                else (
+                    getattr(self, "_origin_schedule", None)
+                    or (self if hasattr(self, "_term") else None)
+                )
+            )
+            eff_source = (
+                getattr(self, "_source", lir_schedule.kernel)
+                if source is _UNSET
+                else source
+            )
+            if ftz_mode is _UNSET and hasattr(lir_schedule, "_ftz_mode"):
+                eff_ftz_mode = str(lir_schedule._ftz_mode)
+            if ftz_enabled is _UNSET and hasattr(lir_schedule, "_ftz_enabled"):
+                eff_ftz_enabled = bool(lir_schedule._ftz_enabled)
+            other = cls._from_lir_schedule(
+                lir_schedule,
+                source=eff_source,
+                target=eff_target,
+                strict_soundness=eff_strict,
+                origin_schedule=cur_origin,
+                waivers=eff_waivers,
+                assumptions=eff_assumptions,
+                assumption_ids=eff_assumption_ids,
+                ftz_mode=eff_ftz_mode,
+                ftz_enabled=eff_ftz_enabled,
+                quirks=eff_quirks,
+                sizes=eff_sizes,
+            )
+            other._raw_target = eff_raw_target
+            other._first_source = getattr(self, "_first_source", eff_source)
+            if preset_report is not _UNSET:
+                other._preset_report = preset_report
+            if examples is not _UNSET:
+                other._examples = examples
+            elif getattr(self, "_examples", None) is not None:
+                other._examples = dict(self._examples)
+            return other
+
+        # Transition from polyhedral (or LIR) -> pipeline-backed Schedule:
+        if (
+            pipeline is not _UNSET
+            and pipeline is not None
+            and not self._is_pipeline_backed()
+        ):
+            cur_origin = (
+                origin_schedule
+                if origin_schedule is not _UNSET
+                else (
+                    getattr(self, "_origin_schedule", None)
+                    or (self if hasattr(self, "_term") else None)
+                )
+            )
+            eff_source = (
+                getattr(self, "_source", pipeline)
+                if source is _UNSET
+                else source
+            )
+            other = cls._from_internal_pipeline(
+                pipeline,
+                source=eff_source,
+                target=eff_target,
+                strict_soundness=eff_strict,
+                origin_schedule=cur_origin,
+                waivers=eff_waivers,
+                assumptions=eff_assumptions,
+                assumption_ids=eff_assumption_ids,
+                ftz_mode=eff_ftz_mode,
+                ftz_enabled=eff_ftz_enabled,
+                quirks=eff_quirks,
+                sizes=eff_sizes,
+            )
+            other._raw_target = eff_raw_target
+            other._first_source = getattr(self, "_first_source", eff_source)
+            if preset_report is not _UNSET:
+                other._preset_report = preset_report
+            elif getattr(self, "_preset_report", None) is not None:
+                other._preset_report = self._preset_report
+            if examples is not _UNSET:
+                other._examples = examples
+            elif getattr(self, "_examples", None) is not None:
+                other._examples = dict(self._examples)
+            return other
+
+        # Same-representation copy (polyhedral -> polyhedral, LIR -> LIR,
+        # pipeline -> pipeline): copy full __dict__ and apply explicit overrides.
+        other = object.__new__(cls)
         other.__dict__.update(self.__dict__)
         other._author_namespace = _author_namespace()
-        other._storage_binding = object()
+        other._storage_binding = (
+            object() if storage_binding is _UNSET else storage_binding
+        )
         other._launch_cache = None
         other._host_launch_cache = None
-        other._workgroup_plan = None
-        other._waivers = dict(getattr(self, "_waivers", ()))
+        other._workgroup_plan = (
+            None if workgroup_plan is _UNSET else workgroup_plan
+        )
+        other._target = _normalize_target_name(eff_target)
+        other._raw_target = eff_raw_target
+        other._strict_soundness = eff_strict
+        other._waivers = eff_waivers
+        other._sizes = eff_sizes
+        other._quirks = eff_quirks
+        other._ftz_mode = eff_ftz_mode
+        other._ftz_enabled = eff_ftz_enabled
+        other._assumptions = eff_assumptions
+        other._assumption_ids = eff_assumption_ids
+        if "_origin_schedule" not in other.__dict__:
+            other._origin_schedule = None
+        if source is not _UNSET:
+            other._source = source
+        if origin_schedule is not _UNSET:
+            other._origin_schedule = origin_schedule
+            if (
+                assumptions is _UNSET
+                and origin_schedule is not None
+                and hasattr(origin_schedule, "_assumptions")
+            ):
+                other._assumptions = tuple(origin_schedule._assumptions)
+                other._assumption_ids = tuple(
+                    getattr(origin_schedule, "_assumption_ids", ())
+                )
+        if lir_schedule is not _UNSET:
+            other._lir_schedule = lir_schedule
+            other._pipeline = None
+            if lir_schedule is not None:
+                if preset_report is _UNSET:
+                    other._preset_report = getattr(
+                        lir_schedule, "preset", other.__dict__.get("_preset_report")
+                    )
+                if ftz_mode is _UNSET and hasattr(lir_schedule, "_ftz_mode"):
+                    other._ftz_mode = str(lir_schedule._ftz_mode)
+                if ftz_enabled is _UNSET and hasattr(lir_schedule, "_ftz_enabled"):
+                    other._ftz_enabled = bool(lir_schedule._ftz_enabled)
+        elif pipeline is not _UNSET:
+            other._pipeline = pipeline
+            other._lir_schedule = None
+            if sizes is _UNSET and pipeline is not None:
+                pipe_hints = dict(getattr(pipeline, "size_hints", {}) or {})
+                other._sizes = {**pipe_hints, **other._sizes}
+        if preset_report is not _UNSET:
+            other._preset_report = preset_report
+        if examples is not _UNSET:
+            other._examples = examples
+        if logged is not _UNSET:
+            other._logged = logged
         return other
+
+    def _clone(self) -> Schedule:
+        """A shallow copy preserving all soundness metadata via :meth:`_derive`."""
+        return self._derive()
 
     def _draft(self) -> _Draft:
         return _Draft(
@@ -762,8 +1162,5 @@ class Schedule(
                 dt = getattr(ptyp, "dtype", ptyp)
                 dtypes.append(dt)
         enabled = resolve_ftz_enabled(norm, dtypes, float_cert=float_cert)
-        other = self._clone()
-        other._ftz_mode = norm
-        other._ftz_enabled = enabled
-        return other
+        return self._derive(ftz_mode=norm, ftz_enabled=enabled)
 

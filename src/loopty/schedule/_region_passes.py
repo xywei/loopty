@@ -373,22 +373,7 @@ class _ScheduleRegionMixin:
         )
 
     def _wrap_lir_schedule(self, lir_sched: Any) -> Any:
-        cls = type(self)
-        origin_sched = getattr(self, "_origin_schedule", None)
-        if (
-            origin_sched is None
-            and not self._is_lir_backed()
-            and hasattr(self, "_term")
-        ):
-            origin_sched = self
-        return cls._from_lir_schedule(
-            lir_sched,
-            source=getattr(self, "_source", lir_sched.kernel),
-            target=getattr(self, "_target", "c"),
-            strict_soundness=getattr(self, "_strict_soundness", None),
-            origin_schedule=origin_sched,
-            waivers=getattr(self, "_waivers", None),
-        )
+        return self._derive(lir_schedule=lir_sched)
 
     @property
     def kernel(self) -> Any:
@@ -409,9 +394,7 @@ class _ScheduleRegionMixin:
             return self._wrap_lir_schedule(
                 self._lir_schedule._with_preset_report(report)
             )
-        out = self._clone()
-        out._preset_report = report
-        return out
+        return self._derive(preset_report=report)
 
     # -----------------------------------------------------------------------
     # First-Class Region Addressing & Region Lineage DAG

@@ -517,14 +517,14 @@ class _ScheduleLoweringMixin:
 
     def example(self, **arrays: Any) -> Schedule:
         """Record example inputs for ``loopty run``; returns a new schedule."""
-        other = self._clone()
-        other._examples = dict(arrays)
-        other._logged = {}
         # Example inputs change diagnostics and sampling, not the symbolic
         # kernel or its transformation evidence. Retargeting also uses this.
-        other._storage_binding = self._storage_binding
-        other._workgroup_plan = self._workgroup_plan
-        return other
+        return self._derive(
+            examples=dict(arrays),
+            logged={},
+            storage_binding=getattr(self, "_storage_binding", object()),
+            workgroup_plan=getattr(self, "_workgroup_plan", None),
+        )
 
     @property
     def examples(self) -> dict[str, Any] | None:

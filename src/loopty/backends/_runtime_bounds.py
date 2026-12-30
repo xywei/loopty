@@ -431,7 +431,7 @@ class CheckedBoundCallPlan:
     def __init__(
         self,
         inner: Any,
-        bounds_checker: RuntimeBoundsChecker,
+        bounds_checker: Any,
         *,
         term_params: Mapping[str, Any],
         bound_supplied: Mapping[str, Any],
@@ -461,5 +461,9 @@ class CheckedBoundCallPlan:
         supplied = (
             {**self._bound_supplied, **overrides} if overrides else self._bound_supplied
         )
-        self._bounds_checker.check(supplied, self._sizes)
+        check_fn = getattr(self._bounds_checker, "check_runtime_bounds", None)
+        if callable(check_fn):
+            check_fn(supplied, self._sizes)
+        else:
+            self._bounds_checker.check(supplied, self._sizes)
         return self._inner(**overrides)

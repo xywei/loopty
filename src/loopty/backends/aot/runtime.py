@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import ast
 import contextlib
 import ctypes
 from collections import OrderedDict
@@ -12,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from loopty.backends._atomic_io import file_lock
+from loopty.backends._checked_call_gate import CheckedCallGate
 from loopty.backends.aot.models import (
     _AFFINE_DIM_RE,
     _EXTERNAL_EVIDENCE_LABEL,
@@ -53,136 +53,6 @@ def _register_live_bounds_checkers(
         while len(_LIVE_BOUNDS_CHECKERS) > _LIVE_BOUNDS_CHECKERS_MAX:
             _LIVE_BOUNDS_CHECKERS.popitem(last=False)
 
-
-def _eval_size_int_ast(node: ast.AST, sizes: Mapping[str, int]) -> int | None:
-    if isinstance(node, ast.Constant):
-        if isinstance(node.value, bool) or not isinstance(node.value, int):
-            return None
-        return int(node.value)
-    if isinstance(node, ast.Name):
-        val = sizes.get(node.id)
-        return int(val) if val is not None else None
-    if isinstance(node, ast.UnaryOp):
-        inner = _eval_size_int_ast(node.operand, sizes)
-        if inner is None:
-            return None
-        if isinstance(node.op, ast.USub):
-            return -inner
-        if isinstance(node.op, ast.UAdd):
-            return inner
-        return None
-    if isinstance(node, ast.BinOp):
-        lv = _eval_size_int_ast(node.left, sizes)
-        rv = _eval_size_int_ast(node.right, sizes)
-        if lv is None or rv is None:
-            return None
-        if isinstance(node.op, ast.Add):
-            return lv + rv
-        if isinstance(node.op, ast.Sub):
-            return lv - rv
-        if isinstance(node.op, ast.Mult):
-            return lv * rv
-        if isinstance(node.op, (ast.FloorDiv, ast.Div)):
-            return None if rv == 0 else lv // rv
-        if isinstance(node.op, ast.Mod):
-            return None if rv == 0 else lv % rv
-        return None
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-        if node.func.id in ("min", "max") and len(node.args) >= 2 and not node.keywords:
-            vals = [_eval_size_int_ast(a, sizes) for a in node.args]
-            if any(v is None for v in vals):
-                return None
-            ints = [int(v) for v in vals if v is not None]
-            return min(ints) if node.func.id == "min" else max(ints)
-    return None
-
-
-def _eval_size_bool_ast(node: ast.AST, sizes: Mapping[str, int]) -> bool | None:
-    if isinstance(node, ast.Constant) and isinstance(node.value, bool):
-        return bool(node.value)
-    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
-        inner = _eval_size_bool_ast(node.operand, sizes)
-        return None if inner is None else (not inner)
-    if isinstance(node, ast.BoolOp):
-        vals = [_eval_size_bool_ast(v, sizes) for v in node.values]
-        if any(v is None for v in vals):
-            return None
-        if isinstance(node.op, ast.And):
-            return all(bool(v) for v in vals)
-        if isinstance(node.op, ast.Or):
-            return any(bool(v) for v in vals)
-        return None
-    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.BitAnd, ast.BitOr)):
-        lb = _eval_size_bool_ast(node.left, sizes)
-        rb = _eval_size_bool_ast(node.right, sizes)
-        if lb is None or rb is None:
-            return None
-        return (lb and rb) if isinstance(node.op, ast.BitAnd) else (lb or rb)
-    if isinstance(node, ast.Compare):
-        left = _eval_size_int_ast(node.left, sizes)
-        if left is None:
-            return None
-        for op, comp in zip(node.ops, node.comparators, strict=True):
-            right = _eval_size_int_ast(comp, sizes)
-            if right is None:
-                return None
-            if isinstance(op, ast.Eq):
-                ok = left == right
-            elif isinstance(op, ast.NotEq):
-                ok = left != right
-            elif isinstance(op, ast.Lt):
-                ok = left < right
-            elif isinstance(op, ast.LtE):
-                ok = left <= right
-            elif isinstance(op, ast.Gt):
-                ok = left > right
-            elif isinstance(op, ast.GtE):
-                ok = left >= right
-            else:
-                return None
-            if not ok:
-                return False
-            left = right
-        return True
-    return None
-
-
-def _check_aot_size_conditions(
-    kernel_name: str,
-    size_conditions: tuple[str, ...],
-    sizes: Mapping[str, int],
-) -> None:
-    for cond_text in size_conditions:
-        try:
-            tree = ast.parse(cond_text.strip(), mode="eval").body
-        except SyntaxError as exc:
-            raise ValueError(
-                f"{kernel_name} needs {cond_text}, which could not be parsed for "
-                f"call-time validation"
-            ) from exc
-        names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} - {
-            "min",
-            "max",
-        }
-        missing = sorted(names - set(sizes))
-        if missing:
-            raise ValueError(
-                f"{kernel_name} needs {cond_text}, and the arguments do not say "
-                f"what {', '.join(missing)} is, so it cannot be checked"
-            )
-        verdict = _eval_size_bool_ast(tree, sizes)
-        if verdict is None:
-            raise ValueError(
-                f"{kernel_name} needs {cond_text}, which could not be evaluated "
-                f"against sizes {dict(sorted(sizes.items()))}"
-            )
-        if not verdict:
-            given = ", ".join(
-                f"{nm} = {sizes[nm]}" for nm in sorted(names) if nm in sizes
-            )
-            raise ValueError(
-                f"{kernel_name} needs {cond_text}, and this call has {given}"
-            )
 
 # ---------------------------------------------------------------------------
 # Zero-Codegen ctypes Runtime Loader: AOTLibrary / AOTKernelHandle / AOTArena
@@ -297,15 +167,13 @@ class AOTKernelHandle:
     __slots__ = (
         "_bounds_checker",
         "_c_bounds_check_fn",
+        "_call_gate",
         "_dummy_ptrs",
         "_evidence",
         "_fn",
         "_param_index",
         "_params",
-        "_requires_concrete_bounds_check",
         "_scalar_names",
-        "_size_conditions",
-        "_value_checked_params",
     )
 
     def __init__(
@@ -325,47 +193,12 @@ class AOTKernelHandle:
             p.name for p in self._params if not p.is_buffer
         )
         self._dummy_ptrs: dict[str, Any] = {}
-        self._size_conditions: tuple[str, ...] = (
-            evidence.size_conditions
-            if isinstance(evidence, AOTKernelEvidence)
-            else ()
+        self._call_gate = CheckedCallGate.from_aot_evidence(
+            evidence,
+            bounds_checker=bounds_checker,
+            c_bounds_check_fn=c_bounds_check_fn,
         )
-        self._requires_concrete_bounds_check: bool = bool(
-            isinstance(evidence, AOTKernelEvidence)
-            and evidence.requires_concrete_bounds_check
-        )
-        self._value_checked_params: tuple[AOTParamSpec, ...] = tuple(
-            p
-            for p in self._params
-            if p.is_buffer and p.value_check_kind in ("fin", "nat", "distinct")
-        )
-        if bounds_checker is not None:
-            self._bounds_checker = bounds_checker
-        elif (
-            isinstance(evidence, AOTKernelEvidence) and evidence.runtime_bounds_checks
-        ):
-            from loopty.backends._runtime_bounds import (
-                FastIndirectCheck,
-                RuntimeBoundsChecker,
-            )
-
-            self._bounds_checker = RuntimeBoundsChecker(
-                None,
-                tuple(
-                    FastIndirectCheck(
-                        stmt_id=c.stmt_id,
-                        target_array=c.target_array,
-                        axis=c.axis,
-                        index_array=c.index_array,
-                        offset=c.offset,
-                        scale=c.scale,
-                    )
-                    for c in evidence.runtime_bounds_checks
-                ),
-                term_name=evidence.name,
-            )
-        else:
-            self._bounds_checker = None
+        self._bounds_checker = self._call_gate.bounds_checker
 
         argtypes: list[Any] = []
         for p in self._params:
@@ -400,6 +233,11 @@ class AOTKernelHandle:
     @property
     def params(self) -> tuple[AOTParamSpec, ...]:
         return self._params
+
+    @property
+    def call_gate(self) -> CheckedCallGate:
+        """Shared :class:`~loopty.backends._checked_call_gate.CheckedCallGate`."""
+        return self._call_gate
 
     def _dummy_ptr(self, np_dtype: str) -> int:
         buf = self._dummy_ptrs.get(np_dtype)
@@ -458,50 +296,6 @@ class AOTKernelHandle:
                         else int(shape[axis]) + raw_c
                     )
         return sizes
-
-    def _validate_param_values(
-        self, bound: Mapping[str, Any], sizes: Mapping[str, int]
-    ) -> None:
-        if not self._value_checked_params:
-            return
-        import numpy as np
-
-        from loopty.ir._lir_shapes import eval_shape_str_expr
-
-        for p in self._value_checked_params:
-            arr = bound.get(p.name)
-            if not isinstance(arr, np.ndarray) or arr.size == 0:
-                continue
-            mn = int(arr.min())
-            mx = int(arr.max())
-            if p.value_check_kind == "nat":
-                if mn < 0:
-                    raise ValueError(
-                        f"{self.name}(): argument {p.name!r} has negative value "
-                        f"{mn} for Nat element sort"
-                    )
-            elif p.value_check_kind in ("fin", "distinct"):
-                hi: int | None = None
-                if p.value_bound_expr is not None:
-                    hi = eval_shape_str_expr(p.value_bound_expr, sizes)
-                    if hi is None:
-                        raise ValueError(
-                            f"{self.name}(): cannot resolve bound "
-                            f"{p.value_bound_expr!r} for index array {p.name!r}"
-                        )
-                if mn < 0 or (hi is not None and mx >= hi):
-                    bad = mn if mn < 0 else mx
-                    raise IndexError(
-                        f"{self.name}(): argument {p.name!r} has index {bad} out "
-                        f"of bounds for Fin({hi})"
-                    )
-                if p.value_check_kind == "distinct":
-                    flat = arr.reshape(-1)
-                    if np.unique(flat).size != flat.size:
-                        raise ValueError(
-                            f"{self.name}(): argument {p.name!r} has duplicate "
-                            f"entries for Distinct element sort"
-                        )
 
     def _infer_scalars(self, bound: dict[str, Any]) -> None:
         # Pass 1: direct symbolic identifier matches (e.g. shape_expr == "nz").
@@ -615,29 +409,9 @@ class AOTKernelHandle:
 
         # Enforce assumed/required size conditions, typed index-array bounds, and
         # undecided indirect-access bounds BEFORE invoking native C code.
-        if (
-            self._size_conditions
-            or self._value_checked_params
-            or self._bounds_checker is not None
-            or self._requires_concrete_bounds_check
-        ):
+        if self._call_gate.has_pre_call_checks:
             sizes = self._collect_all_sizes(bound)
-            if self._size_conditions:
-                _check_aot_size_conditions(self.name, self._size_conditions, sizes)
-            if self._value_checked_params:
-                self._validate_param_values(bound, sizes)
-            if self._bounds_checker is not None:
-                self._bounds_checker.check(bound, sizes)
-            elif (
-                self._c_bounds_check_fn is None
-                and self._requires_concrete_bounds_check
-            ):
-                raise AOTVerificationError(
-                    f"{self.name}(): kernel has unwaived non-affine/guarded "
-                    "in-bounds facts that require concrete call-time verification "
-                    "and cannot be checked from a standalone shared library without "
-                    "its originating schedule"
-                )
+            self._call_gate.validate_pre_call(bound, sizes)
 
         c_args: list[Any] = []
         for p in self._params:
@@ -682,18 +456,7 @@ class AOTKernelHandle:
                 else:
                     c_args.append(int(val))
 
-        if self._c_bounds_check_fn is not None:
-            rc = int(self._c_bounds_check_fn(*c_args))
-            if rc != 0:
-                if rc == 2:
-                    raise MemoryError(
-                        f"{self.name}(): temporary allocation failed during "
-                        "runtime bounds verification"
-                    )
-                raise IndexError(
-                    f"{self.name}(): index out of bounds during runtime "
-                    "bounds verification"
-                )
+        self._call_gate.check_c_bounds(c_args)
 
         return self._fn(*c_args)
 

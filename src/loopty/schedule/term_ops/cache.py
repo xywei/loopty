@@ -389,14 +389,14 @@ class _ScheduleCacheMixin:
                 return self.materialize(plan)
 
             # Cast steps have already been taken (e.g. chaining cache_local calls).
-            base = type(self)(
+            base = self._rebuild(
                 self._first_source,
                 target=self._target,
                 sizes=dict(self._sizes),
-                _layouts=dict(self._layouts),
-            )
-            base = _replaying(
-                base, self._steps[:term_steps], self._steps_at[:term_steps]
+                layouts=dict(self._layouts),
+                replay_steps=self._steps[:term_steps],
+                replay_at=self._steps_at[:term_steps],
+                preserve_made_at=True,
             )
             staged = base.precompute(
                 where,
@@ -411,7 +411,8 @@ class _ScheduleCacheMixin:
             inner = at_tuple[-1]
             fill = getattr(kept.loops, inner.binder.binder)
             staged = staged.fuse(fill, inner)
-            return staged.contract(kept, placement, memory=memory, pad=pad)
+            out = staged.contract(kept, placement, memory=memory, pad=pad)
+            return self._transfer_soundness_to(out)
         finally:
             _REPLAYED_AT.reset(token)
 

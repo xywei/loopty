@@ -27,6 +27,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
+from loopty.backends._checked_call_gate import CheckedCallGate
 from loopty.backends.aot.models import (
     _EXTERNAL_EVIDENCE_LABEL,
     _NUMPY_TO_CTYPES,
@@ -374,6 +375,7 @@ class StageExternalFuncHandle:
         )
         self._dummy_ptrs: dict[str, Any] = {}
         self.layout_table = LayoutTable()
+        self._call_gate = CheckedCallGate.for_compiled_kernel(self.name)
         self.call_count: int = 0
 
         argtypes: list[Any] = []
@@ -406,6 +408,11 @@ class StageExternalFuncHandle:
                 for nm in self._param_names
             ]
         )
+
+    @property
+    def call_gate(self) -> CheckedCallGate:
+        """Shared :class:`~loopty.backends._checked_call_gate.CheckedCallGate`."""
+        return self._call_gate
 
     def _dummy_ptr(self, np_dtype: str) -> int:
         buf = self._dummy_ptrs.get(np_dtype)
@@ -601,6 +608,7 @@ class _PreparedStageEntry:
     inner_contract_report: Any = None
     entry_check_artifact: Any = None
     bounds_checker: Any = None
+    call_gate: CheckedCallGate | None = None
     # For "foreign":
     foreign_spec: ForeignFunc | None = None
     foreign_wrapper_meta: tuple[Any, ...] | None = None
@@ -885,6 +893,11 @@ def _prepare_lir_entry(
         inner_contract_report=inner_report,
         entry_check_artifact=ec_art,
         bounds_checker=bounds_checker,
+        call_gate=CheckedCallGate.for_compiled_kernel(
+            export_name,
+            size_conditions=size_conditions,
+            bounds_checker=bounds_checker,
+        ),
     )
 
 

@@ -27,6 +27,7 @@ from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
+from loopty.backends._checked_call_gate import CheckedCallGate
 from loopty.backends._lir_call_plan import _build_term_contract, _CachedCKernelMixin
 
 __all__ = [
@@ -48,39 +49,10 @@ def _dummy_ptr(np_dtype: Any) -> int:
 
 def _untagged_plain_schedule(schedule: Any) -> Any | None:
     """Return a copy of ``schedule`` without parallel/SIMD/unroll tags, if any."""
-    tags = getattr(schedule, "_tags", None)
-    if not tags:
-        return None
-    # Replay the schedule dropping purely backend execution tags (parallel/simd/unroll)
-    # so plain C99 readback can verify the exact loop nest & arithmetic semantics.
-    steps = getattr(schedule, "_steps", ())
-    tag_ops = frozenset(
-        {"parallel", "simd", "vectorize", "unroll", "on_groups", "on_items"}
-    )
-    kept_steps = [st for st in steps if st and st[0] not in tag_ops]
-    if len(kept_steps) == len(steps):
-        return None
-    try:
-        from loopty.schedule.helpers import _replaying
-
-        base = type(schedule)(
-            schedule._first_source,
-            target=schedule._target,
-            sizes=dict(getattr(schedule, "_sizes", {})),
-            strict_soundness=getattr(schedule, "_strict_soundness", None),
-            _layouts=(
-                dict(schedule._layouts)
-                if getattr(schedule, "_layouts", None)
-                else None
-            ),
-        )
-        return _replaying(
-            base,
-            tuple(kept_steps),
-            tuple("" for _ in kept_steps),
-        )
-    except Exception:
-        return None
+    fn = getattr(schedule, "_untagged_for_readback", None)
+    if callable(fn):
+        return fn()
+    return None
 
 
 def _run_loopy_readback(
@@ -162,6 +134,7 @@ class CachedLoopyCKernel(_CachedCKernelMixin):
         plain_readback_report: Any = None,
         preset: Any = None,
         bounds_checker: Any = None,
+        call_gate: CheckedCallGate | None = None,
     ) -> None:
         self.name = name
         self.c_source = c_source
@@ -191,7 +164,16 @@ class CachedLoopyCKernel(_CachedCKernelMixin):
         self._const_values = dict(const_values or {})
         self._entry_check_artifact = entry_check_artifact
         self._max_layout_entries = int(max_layout_entries)
-        self._bounds_checker = bounds_checker
+        self._call_gate = (
+            call_gate
+            if call_gate is not None
+            else CheckedCallGate.for_compiled_kernel(
+                name,
+                size_conditions=self._size_conditions,
+                bounds_checker=bounds_checker,
+            )
+        )
+        self._bounds_checker = self._call_gate.bounds_checker
         self.call_count: int = 0
         self._c_param_names = frozenset(p.name for p in self._c_params)
         self._allowed_kw_names = (
@@ -275,15 +257,7 @@ class CachedLoopyCKernel(_CachedCKernelMixin):
             buf_c_arg_positions=tuple(buf_c_positions),
             max_layout_entries=self._max_layout_entries,
         )
-        self._fast_try_call = (
-            self._call_plan._fast_plan.try_call
-            if (
-                self._call_plan._fast_plan is not None
-                and not self._call_plan._has_once_value_checks
-                and self._bounds_checker is None
-            )
-            else None
-        )
+        self._fast_try_call = self._call_gate.fast_try_call_for(self._call_plan)
 
         self.__signature__ = inspect.Signature(
             [
@@ -325,6 +299,7 @@ class CachedLoopyCKernel(_CachedCKernelMixin):
             plain_readback_report=self.plain_readback_report,
             preset=self.preset,
             bounds_checker=self._bounds_checker,
+            call_gate=self._call_gate,
         )
 
     def _run_slow_validation(
@@ -416,10 +391,7 @@ class CachedLoopyCKernel(_CachedCKernelMixin):
                         f"({cp.name}={sizes[cp.name]})"
                     )
                 sizes[cp.name] = given_sz
-        if self._size_conditions:
-            from loopty.ir.size_conditions import check_size_conditions
-
-            check_size_conditions(self.name, self._size_conditions, sizes)
+        self._call_gate.check_size_conditions(sizes)
 
         c_args: list[Any] = []
         keepalive: list[Any] = []

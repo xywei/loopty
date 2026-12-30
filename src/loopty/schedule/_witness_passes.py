@@ -949,21 +949,17 @@ class _ScheduleWitnessMixin:
         if len(kept_steps) == len(steps):
             return None
         try:
-            from loopty.schedule.helpers import _replaying
-
-            base = type(self)(
+            return self._rebuild(
                 self._first_source,
                 target=self._target,
                 sizes=dict(getattr(self, "_sizes", {})),
-                strict_soundness=getattr(self, "_strict_soundness", None),
-                _layouts=(
+                layouts=(
                     dict(self._layouts)
                     if getattr(self, "_layouts", None)
                     else None
                 ),
-            )
-            return _replaying(
-                base, tuple(kept_steps), tuple("" for _ in kept_steps)
+                replay_steps=tuple(kept_steps),
+                replay_at=tuple("" for _ in kept_steps),
             )
         except Exception:
             return None

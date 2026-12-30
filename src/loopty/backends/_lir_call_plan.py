@@ -196,6 +196,7 @@ class _CachedCKernelMixin:
     load_time_ms: float
     call_count: int
     _call_plan: CallPlan
+    _call_gate: Any
     _entry_check_artifact: Any
     _static_inputs: frozenset[str]
     _contract: Any
@@ -210,6 +211,11 @@ class _CachedCKernelMixin:
     def call_plan(self) -> Any:
         """Shared :class:`~loopty.backends.call_plan.CallPlan` for this kernel."""
         return self._call_plan
+
+    @property
+    def call_gate(self) -> Any:
+        """Shared :class:`~loopty.backends._checked_call_gate.CheckedCallGate`."""
+        return self._call_gate
 
     @property
     def entry_check_c_source(self) -> str:
@@ -470,10 +476,7 @@ def _run_slow_lir_validation(
         if kernel._const_values:
             stated_shapes(kernel._term_params, supplied, kernel._const_values)
         shape_checks(kernel._term_params, supplied, sizes)
-    if kernel._size_conditions:
-        from loopty.ir.size_conditions import check_size_conditions
-
-        check_size_conditions(kernel.name, kernel._size_conditions, sizes)
+    kernel._call_gate.check_size_conditions(sizes)
 
     # 3. For standalone LIRKernel/LIRSchedule without term_params, still enforce
     #    memory disjointness across all buffer arguments!
@@ -653,10 +656,10 @@ def execute_lir_kernel(
 ) -> dict[str, Any]:
     """Execute a cached C kernel (LIR or Loopy) through its shared :class:`CallPlan`."""
     plan: CallPlan = kernel._call_plan
-    bounds_checker = getattr(kernel, "_bounds_checker", None)
+    call_gate = kernel._call_gate
 
     # 1. C Py_buffer fast path (known layout, ~3-4 us for 10 arrays!)
-    if fast_rc is None and bounds_checker is None:
+    if fast_rc is None and call_gate.fast_dispatch_allowed:
         fast_rc = plan.try_fast_call(args, kwargs)
     if fast_rc is not None and fast_rc >= 0:
         return _extract_outputs_from_args(kernel, args, kwargs)
@@ -779,8 +782,8 @@ def execute_lir_kernel(
                 )
                 plan._record_value_check_runs()
 
-        if bounds_checker is not None:
-            bounds_checker.check(supplied, entry.sizes)
+        if call_gate.has_runtime_bounds_check:
+            call_gate.check_runtime_bounds(supplied, entry.sizes)
 
         # Assemble C args from cached scalars + fresh buffer pointers
         from loopty.backends.c_cache import _dummy_ptr
@@ -896,7 +899,7 @@ def execute_lir_kernel(
         )
         plan.register_fast_layout(new_entry, buf_arrays, key_scalar_vals, dummy_ptrs)
 
-    if bounds_checker is not None:
+    if call_gate.has_runtime_bounds_check:
         src_map = (
             bound
             if getattr(kernel, "_contract_uses_bound", False)
@@ -907,7 +910,7 @@ def execute_lir_kernel(
             for pname in kernel._term_params
             if pname in src_map
         }
-        bounds_checker.check(supplied_miss, sizes)
+        call_gate.check_runtime_bounds(supplied_miss, sizes)
 
     kernel._c_fn(*c_args)
     return outputs
@@ -1008,18 +1011,15 @@ def bind_lir_kernel(
         slow_validator=_slow_validator,
         once_tokens=once_tokens,
     )
-    bounds_checker = getattr(kernel, "_bounds_checker", None)
-    if bounds_checker is not None:
-        from loopty.backends._runtime_bounds import CheckedBoundCallPlan
-
+    call_gate = kernel._call_gate
+    if call_gate.has_runtime_bounds_check:
         src_map = (
             bound
             if getattr(kernel, "_contract_uses_bound", False)
             else contract_supplied
         )
-        return CheckedBoundCallPlan(
+        return call_gate.wrap_bound_plan(
             bound_plan,
-            bounds_checker,
             term_params=kernel._term_params,
             bound_supplied={
                 pname: src_map[pname]

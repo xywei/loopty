@@ -577,15 +577,15 @@ def with_epilogue_schedule(
         )
         replay_steps = schedule._steps[skip:]
         replay_at = schedule._steps_at[skip:]
-        out = type(schedule)(
+        out = schedule._rebuild(
             res.kernel,
             target=schedule.__dict__.get("_raw_target", schedule._target),
             sizes=dict(schedule._sizes),
-            _layouts=dict(schedule._layouts) or None,
+            layouts=dict(schedule._layouts) or None,
+            replay_steps=replay_steps,
+            replay_at=replay_at,
         )
         out._facts = (*schedule._facts, *res.obligations, res.fusion_fact)
-        if replay_steps:
-            out = _replaying(out, replay_steps, replay_at)
         return out
 
     if not callable(epilogue):
