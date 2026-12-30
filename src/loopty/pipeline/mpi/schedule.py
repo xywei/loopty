@@ -7,6 +7,12 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
+from loopty.pipeline.mpi._reduction_plan import (
+    ReducedOutputPlan,
+    bytes_differ_mask,
+    flip_all_bits,
+    plan_reduced_output,
+)
 from loopty.pipeline.mpi.codegen import (
     emit_mpi_halo_driver_c,
 )
@@ -92,158 +98,6 @@ def _reduction_identity(op: str, dtype: Any) -> Any:
     if np.issubdtype(dt, np.floating):
         return dt.type(np.inf)
     return dt.type(np.iinfo(dt).max)
-
-
-def _eval_const_index(expr: Any, sizes: Mapping[str, int]) -> int | None:
-    """Evaluate a constant/size-only subscript expression to an int, or ``None``."""
-    from loopty.ir.expr import ADD_TYPES, PRODUCT_TYPES, VAR_TYPES
-
-    if isinstance(expr, bool):
-        return None
-    if isinstance(expr, int):
-        return int(expr)
-    if isinstance(expr, VAR_TYPES):
-        val = sizes.get(expr.name)
-        return int(val) if val is not None else None
-    if isinstance(expr, ADD_TYPES):
-        total = 0
-        for ch in expr.children:
-            v = _eval_const_index(ch, sizes)
-            if v is None:
-                return None
-            total += v
-        return total
-    if isinstance(expr, PRODUCT_TYPES):
-        prod = 1
-        for ch in expr.children:
-            v = _eval_const_index(ch, sizes)
-            if v is None:
-                return None
-            prod *= v
-        return prod
-    return None
-
-
-def _static_reduced_write_mask(
-    schedule: Any,
-    oname: str,
-    shape: tuple[int, ...],
-    sizes: Mapping[str, int],
-) -> Any:
-    """Return ``'ALL'``, a boolean mask of written cells, or ``None`` (dynamic).
-
-    Determines the exact elements of reduced output ``oname`` written by
-    unguarded statements in ``schedule._term`` so untouched elements keep
-    their caller-supplied initial values across ``allreduce_mpi``.
-    """
-    import numpy as np
-
-    term = getattr(schedule, "_term", None)
-    if term is None or not hasattr(term, "stmts"):
-        return None
-    stmts = [s for s in term.stmts if s.assignee.array == oname]
-    if not stmts:
-        return np.zeros(shape, dtype=bool)
-    mask = np.zeros(shape, dtype=bool)
-    from loopty.ir.expr import VAR_TYPES
-
-    for s in stmts:
-        if s.guard is not None or getattr(s, "path", ()):
-            return None
-        idxs = tuple(s.assignee.indices)
-        if len(idxs) != len(shape):
-            return None
-        if not s.inames:
-            coords: list[int] = []
-            for ax_i, ix in enumerate(idxs):
-                c = _eval_const_index(ix, sizes)
-                if c is None or c < 0 or c >= shape[ax_i]:
-                    return None
-                coords.append(c)
-            mask[tuple(coords)] = True
-            continue
-        # Simple full-box write over s.inames matching oarr.shape.
-        if (
-            len(s.inames) == len(shape)
-            and all(isinstance(ix, VAR_TYPES) for ix in idxs)
-            and tuple(ix.name for ix in idxs) == tuple(s.inames)
-        ):
-            try:
-                import islpy as isl
-
-                dom = s.domain
-                if hasattr(dom, "as_isl"):
-                    dom = dom.as_isl()
-                p_names = [
-                    dom.get_dim_name(isl.dim_type.param, k)
-                    for k in range(dom.dim(isl.dim_type.param))
-                ]
-                eqs = [
-                    f"{pn} = {int(sizes[pn])}"
-                    for pn in p_names
-                    if pn and pn in sizes
-                ]
-                if eqs:
-                    p_hdr = f"[{', '.join(p for p in p_names if p)}] -> "
-                    d_hdr = f"[{', '.join(s.inames)}]"
-                    dom = dom.intersect(
-                        isl.Set(f"{p_hdr}{{ {d_hdr} : {' and '.join(eqs)} }}")
-                    )
-                dom = dom.project_out(
-                    isl.dim_type.param, 0, dom.dim(isl.dim_type.param)
-                )
-                d_hdr = f"[{', '.join(s.inames)}]"
-                box_c = " and ".join(
-                    f"0 <= {v} < {int(sz)}"
-                    for v, sz in zip(s.inames, shape, strict=True)
-                )
-                box = isl.Set(f"{{ {d_hdr} : {box_c} }}")
-                if dom.is_equal(box):
-                    return "ALL"
-                if int(np.prod(shape)) <= 65_536:
-                    dom.foreach_point(
-                        lambda pt, _m=mask, _nd=len(shape): _m.__setitem__(
-                            tuple(
-                                int(
-                                    pt.get_coordinate_val(
-                                        isl.dim_type.set, d
-                                    ).to_python()
-                                )
-                                for d in range(_nd)
-                            ),
-                            True,
-                        )
-                    )
-                    continue
-            except Exception:  # noqa: BLE001
-                return None
-        return None
-    return "ALL" if bool(mask.all()) else mask
-
-
-def _make_sentinel_array(arr: np.ndarray) -> np.ndarray:
-    """Create a bytewise-inverted sentinel buffer matching ``arr``'s layout."""
-    import numpy as np
-
-    sent = np.ascontiguousarray(arr).copy()
-    if sent.dtype == np.bool_:
-        sent[:] = ~sent
-    elif sent.nbytes > 0:
-        sent.view(np.uint8)[:] ^= np.uint8(0xFF)
-    return sent
-
-
-def _written_mask_vs_sentinel(work: np.ndarray, sentinel: np.ndarray) -> np.ndarray:
-    """Elementwise boolean mask of cells whose raw bytes changed from ``sentinel``."""
-    import numpy as np
-
-    if work.size == 0:
-        return np.zeros(work.shape, dtype=bool)
-    if work.dtype == np.bool_:
-        return np.asarray(work != sentinel, dtype=bool)
-    wb = np.ascontiguousarray(work).view(np.uint8).reshape((*work.shape, -1))
-    sb = np.ascontiguousarray(sentinel).view(np.uint8).reshape((*sentinel.shape, -1))
-    return np.asarray((wb != sb).any(axis=-1), dtype=bool)
 
 
 def _infer_term_sizes(
@@ -718,26 +572,78 @@ class DistributedMPISchedule:
             )
         )
 
-        # Prepare reduction tracking metadata (identical across all ranks,
-        # including empty-owned ranks, so collective calls always match).
+        # Prepare IR-level reduction slice & scalar-active plans (identical
+        # collective structure across all ranks, including empty-owned ranks).
+        eff_strict = (
+            self._strict_soundness
+            if strict_soundness is None
+            else bool(strict_soundness)
+        )
         red_initial: dict[str, np.ndarray] = {}
-        red_masks: dict[str, Any] = {}
-        red_sentinels: dict[str, np.ndarray] = {}
+        red_plans: dict[str, ReducedOutputPlan] = {}
         red_work: dict[str, np.ndarray] = {}
+        red_probe_init: dict[str, np.ndarray] = {}
+        red_probe_work: dict[str, np.ndarray] = {}
+        red_probe_written: dict[str, np.ndarray] = {}
+        probe_red_names: tuple[str, ...] = ()
+        all_reduced_inactive = False
         if self._reduce_op is not None:
-            term_sizes = _infer_term_sizes(self._schedule, inputs, out_dict, fixed)
+            local_sizes = _infer_term_sizes(self._schedule, inputs, out_dict, fixed)
+            global_sizes = dict(local_sizes)
+            term_obj = getattr(self._schedule, "_term", None)
+            if term_obj is not None and hasattr(term_obj, "params"):
+                from loopty.ir.expr import VAR_TYPES
+
+                for pname, ptype in term_obj.params:
+                    if (
+                        pname in dist_in_names
+                        and hasattr(ptype, "axes")
+                        and ax < len(ptype.axes)
+                        and isinstance(ptype.axes[ax], VAR_TYPES)
+                    ):
+                        global_sizes[ptype.axes[ax].name] = int(n_global)
+
+            probe_list: list[str] = []
             for oname, oarr in out_dict.items():
                 if oname in dist_out_names:
                     continue
-                red_initial[oname] = oarr.copy()
-                mask = _static_reduced_write_mask(
-                    self._schedule, oname, oarr.shape, term_sizes
+                red_initial[oname] = np.ascontiguousarray(oarr).copy()
+                plan = plan_reduced_output(
+                    self._schedule,
+                    oname,
+                    oarr.shape,
+                    local_sizes=local_sizes,
+                    global_sizes=global_sizes,
+                    fixed=fixed,
+                    inputs=inputs,
+                    empty_rank=(sub.owned_len == 0),
                 )
-                red_masks[oname] = mask
-                if mask is None:
-                    sent = _make_sentinel_array(oarr)
-                    red_sentinels[oname] = sent
-                    red_work[oname] = sent.copy()
+                red_plans[oname] = plan
+                if not plan.exact:
+                    if term_obj is not None and eff_strict:
+                        raise MPIPartitionError(
+                            f"{self._owner_name()}: cannot statically slice "
+                            f"reduced output {oname!r}: {plan.reason}"
+                        )
+                    probe_list.append(oname)
+                    red_work[oname] = red_initial[oname].copy()
+                    probe_init = flip_all_bits(red_initial[oname])
+                    red_probe_init[oname] = probe_init
+                    red_probe_work[oname] = probe_init.copy()
+                    red_probe_written[oname] = np.zeros(oarr.shape, dtype=np.uint8)
+                elif not (
+                    len(plan.stmts) == 1
+                    and plan.stmts[0].target == "ALL"
+                    and not plan.stmts[0].needs_active_bit
+                ):
+                    red_work[oname] = red_initial[oname].copy()
+            probe_red_names = tuple(sorted(probe_list))
+            if not dist_out_names and not probe_red_names and red_plans:
+                all_reduced_inactive = all(
+                    not sp.local_active
+                    for p in red_plans.values()
+                    for sp in p.stmts
+                )
 
         def _finalize_allreduce(*, empty_rank: bool) -> float:
             if self._reduce_op is None:
@@ -747,35 +653,57 @@ class DistributedMPISchedule:
                 if oname in dist_out_names:
                     continue
                 init_arr = red_initial[oname]
-                mask = red_masks[oname]
+                plan = red_plans[oname]
                 ident_val = _reduction_identity(self._reduce_op, oarr.dtype)
-                if isinstance(mask, str) and mask == "ALL":
-                    send_buf = (
-                        np.full_like(oarr, ident_val) if empty_rank else oarr
-                    )
-                    reduced = allreduce_mpi(adapter, send_buf, op=self._reduce_op)
-                    np.copyto(oarr, reduced)
-                elif mask is not None:
-                    if bool(mask.any()):
-                        local_vals = (
-                            np.full(int(mask.sum()), ident_val, dtype=oarr.dtype)
-                            if empty_rank
-                            else np.ascontiguousarray(oarr[mask])
-                        )
-                        reduced_vals = allreduce_mpi(
-                            adapter, local_vals, op=self._reduce_op
-                        )
+                if plan.exact:
+                    work_arr = red_work.get(oname, oarr)
+                    if work_arr is not oarr:
                         np.copyto(oarr, init_arr)
-                        oarr[mask] = reduced_vals
-                    else:
-                        np.copyto(oarr, init_arr)
+                    for sp in plan.stmts:
+                        rank_active = sp.local_active and not empty_rank
+                        if sp.needs_active_bit:
+                            flag_arr = np.array(
+                                [1 if rank_active else 0], dtype=np.int8
+                            )
+                            any_active = (
+                                int(allreduce_mpi(adapter, flag_arr, op="max")[0]) > 0
+                            )
+                            if not any_active:
+                                continue
+                        if sp.target == "ALL":
+                            send_buf = (
+                                np.full_like(oarr, ident_val)
+                                if not rank_active
+                                else np.ascontiguousarray(work_arr)
+                            )
+                            reduced = allreduce_mpi(
+                                adapter, send_buf, op=self._reduce_op
+                            )
+                            np.copyto(oarr, reduced)
+                        elif sp.target_shape == ():
+                            send_val = np.array(
+                                [ident_val if not rank_active else work_arr[sp.target]],
+                                dtype=oarr.dtype,
+                            )
+                            reduced = allreduce_mpi(
+                                adapter, send_val, op=self._reduce_op
+                            )
+                            oarr[sp.target] = reduced[0]
+                        else:
+                            local_vals = (
+                                np.full(sp.target_shape, ident_val, dtype=oarr.dtype)
+                                if not rank_active
+                                else np.ascontiguousarray(work_arr[sp.target])
+                            )
+                            reduced_vals = allreduce_mpi(
+                                adapter, local_vals, op=self._reduce_op
+                            )
+                            oarr[sp.target] = reduced_vals
                 else:
                     local_written = (
                         np.zeros(oarr.shape, dtype=bool)
                         if empty_rank
-                        else _written_mask_vs_sentinel(
-                            red_work[oname], red_sentinels[oname]
-                        )
+                        else np.asarray(red_probe_written[oname] != 0, dtype=bool)
                     )
                     any_written = (
                         allreduce_mpi(
@@ -958,7 +886,26 @@ class DistributedMPISchedule:
                 else:
                     call_kw[oname] = red_work.get(oname, oarr)
 
-            _invoke_runner(runner, call_kw)
+            if all_reduced_inactive:
+                return
+            if probe_red_names:
+                _invoke_runner(runner, call_kw)
+                probe_kw = dict(call_kw)
+                for oname in dist_out_names:
+                    if oname in probe_kw and isinstance(probe_kw[oname], np.ndarray):
+                        probe_kw[oname] = probe_kw[oname].copy()
+                for oname in probe_red_names:
+                    probe_kw[oname] = red_probe_work[oname]
+                _invoke_runner(runner, probe_kw)
+                for oname in probe_red_names:
+                    touched = bytes_differ_mask(
+                        red_work[oname], red_initial[oname]
+                    ) | bytes_differ_mask(
+                        red_probe_work[oname], red_probe_init[oname]
+                    )
+                    red_probe_written[oname] |= touched.astype(np.uint8)
+            else:
+                _invoke_runner(runner, call_kw)
 
             for oname, tmp in scratch_outs:
                 oarr = out_dict[oname]

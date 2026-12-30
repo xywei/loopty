@@ -80,20 +80,20 @@ _NP_KIND_SIZE_TO_LIR: dict[tuple[str, int], LIRType] = {
     ("c", 16): C128,
 }
 
-_PROMOTION_RANK: dict[str, int] = {
-    "bool": 0,
-    "i8": 1,
-    "u8": 1,
-    "i16": 2,
-    "u16": 2,
-    "i32": 3,
-    "u32": 4,
-    "i64": 5,
-    "u64": 6,
-    "f32": 7,
-    "f64": 8,
-    "complex64": 9,
-    "complex128": 10,
+_LIR_SCALAR_TO_NP: dict[str, np.dtype[Any]] = {
+    "bool": np.dtype(np.bool_),
+    "i8": np.dtype(np.int8),
+    "i16": np.dtype(np.int16),
+    "i32": np.dtype(np.int32),
+    "i64": np.dtype(np.int64),
+    "u8": np.dtype(np.uint8),
+    "u16": np.dtype(np.uint16),
+    "u32": np.dtype(np.uint32),
+    "u64": np.dtype(np.uint64),
+    "f32": np.dtype(np.float32),
+    "f64": np.dtype(np.float64),
+    "complex64": np.dtype(np.complex64),
+    "complex128": np.dtype(np.complex128),
 }
 
 _CMATH_F32_TO_BASE: dict[str, str] = {
@@ -173,27 +173,16 @@ def loopy_aspace_to_lir(aspace: Any) -> AddressSpace:
 
 
 def promote_lir_types(a: LIRType, b: LIRType) -> LIRType:
-    """Compute a common :class:`LIRType` for binary operations."""
+    """Compute the exact NumPy common :class:`LIRType` for binary operations."""
     if a.scalar == b.scalar:
-        return a
-    if a.is_complex or b.is_complex:
-        if a.scalar in ("complex128", "f64", "i64", "u64") or b.scalar in (
-            "complex128",
-            "f64",
-            "i64",
-            "u64",
-        ):
-            return C128
-        return C64
-    if a.is_float or b.is_float:
-        if a.scalar == "f64" or b.scalar == "f64":
-            return F64
-        if a.scalar in ("i64", "u64") or b.scalar in ("i64", "u64"):
-            return F64
-        return F32
-    ra = _PROMOTION_RANK.get(a.scalar, 3)
-    rb = _PROMOTION_RANK.get(b.scalar, 3)
-    return a if ra >= rb else b
+        return a if a.lanes >= b.lanes else b
+    na = _LIR_SCALAR_TO_NP.get(a.scalar)
+    nb = _LIR_SCALAR_TO_NP.get(b.scalar)
+    if na is not None and nb is not None:
+        common = loopy_dtype_to_lir(np.result_type(na, nb))
+        lanes = max(a.lanes, b.lanes)
+        return common.with_lanes(lanes) if lanes > 1 else common
+    return a
 
 
 def coerce_expr(expr: LIRExpr, target: LIRType) -> LIRExpr:
@@ -814,19 +803,43 @@ class ExpressionToLIRExprMapper(Mapper[LIRExpr, [str | None]]):
     ) -> LIRExpr:
         return self._map_bitwise_nary("^", expr.children, type_context)
 
+    def _map_shift(
+        self, op: str, raw_shiftee: Any, raw_shift: Any
+    ) -> LIRExpr:
+        shiftee = self.rec(raw_shiftee, "i")
+        shift = self.rec(raw_shift, "i")
+        # Weak Python int literals (NEP 50) do not widen a typed integer operand.
+        weak_lhs = isinstance(raw_shiftee, int) and not isinstance(
+            raw_shiftee, (bool, np.generic)
+        )
+        weak_rhs = isinstance(raw_shift, int) and not isinstance(
+            raw_shift, (bool, np.generic)
+        )
+        if weak_rhs and not weak_lhs:
+            return LIRBinary(op, shiftee, shift, shiftee.dtype)
+        if weak_lhs and not weak_rhs and shift.dtype.is_int:
+            return LIRBinary(
+                op, coerce_expr(shiftee, shift.dtype), shift, shift.dtype
+            )
+        common = promote_lir_types(shiftee.dtype, shift.dtype)
+        if common.is_int:
+            return LIRBinary(
+                op,
+                coerce_expr(shiftee, common),
+                coerce_expr(shift, common),
+                common,
+            )
+        return LIRBinary(op, shiftee, shift, shiftee.dtype)
+
     def map_left_shift(
         self, expr: p.LeftShift, type_context: str | None = None
     ) -> LIRExpr:
-        shiftee = self.rec(expr.shiftee, "i")
-        shift = self.rec(expr.shift, "i")
-        return LIRBinary("<<", shiftee, shift, shiftee.dtype)
+        return self._map_shift("<<", expr.shiftee, expr.shift)
 
     def map_right_shift(
         self, expr: p.RightShift, type_context: str | None = None
     ) -> LIRExpr:
-        shiftee = self.rec(expr.shiftee, "i")
-        shift = self.rec(expr.shift, "i")
-        return LIRBinary(">>", shiftee, shift, shiftee.dtype)
+        return self._map_shift(">>", expr.shiftee, expr.shift)
 
     def map_if(self, expr: p.If, type_context: str | None = None) -> LIRExpr:
         cond = coerce_expr(self.rec(expr.condition, "b"), BOOL)
