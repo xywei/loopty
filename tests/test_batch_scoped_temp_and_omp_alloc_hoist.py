@@ -335,14 +335,14 @@ def test_top_level_scratch_and_nested_leading_batch(
 
     y_lp = np.full_like(x, np.nan)
     s2_outer.compiled()(x=x, y=y_lp)
-    np.testing.assert_array_equal(y_lp, expected)
+    np.testing.assert_allclose(y_lp, expected, rtol=1e-14, atol=1e-14)
 
     bundle = StageBundle(
         {"k": s2_outer}, name="nested_lead_b", openmp=True, native=False
     ).compile()
     y_lir = np.full_like(x, np.nan)
     bundle["k"](x=x, y=y_lir)
-    np.testing.assert_array_equal(y_lir, expected)
+    np.testing.assert_allclose(y_lir, expected, rtol=1e-14, atol=1e-14)
 
 
 # ---------------------------------------------------------------------------

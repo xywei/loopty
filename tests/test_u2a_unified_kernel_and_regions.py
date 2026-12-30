@@ -206,9 +206,19 @@ def test_multistage_subkernel_arena_plan_fuse_and_build_aot(tmp_path: Path) -> N
     lib.three_stage_pipe(n=n, x=x, out=out_aot)
     np.testing.assert_allclose(out_aot, out_native, atol=1e-13, rtol=1e-13)
 
-    # Schedule.build_aot(target="wasm") emits freestanding .wasm.c!
+    # Schedule.build_aot(target="wasm") refuses dynamic-extent stack VLAs (t1/t2)
+    # on freestanding WASM and succeeds on kernels without dynamic stack allocs.
+    from loopty.backends.lir_emitters.common import LIRCapabilityError
+
+    with pytest.raises(LIRCapabilityError, match="dynamic extent"):
+        sched.build_aot(
+            name="u2a_pipe_wasm_dyn",
+            output_dir=tmp_path / "aot_wasm_dyn",
+            target="wasm",
+        )
+
     wasm_dir = tmp_path / "aot_wasm"
-    wasm_art = sched.build_aot(
+    wasm_art = Schedule(stage_shift).build_aot(
         name="u2a_pipe_wasm",
         output_dir=wasm_dir,
         target="wasm",

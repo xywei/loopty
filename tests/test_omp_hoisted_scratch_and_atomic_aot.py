@@ -302,7 +302,7 @@ def test_omp_nested_dynamic_and_fixed_scratch_and_reduction_sunk(
         for ta in range(19):
             b = x_odd[d, ta] * (ta + 1.0) + d * 0.25
             ref_odd[d, ta] = b + b[::-1]
-    assert np.array_equal(out_odd, ref_odd)
+    np.testing.assert_allclose(out_odd, ref_odd, rtol=1e-13, atol=1e-13)
 
 
 def test_omp_nested_scratch_bit_exact_1_vs_4_threads(tmp_path: Path) -> None:

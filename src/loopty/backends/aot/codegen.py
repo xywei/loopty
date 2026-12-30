@@ -397,10 +397,24 @@ def _emit_bundle_c_source(
             ]
         )
 
+    _heap_helper_names = (
+        "loopty_dim_to_size",
+        "loopty_checked_mul_size",
+        "loopty_heap_alloc",
+    )
     for hname in _KNOWN_HELPER_NAMES:
-        if hname in all_helpers:
+        if hname in all_helpers and hname not in _heap_helper_names:
             lines.append(all_helpers[hname])
             lines.append("")
+    present_heap_helpers = [h for h in _heap_helper_names if h in all_helpers]
+    if present_heap_helpers:
+        lines.append("#ifndef LOOPTY_HEAP_ALLOC_HELPERS_DEFINED")
+        lines.append("#define LOOPTY_HEAP_ALLOC_HELPERS_DEFINED")
+        for hname in present_heap_helpers:
+            lines.append(all_helpers[hname])
+            lines.append("")
+        lines.append("#endif")
+        lines.append("")
 
     for mod in inline_external_modules:
         lines.append(
@@ -513,10 +527,24 @@ def _emit_bundle_wasm_c(
             ]
         )
 
+    _heap_helper_names = (
+        "loopty_dim_to_size",
+        "loopty_checked_mul_size",
+        "loopty_heap_alloc",
+    )
     for hname in _KNOWN_HELPER_NAMES:
-        if hname in all_helpers:
+        if hname in all_helpers and hname not in _heap_helper_names:
             lines.append(all_helpers[hname])
             lines.append("")
+    present_heap_helpers = [h for h in _heap_helper_names if h in all_helpers]
+    if present_heap_helpers:
+        lines.append("#ifndef LOOPTY_HEAP_ALLOC_HELPERS_DEFINED")
+        lines.append("#define LOOPTY_HEAP_ALLOC_HELPERS_DEFINED")
+        for hname in present_heap_helpers:
+            lines.append(all_helpers[hname])
+            lines.append("")
+        lines.append("#endif")
+        lines.append("")
 
     for mod in external_modules:
         lines.append(
