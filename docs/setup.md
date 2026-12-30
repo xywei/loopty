@@ -1,8 +1,9 @@
 # Installation and optional tools
 
 Loopty runs on Loopy 2025.2 with `islpy>=2025.2.5,<2026.2` and
-`lanky>=0.18.0` (which provides the absorbing-`REFUTED` proof lattice, sealed
-`LeanProofWitness` tokens, and `RankInvarianceObligation`). It declares
+`lanky>=0.19.0` (which provides stateful `RankInvarianceObligation` and
+non-zero sentinel refutation on top of the absorbing-`REFUTED` proof lattice
+and sealed `LeanProofWitness` tokens). It declares
 `requires-python = ">=3.12,<3.14"`: Python 3.12 and 3.13 are supported and
 tested in CI (`islpy 2026.1` publishes CPython 3.14 wheels and Loopy is pure
 Python, but Loopty does not yet run a 3.14 CI leg; see
@@ -22,11 +23,11 @@ python -m pip install loopty
 ```
 
 Or pin a specific release and check out its matching example files (for
-example, `0.21.0`):
+example, `0.22.0`):
 
 ```sh
-python -m pip install "loopty==0.21.0"
-git clone --branch v0.21.0 https://github.com/xywei/loopty.git
+python -m pip install "loopty==0.22.0"
+git clone --branch v0.22.0 https://github.com/xywei/loopty.git
 cd loopty
 lanky check examples/spmv.py
 loopty run examples/spmv.py
