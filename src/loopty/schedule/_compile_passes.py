@@ -668,13 +668,14 @@ class _ScheduleCompileMixin:
 
     def __getitem__(self, item: Any) -> Schedule:
         """Positional ``DType`` specialization: ``sched[np.complex128]``."""
-        if not hasattr(self._source, "unbound_type_params"):
+        source = self._first_source
+        if not hasattr(source, "unbound_type_params"):
             raise TypeError(
-                f"{self!r}: its source ({type(self._source).__name__}) "
+                f"{self!r}: its source ({type(source).__name__}) "
                 "has no DType parameters"
             )
         items = item if isinstance(item, tuple) else (item,)
-        unbound = self._source.unbound_type_params
+        unbound = source.unbound_type_params
         if not unbound:
             raise TypeError(f"{self!r} has no unbound DType parameters to specialize")
         if len(items) > len(unbound):

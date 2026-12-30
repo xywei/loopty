@@ -781,10 +781,11 @@ class Compiled(_CompiledValidationMixin):
         call, flags = self._call(supplied, sized, run_q, launch_wait)
         base_executor = sized.get("executor") or self._executor
         base_kernel = sized.get("kernel") or self._kernel
-        if _extra_sizes and base_kernel is not None:
+        if base_kernel is not None:
             entry_args = base_kernel.default_entrypoint.arg_dict
             for sname, sval in sizes.items():
-                if sname in entry_args and sname not in call:
+                arg = entry_args.get(sname)
+                if arg is not None and not hasattr(arg, "shape") and sname not in call:
                     call[sname] = sval
         heap_key = frozenset(sized.get("heap", ()))
         executor = self._variant_executor(
