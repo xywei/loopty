@@ -7,6 +7,15 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from loopty.ir.lir._c_helpers import (
+    _C_MATH_F32 as _C_MATH_F32,
+)
+from loopty.ir.lir._c_helpers import (
+    _C_MATH_F64 as _C_MATH_F64,
+)
+from loopty.ir.lir._c_helpers import (
+    emit_c_helper_defs as emit_c_helper_defs,
+)
 from loopty.ir.lir.nodes import (
     LIRAffineRegion,
     LIRAlloc,
@@ -37,63 +46,6 @@ from loopty.ir.lir.nodes import (
     _contains_loop_or_sync,
 )
 from loopty.ir.lir.types import F32, F64, I64, AddressSpace, LIRType
-
-_C_MATH_F32: dict[str, str] = {
-    "abs": "fabsf",
-    "fabs": "fabsf",
-    "sqrt": "sqrtf",
-    "exp": "expf",
-    "exp2": "exp2f",
-    "log": "logf",
-    "log2": "log2f",
-    "log10": "log10f",
-    "sin": "sinf",
-    "cos": "cosf",
-    "tan": "tanf",
-    "asin": "asinf",
-    "acos": "acosf",
-    "atan": "atanf",
-    "atan2": "atan2f",
-    "sinh": "sinhf",
-    "cosh": "coshf",
-    "tanh": "tanhf",
-    "floor": "floorf",
-    "ceil": "ceilf",
-    "erf": "erff",
-    "erfc": "erfcf",
-    "fmin": "fminf",
-    "fmax": "fmaxf",
-    "pow": "powf",
-}
-
-_C_MATH_F64: dict[str, str] = {
-    "abs": "fabs",
-    "fabs": "fabs",
-    "sqrt": "sqrt",
-    "exp": "exp",
-    "exp2": "exp2",
-    "log": "log",
-    "log2": "log2",
-    "log10": "log10",
-    "sin": "sin",
-    "cos": "cos",
-    "tan": "tan",
-    "asin": "asin",
-    "acos": "acos",
-    "atan": "atan",
-    "atan2": "atan2",
-    "sinh": "sinh",
-    "cosh": "cosh",
-    "tanh": "tanh",
-    "floor": "floor",
-    "ceil": "ceil",
-    "erf": "erf",
-    "erfc": "erfc",
-    "fmin": "fmin",
-    "fmax": "fmax",
-    "pow": "pow",
-}
-
 
 #: Maximum byte size of a single compile-time-constant ``LIRAlloc`` buffer
 #: kept on the C stack. Larger static buffers and all dynamic-extent buffers
@@ -133,83 +85,6 @@ def _ends_with_unconditional_jump(stmts: Sequence[LIRStmt]) -> bool:
     return False
 
 
-def emit_c_helper_defs(helpers: set[str]) -> list[str]:
-    """Emit deduplicated ``static inline`` C99 runtime helpers once per TU."""
-    lines: list[str] = []
-    if "floordiv_i64" in helpers:
-        lines.extend(
-            [
-                "static inline int64_t loopty_floordiv_i64(int64_t a, int64_t b) {",
-                "    int64_t q = a / b;",
-                "    int64_t r = a % b;",
-                "    if (r != 0 && ((r < 0) != (b < 0))) q -= 1;",
-                "    return q;",
-                "}",
-                "",
-            ]
-        )
-    if "mod_i64" in helpers:
-        lines.extend(
-            [
-                "static inline int64_t loopty_mod_i64(int64_t a, int64_t b) {",
-                "    int64_t r = a % b;",
-                "    if (r != 0 && ((r < 0) != (b < 0))) r += b;",
-                "    return r;",
-                "}",
-                "",
-            ]
-        )
-    if "min_i64" in helpers:
-        lines.extend(
-            [
-                "static inline int64_t loopty_min_i64(int64_t a, int64_t b) {",
-                "    return a < b ? a : b;",
-                "}",
-                "",
-            ]
-        )
-    if "max_i64" in helpers:
-        lines.extend(
-            [
-                "static inline int64_t loopty_max_i64(int64_t a, int64_t b) {",
-                "    return a > b ? a : b;",
-                "}",
-                "",
-            ]
-        )
-    if "heap_alloc" in helpers:
-        lines.extend(
-            [
-                "#ifndef LOOPTY_HEAP_ALLOC_HELPERS_DEFINED",
-                "#define LOOPTY_HEAP_ALLOC_HELPERS_DEFINED",
-                "static inline size_t loopty_dim_to_size(int64_t dim) {",
-                "    return dim > 0 ? (size_t)dim : (size_t)0;",
-                "}",
-                "",
-                "static inline size_t loopty_checked_mul_size(size_t a, size_t b) {",
-                "    if (a != (size_t)0 && b > (~(size_t)0) / a) {",
-                "        abort();",
-                "    }",
-                "    return a * b;",
-                "}",
-                "",
-                "static inline void *loopty_heap_alloc(",
-                "    size_t count, size_t elem_size",
-                ") {",
-                "    size_t nbytes = loopty_checked_mul_size(count, elem_size);",
-                "    void *ptr = malloc(nbytes > (size_t)0 ? nbytes : (size_t)1);",
-                "    if (ptr == NULL) {",
-                "        abort();",
-                "    }",
-                "    return ptr;",
-                "}",
-                "#endif",
-                "",
-            ]
-        )
-    return lines
-
-
 class _CEmitter:
     """Clean C99 code generator consuming :class:`LIRKernel`."""
 
@@ -240,6 +115,7 @@ class _CEmitter:
         self._ctmp_counter = 0
         self._stack_alloc_bytes = 0
         self._scope_stack: list[_ScopeFrame] = []
+        self._hoisted_alloc_counts: dict[int, str] = {}
         self._dlopen_vars: dict[tuple[str, str], str] = {}
         from loopty.ir.lir._c_ident import build_lir_c_ident_map
 
@@ -960,6 +836,105 @@ class _CEmitter:
             out.append(f"{pad}    {cname}[{idx_var}] = {init_c};")
             out.append(f"{pad}}}")
 
+    def _emit_heap_buffer_alloc(
+        self,
+        stmt: LIRAlloc,
+        static_prod: int | None,
+        out: list[str],
+        pad: str,
+    ) -> str:
+        """Emit heap allocation for buffer ``stmt`` and return its count C expr."""
+        self.helpers.add("heap_alloc")
+        r_qual = "__restrict__ " if self.restrict else ""
+        elem_sz = (
+            f"((size_t)2 * sizeof({stmt.dtype.c_type}))"
+            if stmt.dtype.is_complex
+            else f"sizeof({stmt.dtype.c_type})"
+        )
+        pre: list[str] = []
+        if static_prod is not None:
+            count_expr = f"(size_t){static_prod}ULL"
+        else:
+            dim_exprs = [
+                "loopty_dim_to_size((int64_t)"
+                f"({self._emit_expr(s, pre, pad)}))"
+                for s in stmt.shape
+            ]
+            acc_dim = dim_exprs[0]
+            for de in dim_exprs[1:]:
+                acc_dim = f"loopty_checked_mul_size({acc_dim}, {de})"
+            count_var = self._fresh_ctmp("__alloc_n")
+            pre.append(f"{pad}const size_t {count_var} = {acc_dim};")
+            count_expr = count_var
+        out.extend(pre)
+        cname = self._cid(stmt.name)
+        out.append(
+            f"{pad}{stmt.dtype.c_type} *{r_qual}{cname} = "
+            f"({stmt.dtype.c_type} *)loopty_heap_alloc("
+            f"{count_expr}, {elem_sz});"
+        )
+        if self._scope_stack:
+            self._scope_stack[-1].heap_allocs.append(stmt.name)
+        return count_expr
+
+    def _emit_split_omp_for(
+        self,
+        stmt: LIRFor,
+        hoisted_allocs: Sequence[LIRAlloc],
+        raw_policy: str,
+        sched_clause: str,
+        out: list[str],
+        indent: int,
+        pad: str,
+    ) -> None:
+        """Emit ``#pragma omp parallel`` with per-thread hoisted heap allocs."""
+        for_pre: list[str] = []
+        v_ty = stmt.start.dtype.c_type
+        s_c = self._emit_expr(stmt.start, for_pre, pad)
+        e_c = self._emit_expr(stmt.stop, for_pre, pad)
+        step_c = self._emit_expr(stmt.step, for_pre, pad)
+        out.extend(for_pre)
+        out.append(f"{pad}#ifdef _OPENMP")
+        out.append(f"{pad}#pragma omp parallel")
+        out.append(f"{pad}#endif")
+        out.append(f"{pad}{{")
+        inner_pad = "    " * (indent + 1)
+        par_frame = _ScopeFrame(kind="block")
+        self._scope_stack.append(par_frame)
+        hoisted_ids: list[int] = []
+        try:
+            for alloc in hoisted_allocs:
+                self.buffer_shapes[alloc.name] = alloc.shape
+                self.buffer_dtypes[alloc.name] = alloc.dtype
+                cnt = self._emit_heap_buffer_alloc(
+                    alloc, self._static_positive_prod(alloc.shape), out, inner_pad
+                )
+                self._hoisted_alloc_counts[id(alloc)] = cnt
+                hoisted_ids.append(id(alloc))
+            out.append(f"{inner_pad}#ifdef _OPENMP")
+            if raw_policy == "worksteal":
+                out.append(
+                    f"{inner_pad}/* worksteal lowered to OpenMP {sched_clause} */"
+                )
+            out.append(f"{inner_pad}#pragma omp for {sched_clause}")
+            out.append(f"{inner_pad}#endif")
+            c_var = self._cid(stmt.var)
+            out.append(
+                f"{inner_pad}for ({v_ty} {c_var} = {s_c}; "
+                f"{c_var} < {e_c}; {c_var} += {step_c}) {{"
+            )
+            self._emit_block(
+                stmt.body, out, indent + 2, in_parallel=True, scope_kind="loop"
+            )
+            out.append(f"{inner_pad}}}")
+            for buf_name in reversed(par_frame.heap_allocs):
+                out.append(f"{inner_pad}free({self._cid(buf_name)});")
+        finally:
+            for hid in hoisted_ids:
+                self._hoisted_alloc_counts.pop(hid, None)
+            self._scope_stack.pop()
+        out.append(f"{pad}}}")
+
     def _emit_stmts(
         self,
         stmts: Sequence[LIRStmt],
@@ -973,9 +948,15 @@ class _CEmitter:
             if isinstance(stmt, LIRAlloc):
                 cname = self._cid(stmt.name)
                 if stmt.is_buffer:
+                    hoisted_cnt = self._hoisted_alloc_counts.get(id(stmt))
+                    if hoisted_cnt is not None:
+                        if stmt.init is not None:
+                            self._emit_buffer_init(
+                                stmt, hoisted_cnt, out, pad, use_size_t=True
+                            )
+                        continue
                     self.buffer_shapes[stmt.name] = stmt.shape
                     self.buffer_dtypes[stmt.name] = stmt.dtype
-                    pre: list[str] = []
                     static_prod = self._static_positive_prod(stmt.shape)
                     if self._can_stack_alloc(stmt, static_prod):
                         assert static_prod is not None
@@ -983,7 +964,6 @@ class _CEmitter:
                         total_decl = str(
                             2 * static_prod if stmt.dtype.is_complex else static_prod
                         )
-                        out.extend(pre)
                         out.append(
                             f"{pad}{stmt.dtype.c_type} {cname}[{total_decl}];"
                         )
@@ -992,35 +972,9 @@ class _CEmitter:
                                 stmt, f"{static_prod}LL", out, pad, use_size_t=False
                             )
                     else:
-                        self.helpers.add("heap_alloc")
-                        r_qual = "__restrict__ " if self.restrict else ""
-                        elem_sz = (
-                            f"((size_t)2 * sizeof({stmt.dtype.c_type}))"
-                            if stmt.dtype.is_complex
-                            else f"sizeof({stmt.dtype.c_type})"
+                        count_expr = self._emit_heap_buffer_alloc(
+                            stmt, static_prod, out, pad
                         )
-                        if static_prod is not None:
-                            count_expr = f"(size_t){static_prod}ULL"
-                        else:
-                            dim_exprs = [
-                                "loopty_dim_to_size((int64_t)"
-                                f"({self._emit_expr(s, pre, pad)}))"
-                                for s in stmt.shape
-                            ]
-                            acc_dim = dim_exprs[0]
-                            for de in dim_exprs[1:]:
-                                acc_dim = f"loopty_checked_mul_size({acc_dim}, {de})"
-                            count_var = self._fresh_ctmp("__alloc_n")
-                            pre.append(f"{pad}const size_t {count_var} = {acc_dim};")
-                            count_expr = count_var
-                        out.extend(pre)
-                        out.append(
-                            f"{pad}{stmt.dtype.c_type} *{r_qual}{cname} = "
-                            f"({stmt.dtype.c_type} *)loopty_heap_alloc("
-                            f"{count_expr}, {elem_sz});"
-                        )
-                        if self._scope_stack:
-                            self._scope_stack[-1].heap_allocs.append(stmt.name)
                         if stmt.init is not None:
                             self._emit_buffer_init(
                                 stmt, count_expr, out, pad, use_size_t=True
@@ -1201,6 +1155,8 @@ class _CEmitter:
                     and not emit_simd
                 )
                 if emit_omp_par:
+                    from loopty.ir.lir._omp_hoist import find_hoistable_omp_heap_allocs
+
                     raw_policy = stmt.schedule_policy or "static"
                     omp_policy = (
                         "guided" if raw_policy == "worksteal" else raw_policy
@@ -1209,6 +1165,24 @@ class _CEmitter:
                         sched_clause = f"schedule({omp_policy}, {stmt.schedule_chunk})"
                     else:
                         sched_clause = f"schedule({omp_policy})"
+                    hoisted_allocs = find_hoistable_omp_heap_allocs(
+                        stmt,
+                        static_positive_prod=self._static_positive_prod,
+                        initial_stack_bytes=self._stack_alloc_bytes,
+                        stack_threshold_bytes=STACK_ALLOC_THRESHOLD_BYTES,
+                        stack_cumulative_limit_bytes=STACK_ALLOC_CUMULATIVE_LIMIT_BYTES,
+                    )
+                    if hoisted_allocs:
+                        self._emit_split_omp_for(
+                            stmt,
+                            hoisted_allocs,
+                            raw_policy,
+                            sched_clause,
+                            out,
+                            indent,
+                            pad,
+                        )
+                        continue
                     out.append(f"{pad}#ifdef _OPENMP")
                     if raw_policy == "worksteal":
                         out.append(

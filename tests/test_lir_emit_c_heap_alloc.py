@@ -898,7 +898,17 @@ def test_openmp_dynamic_alloc_inside_parallel_loop_and_complex128_init(
     )
     assert verify_lir(knl) == []
     c_src = emit_c(knl, openmp=True)
-    assert "#pragma omp parallel for" in c_src
+    # Loop-invariant dynamic row_tmp is hoisted to per-thread #pragma omp parallel
+    # scope, while its per-iteration C128 init loop stays inside #pragma omp for.
+    assert "#pragma omp parallel\n" in c_src
+    assert "#pragma omp for schedule(static)" in c_src
+    assert (
+        c_src.index("#pragma omp parallel\n")
+        < c_src.index("row_tmp = (double *)loopty_heap_alloc(")
+        < c_src.index("#pragma omp for schedule(static)")
+        < c_src.index("__init_row_tmp")
+        < c_src.index("free(row_tmp);")
+    )
     assert "((size_t)2 * sizeof(double))" in c_src
     assert "free(row_tmp);" in c_src
 
