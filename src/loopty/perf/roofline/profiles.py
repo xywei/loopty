@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any
 
-from loopty.backends.cuda.arch import resolve_cuda_arch
+from loopty.backends.cuda.arch import BUILTIN_CUDA_ARCHES, resolve_cuda_arch
 
 _SM_ARCH_RE = re.compile(r"sm_[0-9]+[a-z]?")
 
@@ -260,6 +260,10 @@ HARDWARE_PROFILES: dict[str, HardwareProfile] = {
 
 
 _PROFILE_ALIASES: dict[str, str] = {
+    **{
+        spec.arch: spec.default_roofline_profile
+        for spec in BUILTIN_CUDA_ARCHES.values()
+    },
     "generic_cpu": "cpu",
     "host": "cpu",
     "c": "cpu",
@@ -568,11 +572,11 @@ def resolve_hardware_profile(
         return HARDWARE_PROFILES[key]
     if isinstance(profile, str):
         norm = profile.strip().lower()
+        if _SM_ARCH_RE.fullmatch(norm) and norm not in HARDWARE_PROFILES:
+            return HARDWARE_PROFILES[_profile_key_for_cuda_arch(norm)]
         key = _PROFILE_ALIASES.get(norm, norm)
         if key in HARDWARE_PROFILES:
             return HARDWARE_PROFILES[key]
-        if _SM_ARCH_RE.fullmatch(norm):
-            return HARDWARE_PROFILES[_profile_key_for_cuda_arch(norm)]
         if norm.startswith("cuda:"):
             arch_part = norm.split(":", 1)[1].strip()
             if _SM_ARCH_RE.fullmatch(arch_part):

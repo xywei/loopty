@@ -444,6 +444,13 @@ def test_roofline_profile_extensibility_and_arch_linkage() -> None:
     assert resolve_hardware_profile("sm_100a").name == "blackwell_gpu"
     assert resolve_hardware_profile("sm_120a").name == "blackwell_gpu"
 
+    # DeviceProfile.preset also stays consistent via declarative _PROFILE_ALIASES.
+    from loopty.perf.cost_model import DeviceProfile
+
+    assert DeviceProfile.preset("sm_90a").name == "hopper_gpu"
+    assert DeviceProfile.preset("sm_100a").name == "blackwell_gpu"
+    assert DeviceProfile.preset("sm_120a").name == "blackwell_gpu"
+
     # Registering a custom HardwareProfile + custom CudaArchSpec wires end-to-end.
     rubin_profile = replace(
         HARDWARE_PROFILES["blackwell_gpu"],
