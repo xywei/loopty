@@ -1198,14 +1198,10 @@ def _refuse_compiled_fallback_if_options_dropped(
         dropped.append("certify=True")
     if minimum_proof is not None:
         dropped.append(f"minimum_proof={minimum_proof!r}")
-    if openmp is not None:
-        dropped.append(f"openmp={openmp!r}")
-    if native is False:
-        dropped.append("native=False")
+    if openmp is True:
+        dropped.append("openmp=True")
     if opt_level != 3:
         dropped.append(f"opt_level={opt_level!r}")
-    if cache is False:
-        dropped.append("cache=False")
     if extra_flags:
         dropped.append(f"extra_flags={tuple(extra_flags)!r}")
     if explicit_cc is not None:

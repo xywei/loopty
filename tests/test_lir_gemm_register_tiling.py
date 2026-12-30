@@ -182,11 +182,11 @@ class TestGenericLIRRegisterTiling:
         assert "const double *__restrict__ a" in c_src
         assert "const double *__restrict__ b" in c_src
         assert "double *__restrict__ c" in c_src
-        assert "double __reg_0_0_0 =" in c_src
-        assert "double __reg_0_3_11 =" in c_src
-        assert "__reg_0_3_11 +=" in c_src
-        assert "const double __sh_0_0_0 =" in c_src
-        assert "const double __row_0_0_3 =" in c_src
+        assert "double v_reg_0_0_0 =" in c_src
+        assert "double v_reg_0_3_11 =" in c_src
+        assert "v_reg_0_3_11 +=" in c_src
+        assert "const double v_sh_0_0_0 =" in c_src
+        assert "const double v_row_0_0_3 =" in c_src
         assert "#pragma omp parallel for" in c_src
 
         # Restrict toggle works through both emit_c and LIRTargetAdapter.
@@ -213,8 +213,8 @@ class TestGenericLIRRegisterTiling:
 
         # Private B-panel allocated (64 * 12 = 768) and read inside micro-kernel.
         assert "double b_panel[768];" in c_src
-        assert "const double __sh_0_0_0 = b_panel[" in c_src
-        assert "double __reg_0_3_11 =" in c_src
+        assert "const double v_sh_0_0_0 = b_panel[" in c_src
+        assert "double v_reg_0_3_11 =" in c_src
         assert "double *__restrict__ c" in c_src
 
         fn = sched.compile_c(backend="lir")
@@ -264,8 +264,8 @@ class TestGenericLIRRegisterTiling:
         lir = lower_schedule_to_lir(sched)
         assert verify_lir(lir) == []
         c_src = emit_c(lir)
-        assert "double __reg_0_0_0 =" in c_src
-        assert "double __reg_0_3_7 =" in c_src
+        assert "double v_reg_0_0_0 =" in c_src
+        assert "double v_reg_0_3_7 =" in c_src
 
         fn = sched.compile_c(backend="lir")
         rng = np.random.default_rng(303)
@@ -306,7 +306,7 @@ class TestGenericLIRRegisterTiling:
             .simd(_k_gemm_nt.j.inner)
         )
         c_nt = emit_c(lower_schedule_to_lir(s_nt))
-        assert "double __reg_0_3_7 =" in c_nt
+        assert "double v_reg_0_3_7 =" in c_nt
         fn_nt = s_nt.compile_c(backend="lir")
         rng = np.random.default_rng(404)
         a = rng.standard_normal((21, 19))
@@ -342,7 +342,7 @@ class TestGenericLIRRegisterTiling:
             .simd(_k_scaled_gemm.j.inner)
         )
         c_sc = emit_c(lower_schedule_to_lir(s_sc))
-        assert "double __reg_0_3_7 =" in c_sc
+        assert "double v_reg_0_3_7 =" in c_sc
         fn_sc = s_sc.compile_c(backend="lir")
         b = rng.standard_normal((19, 29))
         c2 = np.full((21, 29), np.nan)
@@ -407,7 +407,8 @@ class TestOptimizeLIRSoundnessGuards:
         assert verify_lir(k) == []
         opt = optimize_lir(k)
         assert verify_lir(opt) == []
-        assert "__reg_" not in emit_c(opt)
+        c_opt = emit_c(opt)
+        assert "__reg_" not in c_opt and "v_reg_" not in c_opt
 
     def test_refuses_promotion_on_non_injective_target_indices(self) -> None:
         # c[0, j] ignores i -> colliding writes across i must NOT be promoted.
@@ -459,7 +460,8 @@ class TestOptimizeLIRSoundnessGuards:
         assert verify_lir(k) == []
         opt = optimize_lir(k)
         assert verify_lir(opt) == []
-        assert "__reg_" not in emit_c(opt)
+        c_opt = emit_c(opt)
+        assert "__reg_" not in c_opt and "v_reg_" not in c_opt
 
 
 # ---------------------------------------------------------------------------
@@ -484,7 +486,7 @@ def test_3lvl_4x12_gemm_live_lean_l2_certified_and_lir_compiled() -> None:
     lir = lower_schedule_to_lir(sched, certify=True)
     assert verify_lir(lir) == []
     c_src = emit_c(lir)
-    assert "double __reg_0_3_11 =" in c_src
+    assert "double v_reg_0_3_11 =" in c_src
 
     fn = sched.compile_c(backend="lir")
     rng = np.random.default_rng(505)
@@ -603,7 +605,7 @@ opt = optimize_lir(kern)
 assert verify_lir(opt) == []
 c_src = emit_c(opt)
 assert "*__restrict__ c" in c_src
-assert "double __reg_0_3_11 =" in c_src
+assert "double v_reg_0_3_11 =" in c_src
 assert "loopy" not in sys.modules
 
 src_path = Path({str(tmp_path)!r}) / "zero_loopy_reg_gemm.c"
