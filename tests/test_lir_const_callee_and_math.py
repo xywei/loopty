@@ -40,6 +40,7 @@ from loopty import (
     dims,
     kernel,
     local_scratch,
+    scratch,
     waive,
 )
 from loopty.backends.lir_emitters import (
@@ -932,3 +933,53 @@ def test_ragged_split_peel_parallel_privatizes_scalar_temp() -> None:
     expected = np.ones((7, 8), dtype=np.float64)
     expected[:, [1, 3, 5, 6]] = 0.0
     np.testing.assert_array_equal(out, expected)
+
+
+# ---------------------------------------------------------------------------
+# 10. RuntimeBoundsChecker._check_concrete with Rows + UndecidedFact (#978)
+# ---------------------------------------------------------------------------
+
+
+def test_runtime_bounds_checker_accepts_rows_with_undecided_fact() -> None:
+    """Exact #978 reproducer: StageBundle + Rows + UndecidedFact runs cleanly."""
+    (n,) = dims("n")
+    row = Ragged("row")
+
+    @kernel
+    def rows_undecided_repro(
+        cols: Arr[Fin[n], row, Fin[n]],  # noqa: F821
+        x: Arr[Fin[n], Real],  # noqa: F821
+        out: Arr[Fin[n], Real],  # noqa: F821
+        *,
+        cap: Const[int] = 16,
+    ):
+        if n <= cap:
+            buf = scratch((cap,), dtype=Real)
+            for i0 in x.dom:
+                buf[i0] = x[i0]
+            for i in cols.dom:
+                out[i] = 0.0
+                for j in cols.dom[i]:
+                    c = cols[i, j]
+                    if c < cap:
+                        out[i] += buf[c]
+
+    with waive(
+        "in-bounds:rows_undecided_repro__cap_16:S3:read:buf[cols[i, j]]",
+        reason="guarded",
+    ):
+        b = StageBundle(
+            {"f": Schedule(rows_undecided_repro.specialize(cap=16), target="c")},
+            name="repro_rows_undecided",
+            openmp=False,
+            cache=False,
+        ).compile()
+
+    cols = Rows(
+        np.array([0, 1, 1, 0], dtype=np.int32),
+        offsets=np.array([0, 2, 4], dtype=np.int64),
+    )
+    x = np.array([10.0, 20.0], dtype=np.float64)
+    out = np.zeros(2, dtype=np.float64)
+    b["f"].bind(cols=cols, x=x, out=out)()
+    np.testing.assert_allclose(out, [30.0, 30.0])
