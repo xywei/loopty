@@ -140,11 +140,14 @@ class Schedule(
         source: Any = None,
         target: str = "c",
         strict_soundness: bool | None = None,
+        origin_schedule: Schedule | None = None,
+        waivers: dict[str, str] | None = None,
     ) -> Schedule:
         """Construct an LIR-backed unified ``Schedule`` (zero ``loopy``)."""
         inst = object.__new__(cls)
         inst._pipeline = None
         inst._lir_schedule = lir_schedule
+        inst._origin_schedule = origin_schedule
         inst._source = lir_schedule.kernel if source is None else source
         inst._first_source = inst._source
         inst._target = _normalize_target_name(target)
@@ -153,7 +156,7 @@ class Schedule(
             None if strict_soundness is None else bool(strict_soundness)
         )
         inst._preset_report = lir_schedule.preset
-        inst._waivers = {}
+        inst._waivers = dict(waivers) if waivers else {}
         inst._ftz_mode = getattr(lir_schedule, "_ftz_mode", "off")
         inst._ftz_enabled = bool(getattr(lir_schedule, "_ftz_enabled", False))
         return inst
@@ -191,6 +194,7 @@ class Schedule(
             if kernel._is_lir_backed():
                 self._pipeline = None
                 self._lir_schedule = kernel._lir_schedule
+                self._origin_schedule = getattr(kernel, "_origin_schedule", None)
                 self._source = kernel._source
                 self._first_source = kernel._first_source
                 self._target = _normalize_target_name(target or kernel._target)
@@ -242,6 +246,7 @@ class Schedule(
         if isinstance(kernel, LIRSchedule):
             self._pipeline = None
             self._lir_schedule = kernel
+            self._origin_schedule = None
             self._source = kernel.kernel
             self._first_source = self._source
             self._target = _normalize_target_name(target)
@@ -256,6 +261,7 @@ class Schedule(
             lir_sched = LIRSchedule(kernel)
             self._pipeline = None
             self._lir_schedule = lir_sched
+            self._origin_schedule = None
             self._source = kernel
             self._first_source = kernel
             self._target = _normalize_target_name(target)
@@ -273,6 +279,7 @@ class Schedule(
             lir_sched = LIRSchedule(lowered.kernel, _callees=lowered.callees)
             self._pipeline = None
             self._lir_schedule = lir_sched
+            self._origin_schedule = None
             self._source = kernel
             self._first_source = kernel
             self._target = _normalize_target_name(target)

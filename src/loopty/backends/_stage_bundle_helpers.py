@@ -600,6 +600,7 @@ class _PreparedStageEntry:
     ftz_enabled: bool = False
     inner_contract_report: Any = None
     entry_check_artifact: Any = None
+    bounds_checker: Any = None
     # For "foreign":
     foreign_spec: ForeignFunc | None = None
     foreign_wrapper_meta: tuple[Any, ...] | None = None
@@ -636,7 +637,9 @@ def _prepare_lir_entry(
     static_inputs: frozenset[str] = frozenset()
     written_names: frozenset[str] = frozenset()
     evidence: tuple[str, ...] = ()
-    ftz_enabled: bool = bool(getattr(raw, "ftz_enabled", False))
+    ftz_enabled: bool = False
+    bounds_checker: Any = None
+    ftz_enabled = bool(getattr(raw, "ftz_enabled", False))
 
     cls_name = type(raw).__name__
 
@@ -681,29 +684,79 @@ def _prepare_lir_entry(
             )
     # Case 4: Schedule (polyhedral or LIR-backed)
     elif cls_name == "Schedule":
+        from loopty.backends._runtime_bounds import build_runtime_bounds_checker
+        from loopty.backends.lir_lower import (
+            _check_schedule_soundness,
+            resolve_origin_schedule,
+        )
+        from loopty.verify.decided import basis_of
+
         lir_sched = getattr(raw, "_lir_schedule", None)
         if lir_sched is not None and isinstance(
             getattr(lir_sched, "kernel", None), LIRKernel
         ):
+            origin_sched = resolve_origin_schedule(raw)
+            if origin_sched is not None and check_soundness:
+                from loopty.schedule.schedule import _SKIP_LOOPY_BUILDABLE_CTX
+
+                _skip_tok = _SKIP_LOOPY_BUILDABLE_CTX.set(True)
+                try:
+                    _check_schedule_soundness(
+                        origin_sched,
+                        checked_by_calls=False,
+                        strict_soundness=None,
+                        minimum_proof=None,
+                        certify=False,
+                    )
+                    sb_basis = basis_of(origin_sched)
+                finally:
+                    _SKIP_LOOPY_BUILDABLE_CTX.reset(_skip_tok)
+                bounds_checker = build_runtime_bounds_checker(origin_sched, sb_basis)
+            else:
+                bounds_checker = None
             lir_knl = lir_sched.kernel
             callees = tuple(getattr(lir_sched, "callees", ()))
             evidence = tuple(getattr(lir_sched, "evidence", ("structural-checked",)))
-            src_knl = getattr(raw, "_kernel", None)
-            if src_knl is not None and hasattr(src_knl, "fn"):
-                const_fn = getattr(src_knl, "_effective_const_values", None)
-                if callable(const_fn):
-                    const_values = dict(const_fn())
-                sig = inspect.signature(src_knl.fn)
-                user_param_names = tuple(
-                    nm for nm in sig.parameters if nm not in const_values
+            if origin_sched is not None:
+                term_obj = getattr(origin_sched, "_term", None)
+                if term_obj is not None:
+                    from loopty.ir.size_conditions import assumed as _assumed_conds
+
+                    orig_assumptions = tuple(
+                        getattr(origin_sched, "_assumptions", ()) or ()
+                    )
+                    size_conditions = tuple(_assumed_conds(term_obj, orig_assumptions))
+                    user_param_names = tuple(term_obj.param_names)
+                else:
+                    user_param_names = tuple(p.name for p in lir_knl.params)
+                contract, static_inputs, written_names = _build_term_contract(
+                    origin_sched,
+                    static_inputs=None,
+                    checking_once=None,
+                    auto_check_once=False,
                 )
             else:
-                user_param_names = tuple(p.name for p in lir_knl.params)
+                src_knl = getattr(raw, "_kernel", None)
+                if src_knl is not None and hasattr(src_knl, "fn"):
+                    const_fn = getattr(src_knl, "_effective_const_values", None)
+                    if callable(const_fn):
+                        const_values = dict(const_fn())
+                    sig = inspect.signature(src_knl.fn)
+                    user_param_names = tuple(
+                        nm for nm in sig.parameters if nm not in const_values
+                    )
+                else:
+                    user_param_names = tuple(p.name for p in lir_knl.params)
         else:
             lir_knl = lower_schedule_to_lir(
                 raw,
                 check_soundness=check_soundness,
                 checked_by_calls=False,
+            )
+            bounds_checker = (
+                build_runtime_bounds_checker(raw, basis_of(raw))
+                if check_soundness
+                else None
             )
             term_obj = getattr(raw, "_term", None) or getattr(raw, "term", None)
             raw_size_conds = tuple(getattr(raw, "_size_conditions", ()) or ())
@@ -831,6 +884,7 @@ def _prepare_lir_entry(
         ftz_enabled=ftz_enabled,
         inner_contract_report=inner_report,
         entry_check_artifact=ec_art,
+        bounds_checker=bounds_checker,
     )
 
 

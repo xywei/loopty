@@ -67,6 +67,7 @@ class NativeCKernel(_NativeCInvocationMixin):
         wide_indices: frozenset[str] = frozenset(),
         entry_check_artifact: Any = None,
         max_layout_entries: int = 64,
+        bounds_checker: Any = None,
     ) -> None:
         #: What the kernel requires of its sizes, and what its schedule assumed;
         #: no default, so that no way of making a kernel can leave it out.
@@ -98,6 +99,7 @@ class NativeCKernel(_NativeCInvocationMixin):
         self._c_fn = c_fn
         self._contract = contract
         self._check_contract = bool(check_contract)
+        self._bounds_checker = bounds_checker
         self._scratch_pool = (
             scratch_pool if scratch_pool is not None else HostScratchPool()
         )
@@ -373,6 +375,7 @@ class NativeCKernel(_NativeCInvocationMixin):
             if (
                 self._call_plan._fast_plan is not None
                 and not self._call_plan._has_once_value_checks
+                and self._bounds_checker is None
             )
             else None
         )
@@ -443,6 +446,7 @@ class NativeCKernel(_NativeCInvocationMixin):
             wide_indices=self._wide_indices,
             entry_check_artifact=self._entry_check_artifact,
             max_layout_entries=self._max_layout_entries,
+            bounds_checker=self._bounds_checker,
         )
         clone.basis = self.basis
         clone._unit = self._unit
@@ -779,6 +783,7 @@ class NativeCKernel(_NativeCInvocationMixin):
             bound_buffers,
             tuple(keepalive),
             plan_bound=plan_bound,
+            bound_kwargs=dict(merged) if self._bounds_checker is not None else None,
         )
 
     def __call__(self, *args: Any, **kwargs: Any) -> None:

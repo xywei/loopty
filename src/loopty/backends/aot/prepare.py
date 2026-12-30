@@ -357,9 +357,14 @@ def _prepare_kernel(
         else default_verify_readback
     )
 
-    # Unwrap LIRSchedule or LIR-backed Schedule so AOT bundles kernel + callees
-    # without touching Schedule.kernel (which lazily initializes loopy).
+    # Preserve originating polyhedral Schedule before unwrapping LIRSchedule.
+    from loopty.backends.lir_lower import (
+        _check_schedule_soundness,
+        resolve_origin_schedule,
+    )
+
     src_obj = spec.source
+    origin_sched = resolve_origin_schedule(src_obj, strict_soundness=eff_strict)
     if getattr(src_obj, "_lir_schedule", None) is not None:
         src_obj = src_obj._lir_schedule
     callees: tuple[LIRKernel, ...] = ()
@@ -373,7 +378,28 @@ def _prepare_kernel(
 
     # 1. Soundness-gated zero-loopy lowering (S2 check_basis + ISL proof_gate +
     #    optional L2 Lean Schedule.certify() + verify_lir).
-    lir_kernel, lean_proved = _lower_schedule_to_lir_with_cert(
+    origin_lean_proved = False
+    if origin_sched is not None and isinstance(src_for_lower, LIRKernel):
+        from loopty.schedule.schedule import _SKIP_LOOPY_BUILDABLE_CTX
+
+        _skip_tok = _SKIP_LOOPY_BUILDABLE_CTX.set(True)
+        try:
+            origin_lean_proved = _check_schedule_soundness(
+                origin_sched,
+                checked_by_calls=False,
+                strict_soundness=eff_strict,
+                minimum_proof=eff_min_proof,
+                certify=eff_certify,
+            )
+        finally:
+            _SKIP_LOOPY_BUILDABLE_CTX.reset(_skip_tok)
+    elif eff_certify and isinstance(src_for_lower, LIRKernel):
+        raise TypeError(
+            f"certify=True requires a Schedule with .certify(); "
+            f"got {type(spec.source).__name__}"
+        )
+
+    lir_kernel, lir_lean_proved = _lower_schedule_to_lir_with_cert(
         src_for_lower,
         check_soundness=True,
         checked_by_calls=False,
@@ -381,6 +407,7 @@ def _prepare_kernel(
         minimum_proof=eff_min_proof,
         certify=eff_certify,
     )
+    lean_proved = bool(origin_lean_proved or lir_lean_proved)
     if spec.name is not None:
         lir_kernel = _rename_lir_kernel(lir_kernel, spec.name)
         errs = verify_lir(lir_kernel)
@@ -389,13 +416,18 @@ def _prepare_kernel(
                 f"Renamed LIR kernel {lir_kernel.name!r} failed verify_lir: {errs}"
             )
 
+    soundness_src = (
+        origin_sched
+        if (origin_sched is not None and isinstance(src_for_lower, LIRKernel))
+        else src_for_lower
+    )
     (
         s2_checked,
         s2_undecided_cnt,
         s2_waived,
         isl_decided_cnt,
         isl_refuted_cnt,
-    ) = _collect_soundness_metrics(src_for_lower, strict_soundness=eff_strict)
+    ) = _collect_soundness_metrics(soundness_src, strict_soundness=eff_strict)
 
     if isl_refuted_cnt != 0:
         raise AOTVerificationError(
@@ -451,8 +483,8 @@ def _prepare_kernel(
     if eff_readback:
         from loopty.verify.c_readback import verify_c_readback
 
-        rb_orig_term = getattr(src_for_lower, "_term", None)
-        rb_schedule = src_for_lower if rb_orig_term is not None else None
+        rb_orig_term = getattr(soundness_src, "_term", None)
+        rb_schedule = soundness_src if rb_orig_term is not None else None
 
         if target == "c":
             report = verify_c_readback(
@@ -579,14 +611,22 @@ def _prepare_kernel(
     # 5. Generate companion freestanding C99/WASM entry-check function.
     from loopty.backends.entry_check import build_entry_check_lir
 
-    ec_term = getattr(src_for_lower, "_term", None) or getattr(
-        src_for_lower, "term", None
+    ec_term = getattr(soundness_src, "_term", None) or getattr(
+        soundness_src, "term", None
     )
     ec_term_params = dict(ec_term.params) if ec_term is not None else {}
     ec_written = frozenset(
         p.name for p in lir_kernel.params if p.is_buffer and not p.readonly
     )
-    ec_size_conds = tuple(getattr(src_for_lower, "_size_conditions", ()) or ())
+    ec_raw_sc = getattr(soundness_src, "_size_conditions", None)
+    if ec_raw_sc:
+        ec_size_conds = tuple(ec_raw_sc)
+    elif ec_term is not None and hasattr(soundness_src, "assumptions"):
+        from loopty.ir.size_conditions import assumed as _assumed_size_conds
+
+        ec_size_conds = tuple(_assumed_size_conds(ec_term, soundness_src.assumptions))
+    else:
+        ec_size_conds = ()
     ec_art_c = build_entry_check_lir(
         lir_kernel.name,
         lir_kernel,

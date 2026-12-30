@@ -32,7 +32,10 @@ if TYPE_CHECKING:
 
 __all__ = [
     "LIRScheduleSpec",
+    "build_schedule_aot",
+    "compile_lir_backed_schedule",
     "lower_schedule_to_lir",
+    "resolve_origin_schedule",
 ]
 
 
@@ -75,7 +78,7 @@ def _check_schedule_soundness(
     Returns ``True`` iff ``certify=True`` and Lean actually executed and
     certified at least one transformation step.
     """
-    from loopty.verify.decided import check_basis, known_facts
+    from loopty.verify.decided import check_basis, known_facts, refuse_refuted_basis
 
     basis = check_basis(
         schedule,
@@ -84,18 +87,7 @@ def _check_schedule_soundness(
     )
     from lanky.ledger import Status
 
-    refuted_open = [f for f in basis.open if f.status is Status.REFUTED]
-    if refuted_open:
-        first = refuted_open[0]
-        kind_note = (
-            "out-of-bounds array access"
-            if first.kind == "in-bounds"
-            else first.kind
-        )
-        raise ValueError(
-            f"Refused LIR lowering for {basis.name!r}: {kind_note} "
-            f"({first.statement}; {first.id})"
-        )
+    refuse_refuted_basis(basis, context="LIR lowering")
 
     if hasattr(schedule, "facts") and callable(schedule.facts):
         from loopty.ir.term import Term
@@ -311,3 +303,219 @@ def lower_schedule_to_lir(
         certify=certify,
     )
     return lir_kernel
+
+
+def resolve_origin_schedule(
+    sched: Any,
+    *,
+    strict_soundness: bool | None = None,
+) -> Any | None:
+    """Return the originating polyhedral ``Schedule`` with merged waivers/strictness."""
+    origin = getattr(sched, "_origin_schedule", None)
+    if origin is None:
+        return None
+    eff_strict = strict_soundness
+    if eff_strict is None:
+        eff_strict = getattr(sched, "_strict_soundness", None)
+    if eff_strict is None:
+        eff_strict = getattr(origin, "_strict_soundness", None)
+    own_waivers = getattr(sched, "_waivers", None) or {}
+    origin_waivers = getattr(origin, "_waivers", None) or {}
+    merged_waivers = {**origin_waivers, **own_waivers}
+    if (
+        merged_waivers == dict(origin_waivers)
+        and getattr(origin, "_strict_soundness", None) == eff_strict
+    ):
+        return origin
+    cloned = origin._clone()
+    cloned._waivers = merged_waivers
+    cloned._strict_soundness = eff_strict
+    return cloned
+
+
+def build_schedule_aot(
+    sched: Any,
+    *,
+    kernel_name: str,
+    target: str | None,
+    hints: Mapping[str, Any],
+    overrides: Mapping[str, Any],
+    openmp: bool,
+    native: bool | None,
+    opt_level: int,
+    extra_flags: Any,
+    explicit_cc: str | None,
+    verify_readback: Any,
+    certify: bool,
+    strict_soundness: bool | None,
+) -> Any:
+    """Shared AOT library builder for plain and LIR-backed ``Schedule.compile()``."""
+    import tempfile
+    from pathlib import Path
+
+    from loopty.backends.aot import AOTKernelSpec, build_library
+
+    aot_target = hints.get("aot_target") or (
+        "wasm" if target == "aot_wasm" else "native"
+    )
+    builder_target = "wasm" if aot_target == "wasm" else "c"
+    lib_name = overrides.get("lib_name") or hints.get("lib_name") or kernel_name
+    out_dir = overrides.get("output_dir") or hints.get("output_dir")
+    if out_dir is None:
+        out_dir = Path(tempfile.mkdtemp(prefix=f"loopty_aot_{lib_name}_"))
+    arena_bytes = (
+        overrides.get("arena_bytes")
+        if "arena_bytes" in overrides
+        else hints.get("arena_bytes")
+    )
+    ext_mods = overrides.get("external_modules") or hints.get("external_modules") or ()
+    spec = AOTKernelSpec(
+        source=sched,
+        name=kernel_name,
+        strict_soundness=strict_soundness,
+        certify=certify,
+        verify_readback=verify_readback,
+    )
+    build_kw: dict[str, Any] = {
+        "name": lib_name,
+        "target": builder_target,
+        "openmp": False if builder_target == "wasm" else openmp,
+        "march_native": True if native is None else bool(native),
+        "opt_level": opt_level,
+        "extra_flags": extra_flags,
+        "explicit_cc": explicit_cc,
+        "verify_readback": verify_readback,
+        "certify": certify,
+        "strict_soundness": strict_soundness,
+    }
+    if arena_bytes is not None:
+        build_kw["arena_bytes"] = int(arena_bytes)
+    if ext_mods:
+        build_kw["external_modules"] = ext_mods
+    return build_library([spec], out_dir, **build_kw)
+
+
+def compile_lir_backed_schedule(
+    sched: Any,
+    *,
+    target: str | None = None,
+    preset: Any = None,
+    cache: bool = True,
+    backend: str | None = None,
+    openmp: bool | None = None,
+    native: bool | None = True,
+    opt_level: int = 3,
+    extra_flags: Any = (),
+    explicit_cc: str | None = None,
+    certify: bool = False,
+    verify_readback: Any = None,
+    static_inputs: Any = (),
+    checking_once: Any = (),
+    auto_check_once: bool = False,
+    strict_soundness: bool | None = None,
+    preset_overrides: Mapping[str, Any] = (),  # type: ignore[assignment]
+) -> Any:
+    """Compile an LIR-backed ``Schedule`` while enforcing full soundness & evidence."""
+    overrides = dict(preset_overrides) if preset_overrides else {}
+    eff_target = target or "c"
+    if eff_target not in ("c", "native", "aot_native", "aot_wasm"):
+        raise ValueError(
+            f"compile(target={eff_target!r}): expected 'c', 'aot_native', or 'aot_wasm'"
+        )
+
+    lir_sched = sched._lir_schedule
+    eff_preset = preset
+    if eff_target in ("aot_native", "aot_wasm") and eff_preset is None:
+        eff_preset = eff_target
+    if eff_preset is not None:
+        ov = dict(overrides)
+        if openmp is not None:
+            ov["openmp"] = openmp
+        if certify:
+            ov["certify"] = True
+        if verify_readback is not None:
+            ov["verify_readback"] = verify_readback
+        if strict_soundness is not None:
+            ov["strict_soundness"] = strict_soundness
+        lir_sched = lir_sched.apply_preset(eff_preset, **ov)
+        sched = sched._wrap_lir_schedule(lir_sched)
+
+    preset_report = getattr(lir_sched, "preset", None) or getattr(
+        sched, "_preset_report", None
+    )
+    hints = (
+        dict(preset_report.compile_hints)
+        if preset_report is not None and hasattr(preset_report, "compile_hints")
+        else {}
+    )
+    eff_backend = backend or hints.get("backend")
+    if eff_backend not in (None, "lir", "loopy", "aot"):
+        raise ValueError(
+            f"compile(backend={eff_backend!r}): expected 'lir', 'loopy', 'aot', or None"
+        )
+    if eff_backend == "loopy":
+        raise ValueError(
+            "compile(backend='loopy') cannot compile a schedule lowered to LIR; "
+            "use backend='lir' or backend=None"
+        )
+
+    eff_openmp = (
+        bool(openmp) if openmp is not None else bool(hints.get("openmp", False))
+    )
+    eff_certify = bool(certify or hints.get("certify", False))
+    eff_readback: Any = (
+        verify_readback
+        if verify_readback is not None
+        else (
+            hints.get("verify_readback", False) if preset_report is not None else False
+        )
+    )
+    origin_sched = resolve_origin_schedule(sched, strict_soundness=strict_soundness)
+    eff_strict = (
+        strict_soundness
+        if strict_soundness is not None
+        else hints.get(
+            "strict_soundness",
+            getattr(sched, "_strict_soundness", None)
+            if getattr(sched, "_strict_soundness", None) is not None
+            else getattr(origin_sched, "_strict_soundness", None),
+        )
+    )
+
+    if eff_backend == "aot" or eff_target in ("aot_native", "aot_wasm"):
+        return build_schedule_aot(
+            sched,
+            kernel_name=lir_sched.kernel.name,
+            target=eff_target,
+            hints=hints,
+            overrides=overrides,
+            openmp=eff_openmp,
+            native=native,
+            opt_level=opt_level,
+            extra_flags=extra_flags,
+            explicit_cc=explicit_cc,
+            verify_readback=eff_readback,
+            certify=eff_certify,
+            strict_soundness=eff_strict,
+        )
+
+    from loopty.backends.c_cache import compile_lir_c_cached
+
+    return compile_lir_c_cached(
+        sched,
+        cache=cache,
+        openmp=eff_openmp,
+        native=True if native is None else bool(native),
+        opt_level=opt_level,
+        extra_flags=extra_flags,
+        explicit_cc=explicit_cc,
+        optimize=False,
+        check_soundness=True,
+        strict_soundness=eff_strict,
+        certify=eff_certify,
+        verify_readback=eff_readback,
+        static_inputs=static_inputs,
+        checking_once=checking_once,
+        auto_check_once=auto_check_once,
+        preset_record=preset_report,
+    )

@@ -835,6 +835,7 @@ class CachedLIRCKernel(_CachedCKernelMixin):
         plain_readback_report: Any = None,
         preset: Any = None,
         callees: tuple[Any, ...] = (),
+        bounds_checker: Any = None,
     ) -> None:
         self.name = name
         self.lir_kernel = lir_kernel
@@ -862,6 +863,7 @@ class CachedLIRCKernel(_CachedCKernelMixin):
         self._size_conditions = tuple(size_conditions)
         self._const_values = dict(const_values or {})
         self._entry_check_artifact = entry_check_artifact
+        self._bounds_checker = bounds_checker
         self.call_count: int = 0
 
         # Configure ctypes argtypes & restype from LIR params.
@@ -940,6 +942,7 @@ class CachedLIRCKernel(_CachedCKernelMixin):
             if (
                 self._call_plan._fast_plan is not None
                 and not self._call_plan._has_once_value_checks
+                and self._bounds_checker is None
             )
             else None
         )
@@ -982,6 +985,7 @@ class CachedLIRCKernel(_CachedCKernelMixin):
             plain_readback_report=self.plain_readback_report,
             preset=self.preset,
             callees=self.callees,
+            bounds_checker=self._bounds_checker,
         )
 
 
@@ -1041,7 +1045,11 @@ def compile_lir_c_cached(
     yet supported by :func:`~loopty.backends.lir_lower.lower_schedule_to_lir`
     so callers can transparently fall back to lazy ``LoopyBackend``.
     """
-    from loopty.backends.lir_lower import _lower_schedule_to_lir_with_cert
+    from loopty.backends.lir_lower import (
+        _check_schedule_soundness,
+        _lower_schedule_to_lir_with_cert,
+        resolve_origin_schedule,
+    )
     from loopty.ir.lir import LIRKernel, emit_c, optimize_lir, verify_lir
 
     evidence: list[str] = []
@@ -1052,7 +1060,9 @@ def compile_lir_c_cached(
     contract: Any = None
     static_set: frozenset[str] = frozenset()
     written: frozenset[str] = frozenset()
-    # Unwrap unified LIR-backed Schedule to its underlying LIRSchedule.
+    # Preserve originating polyhedral Schedule (obligations, waivers, strictness)
+    # before unwrapping a unified LIR-backed Schedule to its LIRSchedule.
+    origin_sched = resolve_origin_schedule(target, strict_soundness=strict_soundness)
     if getattr(target, "_lir_schedule", None) is not None:
         target = target._lir_schedule
 
@@ -1106,9 +1116,14 @@ def compile_lir_c_cached(
             raise LIRCFallbackNeeded(str(exc)) from exc
         except Exception as exc:
             # Check exact soundness exception types first.
-            from loopty.verify.decided import UndecidedBuild, basis_of
+            from loopty.verify.decided import (
+                UndecidedBuild,
+                basis_of,
+                refuse_refuted_basis,
+            )
 
             if isinstance(exc, UndecidedBuild):
+                refuse_refuted_basis(exc.basis, context="LIR lowering")
                 if not basis_of(target, checked_by_calls=True).open:
                     raise LIRCFallbackNeeded(
                         "runtime-checked in-bounds facts require Compiled fallback"
@@ -1151,6 +1166,30 @@ def compile_lir_c_cached(
         term_params = dict(term.params)
     elif hasattr(target, "kernel") and isinstance(target.kernel, LIRKernel):
         # LIRSchedule instance (duck-typed so we stay decoupled).
+        if origin_sched is not None and check_soundness:
+            from loopty.schedule.schedule import _SKIP_LOOPY_BUILDABLE_CTX
+            from loopty.verify.decided import basis_of
+
+            _skip_tok = _SKIP_LOOPY_BUILDABLE_CTX.set(True)
+            try:
+                lean_proved = _check_schedule_soundness(
+                    origin_sched,
+                    checked_by_calls=False,
+                    strict_soundness=strict_soundness,
+                    minimum_proof=minimum_proof,
+                    certify=certify,
+                )
+                basis = basis_of(origin_sched)
+            finally:
+                _SKIP_LOOPY_BUILDABLE_CTX.reset(_skip_tok)
+            evidence.append("ISL-decided")
+            if certify and lean_proved:
+                evidence.append("Lean-proved")
+        elif certify:
+            raise TypeError(
+                "certify=True requires a Schedule with .certify(); "
+                f"got {type(target).__name__} with no originating Schedule"
+            )
         lir_kernel = target.kernel
         callees = tuple(getattr(target, "callees", ()))
         for rec in getattr(target, "history", ()):
@@ -1159,11 +1198,31 @@ def compile_lir_c_cached(
                 evidence.append(ev)
         if not evidence:
             evidence.append("structural-checked")
-        user_param_names = tuple(p.name for p in lir_kernel.params)
-        written = frozenset(
-            p.name for p in lir_kernel.params if p.is_buffer and not p.readonly
-        )
+        if origin_sched is not None:
+            try:
+                contract, static_set, written = _build_lir_contract(
+                    origin_sched,
+                    static_inputs=static_inputs,
+                    checking_once=checking_once,
+                    auto_check_once=auto_check_once,
+                )
+            except LIRCFallbackNeeded:
+                written = frozenset(
+                    p.name for p in lir_kernel.params if p.is_buffer and not p.readonly
+                )
+            term_params = dict(origin_sched._term.params)
+            user_param_names = tuple(origin_sched._term.param_names)
+        else:
+            user_param_names = tuple(p.name for p in lir_kernel.params)
+            written = frozenset(
+                p.name for p in lir_kernel.params if p.is_buffer and not p.readonly
+            )
     elif isinstance(target, LIRKernel):
+        if certify:
+            raise TypeError(
+                "certify=True requires a Schedule with .certify(); "
+                f"got {type(target).__name__}"
+            )
         errors = verify_lir(target)
         if errors:
             raise ValueError(
@@ -1209,8 +1268,9 @@ def compile_lir_c_cached(
     if verify_readback:
         from loopty.verify.c_readback import verify_c_readback
 
-        rb_orig_term = target._term if is_schedule else None
-        rb_schedule = target if is_schedule else None
+        rb_sched_src = target if is_schedule else origin_sched
+        rb_orig_term = rb_sched_src._term if rb_sched_src is not None else None
+        rb_schedule = rb_sched_src
         readback_report = verify_c_readback(
             lir_kernel,
             c_source,
@@ -1264,9 +1324,18 @@ def compile_lir_c_cached(
 
     size_conditions: tuple[Any, ...] = ()
     const_values: dict[str, Any] = {}
-    if is_schedule:
-        size_conditions = tuple(getattr(target, "_size_conditions", ()) or ())
-        src_obj = getattr(target, "_source", None)
+    meta_sched = target if is_schedule else origin_sched
+    if meta_sched is not None:
+        raw_sc = getattr(meta_sched, "_size_conditions", None)
+        if raw_sc:
+            size_conditions = tuple(raw_sc)
+        elif hasattr(meta_sched, "_term") and hasattr(meta_sched, "assumptions"):
+            from loopty.ir.size_conditions import assumed as _assumed_size_conds
+
+            size_conditions = tuple(
+                _assumed_size_conds(meta_sched._term, meta_sched.assumptions)
+            )
+        src_obj = getattr(meta_sched, "_source", None)
         cv_fn = getattr(src_obj, "_effective_const_values", None)
         if callable(cv_fn):
             const_values = dict(cv_fn() or {})
@@ -1315,6 +1384,10 @@ def compile_lir_c_cached(
         cache=cache,
     )
 
+    from loopty.backends._runtime_bounds import build_runtime_bounds_checker
+
+    bounds_checker = build_runtime_bounds_checker(meta_sched, basis)
+
     return CachedLIRCKernel(
         name=lir_kernel.name,
         lir_kernel=lir_kernel,
@@ -1334,4 +1407,5 @@ def compile_lir_c_cached(
         plain_readback_report=plain_readback_report,
         preset=preset_record,
         callees=callees,
+        bounds_checker=bounds_checker,
     )

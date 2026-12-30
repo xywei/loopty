@@ -437,6 +437,9 @@ class _NativeCInvocationMixin:
                     cond_sizes,
                 )
 
+        if self._bounds_checker is not None and not for_bind:
+            self._bounds_checker.check(self._supplied(kwargs), sizes_map)
+
         c_args: list[Any] = []
         keepalive: list[Any] = []
         bound_arrays: dict[str, Any] = {}

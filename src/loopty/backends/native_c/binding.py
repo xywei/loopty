@@ -385,6 +385,7 @@ class BoundNativeCKernel:
     """
 
     __slots__ = (
+        "_bound_kwargs",
         "_buffers",
         "_c_args",
         "_c_fn",
@@ -402,6 +403,7 @@ class BoundNativeCKernel:
         buffers: list[tuple[Any, ...]],
         keepalive: tuple[Any, ...],
         plan_bound: Any = None,
+        bound_kwargs: Mapping[str, Any] | None = None,
     ) -> None:
         self._kernel = kernel
         self._lib = kernel._lib
@@ -410,9 +412,14 @@ class BoundNativeCKernel:
         self._buffers = [] if plan_bound is not None else buffers
         self._keepalive = keepalive
         self._plan_bound = plan_bound
+        self._bound_kwargs = dict(bound_kwargs) if bound_kwargs is not None else None
         self._fast_bound_call = (
             plan_bound._fast_bound_call
-            if (plan_bound is not None and not plan_bound._has_value_checks)
+            if (
+                plan_bound is not None
+                and not plan_bound._has_value_checks
+                and getattr(kernel, "_bounds_checker", None) is None
+            )
             else None
         )
 
@@ -433,9 +440,24 @@ class BoundNativeCKernel:
             [],
             new_pb._keepalive,
             plan_bound=new_pb,
+            bound_kwargs=(
+                {**self._bound_kwargs, **updates}
+                if self._bound_kwargs is not None
+                else None
+            ),
         )
 
     def __call__(self, **overrides: Any) -> None:
+        bounds_checker = getattr(self._kernel, "_bounds_checker", None)
+        if bounds_checker is not None and self._bound_kwargs is not None:
+            merged_kw = (
+                {**self._bound_kwargs, **overrides} if overrides else self._bound_kwargs
+            )
+            supplied = self._kernel._supplied(merged_kw)
+            from loopty.ir.contract import resolve_sizes
+
+            sizes_map = resolve_sizes(self._kernel._term_params, supplied)
+            bounds_checker.check(supplied, sizes_map)
         if not overrides:
             fast = self._fast_bound_call
             if fast is not None:

@@ -311,6 +311,10 @@ def _unit_of(
         lir_kernel = lower_schedule_to_lir(sched, checked_by_calls=False)
         c_source = emit_c(lir_kernel, openmp=openmp)
     else:
+        from loopty.verify.decided import check_basis, refuse_refuted_basis
+
+        basis = check_basis(sched, checked_by_calls=False)
+        refuse_refuted_basis(basis, context="C compilation")
         c_source = pkg._emit_schedule_c_source(sched, strided=strided)
     ftz_enabled = bool(getattr(sched, "ftz_enabled", False))
     if ftz_enabled:
@@ -558,8 +562,12 @@ def _handle(
         )
     )
 
+    from loopty.backends._runtime_bounds import build_runtime_bounds_checker
     from loopty.ir.size_conditions import assumed
     from loopty.verify.decided import basis_of
+
+    sched_basis = basis_of(sched)
+    bounds_checker = build_runtime_bounds_checker(sched, sched_basis)
 
     made = NativeCKernel(
         name=unit.name,
@@ -586,8 +594,9 @@ def _handle(
         unused_names=(*sched.term.sizes, *(name for name, _ in sched.term.temporaries)),
         wide_indices=wide_indices,
         entry_check_artifact=unit.entry_check_artifact,
+        bounds_checker=bounds_checker,
     )
-    made.basis = basis_of(sched)
+    made.basis = sched_basis
     if getattr(sched, "ftz_enabled", False):
         made.evidence = (*made.evidence, "fp_relaxed")
     made._unit = unit
@@ -816,7 +825,9 @@ def compile_kernel(
 
 #: What a later process finds for itself: the library, its function, and the
 #: contract, which is kept by its types.
-_FOUND_AGAIN = frozenset({"so_path", "lib", "c_fn", "contract", "scratch_pool"})
+_FOUND_AGAIN = frozenset(
+    {"so_path", "lib", "c_fn", "contract", "scratch_pool", "bounds_checker"}
+)
 
 
 def _part(kernel: NativeCKernel, name: str) -> Any:
@@ -836,13 +847,21 @@ def _check_basis_again(kernel: NativeCKernel) -> Basis | None:
     """What a kernel checked earlier rests on, said or refused as a build would."""
     if kernel.basis is None:
         return None
-    from loopty.verify.decided import check_kept_basis
+    from loopty.verify.decided import check_kept_basis, refuse_refuted_basis
 
-    return check_kept_basis(kernel.basis)
+    basis = check_kept_basis(kernel.basis)
+    refuse_refuted_basis(basis, context="C compilation")
+    return basis
 
 
 def _keep(entry: str, kernel: NativeCKernel) -> bool:
     """Keep what a later process needs to call ``kernel``; whether it was kept."""
+    bc = getattr(kernel, "_bounds_checker", None)
+    serialized_bc: Any = None
+    if bc is not None:
+        serialized_bc = bc.serialize_fast()
+        if serialized_bc is None:
+            return False
     from loopty.backends import build_cache
     from loopty.backends.disk_cache import get_native_lib, put_checked_kernel
     from loopty.verify.decided import kept_basis
@@ -864,6 +883,7 @@ def _keep(entry: str, kernel: NativeCKernel) -> bool:
             "library": (library.stem, _digest_of(library)),
             "symbol": kernel._c_fn.__name__,
             "basis": None if kernel.basis is None else kept_basis(kernel.basis),
+            "fast_bounds_checks": serialized_bc,
         }
         data = _pickled(values)
         # A type that does not come back as it was is not kept.
@@ -907,6 +927,12 @@ def _load_kept(entry: str) -> NativeCKernel | None:
         stem, digest = values.pop("library")
         types_and_once = values.pop("contract")
         basis = values.pop("basis")
+        serialized_bc = values.pop("fast_bounds_checks", None)
+        bounds_checker = None
+        if serialized_bc is not None:
+            from loopty.backends._runtime_bounds import RuntimeBoundsChecker
+
+            bounds_checker = RuntimeBoundsChecker.from_serialized_fast(serialized_bc)
         library = get_native_lib(stem, suffix=_SHARED_LIB_SUFFIX)
         if library is None:
             return None
@@ -926,7 +952,12 @@ def _load_kept(entry: str) -> NativeCKernel | None:
 
             contract = CallContract(types_and_once[0], once=types_and_once[1])
         kernel = NativeCKernel(
-            **values, so_path=library, lib=lib, c_fn=c_fn, contract=contract
+            **values,
+            so_path=library,
+            lib=lib,
+            c_fn=c_fn,
+            contract=contract,
+            bounds_checker=bounds_checker,
         )
     except Exception:  # noqa: BLE001 - an entry not read back is checked again
         return None

@@ -63,11 +63,14 @@ class _ScheduleAssumptionsMixin:
 
         Returns a new schedule with the waiver attached so that builds and
         reports (``compiled().basis``, ``compile_c().basis``, ``basis_of(sched)``)
-        record the accepted fact and its ``reason`` explicitly.
+        record the accepted fact and its ``reason`` explicitly. Refuted facts
+        have a proved counterexample and cannot be waived.
         """
+        from loopty.verify.decided import refuse_refuted_waiver
         from loopty.verify.decided import waive as _validate_waive
 
         _validate_waive(name, reason=reason)
+        refuse_refuted_waiver(self, name)
         other = self._clone()
         other._waivers = {**getattr(self, "_waivers", {}), name: reason}
         return other

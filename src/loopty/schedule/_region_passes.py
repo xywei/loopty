@@ -365,11 +365,20 @@ class _ScheduleRegionMixin:
 
     def _wrap_lir_schedule(self, lir_sched: Any) -> Any:
         cls = type(self)
+        origin_sched = getattr(self, "_origin_schedule", None)
+        if (
+            origin_sched is None
+            and not self._is_lir_backed()
+            and hasattr(self, "_term")
+        ):
+            origin_sched = self
         return cls._from_lir_schedule(
             lir_sched,
             source=getattr(self, "_source", lir_sched.kernel),
             target=getattr(self, "_target", "c"),
             strict_soundness=getattr(self, "_strict_soundness", None),
+            origin_schedule=origin_sched,
+            waivers=getattr(self, "_waivers", None),
         )
 
     @property
@@ -630,9 +639,15 @@ class _ScheduleRegionMixin:
 
     def to_aot_spec(self, **kwargs: Any) -> Any:
         """Package this schedule as an :class:`AOTKernelSpec`."""
-        if self._is_lir_backed():
-            return self._lir_schedule.to_aot_spec(**kwargs)
         aot_mod = importlib.import_module("loopty.backends.aot")
+        if self._is_lir_backed():
+            if getattr(self, "_origin_schedule", None) is not None:
+                return aot_mod.AOTKernelSpec(
+                    source=self,
+                    name=kwargs.pop("name", None) or self._lir_schedule.kernel.name,
+                    **kwargs,
+                )
+            return self._lir_schedule.to_aot_spec(**kwargs)
         return aot_mod.AOTKernelSpec(
             source=self,
             name=kwargs.pop("name", None) or self._term.name,
@@ -675,28 +690,21 @@ class _ScheduleRegionMixin:
 
         Delegates directly to :func:`loopty.aot.build_library`.
         """
-        if self._is_lir_backed():
-            return self._lir_schedule.build_aot(
-                name=name,
-                output_dir=output_dir,
-                target=target,
-                external_modules=external_modules,
-                openmp=openmp,
-                arena_bytes=arena_bytes,
-                verify_readback=verify_readback,
-                **kwargs,
-            )
         aot_mod = importlib.import_module("loopty.backends.aot")
-        lib_name = name or self._term.name
+        kernel_name = (
+            self._lir_schedule.kernel.name if self._is_lir_backed() else self._term.name
+        )
+        lib_name = name or kernel_name
         aot_target = "c" if target in ("native", "c") else target
+        eff_strict = (
+            strict_soundness
+            if strict_soundness is not None
+            else getattr(self, "_strict_soundness", None)
+        )
         spec = aot_mod.AOTKernelSpec(
             source=self,
-            name=self._term.name,
-            strict_soundness=(
-                strict_soundness
-                if strict_soundness is not None
-                else getattr(self, "_strict_soundness", None)
-            ),
+            name=kernel_name,
+            strict_soundness=eff_strict,
             minimum_proof=minimum_proof,
             certify=certify,
             verify_readback=verify_readback,
@@ -710,7 +718,7 @@ class _ScheduleRegionMixin:
             arena_bytes=arena_bytes,
             verify_readback=verify_readback,
             certify=certify,
-            strict_soundness=strict_soundness,
+            strict_soundness=eff_strict,
             minimum_proof=minimum_proof,
             external_modules=external_modules,
             **kwargs,
