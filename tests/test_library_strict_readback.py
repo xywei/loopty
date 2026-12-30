@@ -76,11 +76,10 @@ _LOOPY_READBACK_KNOWN_EXCLUDED: frozenset[str] = frozenset(
     }
 )
 
-# Kernels that LIRTarget cannot lower yet (8 of 85: non-constant RightShift
-# and unregistered `loopty_rint`).
+# Kernels that LIRTarget cannot lower yet (7 of 85: non-constant RightShift
+# and unregistered `loopty_rint` / narrow-int index coercions).
 _LIR_UNSUPPORTED_LOWERING: frozenset[str] = frozenset(
     {
-        "_bit_reversal_indices_kernel",
         "_bit_reversal_permute_kernel",
         "_bitrev_load_complex_kernel",
         "_ewald_1d_gaussian_kernel",
@@ -91,12 +90,11 @@ _LIR_UNSUPPORTED_LOWERING: frozenset[str] = frozenset(
     }
 )
 
-# Genuine strict-readback refusals caught on LIR C99 (20 of 85):
-# - 10 exact-output float kernels missing `#pragma STDC FP_CONTRACT OFF` in LIR
-# - 5 unsigned-64 floor-div lowered via signed `loopty_floordiv_i64`
+# Genuine strict-readback refusals caught on LIR C99 (17 of 85):
+# - 12 exact-output kernels missing `#pragma STDC FP_CONTRACT OFF` in LIR
 # - 3 int-to-float rounding reorderings `(double)x + 1.0` vs `(double)(x + 1)`
-# - 1 non-C99 helper `loopty_clz` (`_sobol_gray_recurrence_kernel`)
-# - 1 non-affine fallback guard mismatch (`_radix2_stage_kernel`)
+# - 1 narrowed subscript / non-C99 helper (`_sobol_gray_recurrence_kernel`)
+# - 1 non-affine fallback cast mismatch (`_radix2_stage_kernel`)
 _LIR_STRICT_KNOWN_REFUSALS: frozenset[str] = frozenset(
     {
         "_branchless_bsearch_le_kernel",
@@ -105,9 +103,6 @@ _LIR_STRICT_KNOWN_REFUSALS: frozenset[str] = frozenset(
         "_filon_clenshaw_curtis_kernel",
         "_graf_2d_multipole_kernel",
         "_levin_collocation_kernel",
-        "_montgomery_from_domain_kernel",
-        "_montgomery_mul_kernel",
-        "_montgomery_to_domain_kernel",
         "_philox2x32_counter_kernel",
         "_radix2_stage_kernel",
         "_schulten_gordon_wigner3j_kernel",
@@ -548,8 +543,8 @@ def test_shipped_library_corpus_size_ratchet() -> None:
     assert len(_SHIPPED_KERNELS) >= 85, (
         f"Expected >= 85 shipped library kernels, discovered {len(_SHIPPED_KERNELS)}"
     )
-    assert len(_LIR_STRICT_KERNELS) >= 57, (
-        f"Expected >= 57 LIR strict-readback library kernels, "
+    assert len(_LIR_STRICT_KERNELS) >= 61, (
+        f"Expected >= 61 LIR strict-readback library kernels, "
         f"found {len(_LIR_STRICT_KERNELS)}"
     )
 

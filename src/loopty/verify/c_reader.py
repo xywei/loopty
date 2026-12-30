@@ -301,6 +301,57 @@ _HELPERS: tuple[tuple[str, str, str], ...] = (
           return a > b ? a : b; }}"""),
 )
 
+#: Mapping from canonical LIR scalar names to ``c_reader`` NumPy-style names.
+_LIR_SCALAR_TO_KIND: dict[str, str] = {
+    "i8": "int8",
+    "i16": "int16",
+    "i32": "int32",
+    "i64": "int64",
+    "u8": "uint8",
+    "u16": "uint16",
+    "u32": "uint32",
+    "u64": "uint64",
+    "f32": "float32",
+    "f64": "float64",
+}
+
+#: LIR canonical helpers recognized word-for-word when ``allow_lir_syntax=True``.
+#: Excludes hex-constant helpers (``popcount``/``clz``) outside ``_tokens``.
+_LIR_HELPER_PREFIXES: tuple[str, ...] = (
+    "loopty_floordiv_",
+    "loopty_mod_",
+    "loopty_min_",
+    "loopty_max_",
+    "loopty_abs_",
+    "loopty_lshift_",
+    "loopty_rshift_",
+)
+
+
+def _lir_canonical_helper_spec(
+    name: str,
+) -> tuple[str, str, int, str] | None:
+    """Return ``(op, kind, arity, source)`` for a canonical LIR C99 helper."""
+    if not name.startswith(_LIR_HELPER_PREFIXES):
+        return None
+    from loopty.verify.c_readback.lexer import (
+        _CANONICAL_HELPER_SOURCES,
+        _HELPER_BINARY_OPS,
+        _HELPER_UNARY_OPS,
+    )
+
+    source = _CANONICAL_HELPER_SOURCES.get(name)
+    if source is None:
+        return None
+    if name in _HELPER_BINARY_OPS:
+        op, sc = _HELPER_BINARY_OPS[name]
+        return ("mod" if op == "%" else op), _LIR_SCALAR_TO_KIND[sc], 2, source
+    if name in _HELPER_UNARY_OPS:
+        op, sc = _HELPER_UNARY_OPS[name]
+        return op, _LIR_SCALAR_TO_KIND[sc], 1, source
+    return None
+
+
 #: The macros loopy defines its floor division with, for a positive divisor.
 _FLOOR_DIV_MACROS = """
 #define LOOPY_CALL_WITH_INTEGER_TYPES(MACRO_NAME) \
@@ -596,6 +647,11 @@ class _Parser:
             parts = match.groupdict()
             base = _BASES.get(parts.get("k", ""), "")
             if found == _words(text.format(name=name, base=base, b=parts.get("b"))):
+                self.helpers.add(name)
+                return
+        if self.allow_lir_syntax:
+            lir_spec = _lir_canonical_helper_spec(name)
+            if lir_spec is not None and found == _words(lir_spec[3]):
                 self.helpers.add(name)
                 return
         raise self.fail(f"the helper function {name} is not one the reader knows", line)
@@ -927,6 +983,7 @@ class _Parser:
         kinds = {
             "": ("int32", "int64"), "l": ("int64",), "ll": ("int64",),
             "u": ("uint32", "uint64"), "ul": ("uint64",), "lu": ("uint64",),
+            "ull": ("uint64",), "llu": ("uint64",),
         }.get(suffix, ())
         for kind in kinds:
             if int(digits) <= RANGES[kind][1]:
@@ -972,6 +1029,29 @@ class _Parser:
         return Call(gives, plain, tuple(convert(arg, takes) for arg in args))
 
     def helped(self, name: str, args: Sequence[Expr], line: int) -> Expr:
+        if self.allow_lir_syntax:
+            lir_spec = _lir_canonical_helper_spec(name)
+            if lir_spec is not None:
+                op, kind, arity, _ = lir_spec
+                if len(args) != arity:
+                    raise self.fail(f"{name} of {len(args)} arguments", line)
+                if arity == 1:
+                    return Call(kind, op, (convert(args[0], kind),))
+                lhs = convert(args[0], kind)
+                raw_rhs = args[1]
+                if (
+                    op in ("<<", ">>")
+                    and isinstance(raw_rhs, Cast)
+                    and raw_rhs.type == "uint64"
+                    and raw_rhs.arg.type == kind
+                ):
+                    raw_rhs = raw_rhs.arg
+                rhs = convert(raw_rhs, kind)
+                if op == "min":
+                    return Choice(kind, binary("<", lhs, rhs), lhs, rhs)
+                if op == "max":
+                    return Choice(kind, binary(">", lhs, rhs), lhs, rhs)
+                return Op(kind, op, (lhs, rhs))
         if len(args) != 2:
             raise self.fail(f"{name} of {len(args)} arguments", line)
         if name.startswith("loopy_floor_div_pos_b_"):

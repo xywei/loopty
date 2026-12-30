@@ -49,19 +49,31 @@ from .analysis import (
     _poly_add as _poly_add,
 )
 from .analysis import (
+    _poly_add_const as _poly_add_const,
+)
+from .analysis import (
     _poly_const as _poly_const,
 )
 from .analysis import (
     _poly_mul as _poly_mul,
 )
 from .analysis import (
+    _poly_sub as _poly_sub,
+)
+from .analysis import (
     _poly_var as _poly_var,
+)
+from .analysis import (
+    _poly_vars as _poly_vars,
+)
+from .analysis import (
+    _remap_poly as _remap_poly,
+)
+from .canonicalize import (
+    _unwrap_exact_cast as _unwrap_exact_cast,
 )
 from .checker import (
     _LIRReadbackChecker as _LIRReadbackChecker,
-)
-from .checker import (
-    _unwrap_exact_cast as _unwrap_exact_cast,
 )
 from .lexer import (
     _ALLOWED_INCLUDES as _ALLOWED_INCLUDES,
@@ -113,6 +125,12 @@ from .parser import (
 )
 from .parser import (
     parse_c99_kernel as parse_c99_kernel,
+)
+from .reporting import (
+    MismatchCollector as MismatchCollector,
+)
+from .reporting import (
+    MismatchEntry as MismatchEntry,
 )
 from .types import (
     _ALL_CHECKED_PROPERTIES as _ALL_CHECKED_PROPERTIES,

@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from loopty.ir.lir import (
     LIRAlloc,
@@ -84,6 +84,33 @@ def _poly_mul(a: _Poly, b: _Poly) -> _Poly:
             else:
                 out[key] = nv
     return out
+
+
+def _poly_sub(a: _Poly, b: _Poly) -> _Poly:
+    return _poly_add(a, b, sign=-1)
+
+
+def _poly_add_const(p: _Poly, c: int) -> _Poly:
+    return _poly_add(p, _poly_const(c), sign=1)
+
+
+def _poly_vars(p: _Poly) -> set[str]:
+    vs: set[str] = set()
+    for mono in p:
+        vs.update(mono)
+    return vs
+
+
+def _remap_poly(
+    poly: _Poly | None, c_names: Mapping[str, str] | None
+) -> _Poly | None:
+    if poly is None or not c_names:
+        return poly
+    remapped: _Poly = {}
+    for mono, coeff in poly.items():
+        key = tuple(sorted(c_names.get(v, v) for v in mono))
+        remapped[key] = remapped.get(key, 0) + coeff
+    return {k: v for k, v in remapped.items() if v != 0}
 
 
 def _lir_to_int_poly(expr: LIRExpr) -> _Poly | None:
