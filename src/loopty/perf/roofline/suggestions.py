@@ -10,6 +10,7 @@ from typing import Any
 
 import numpy as np
 
+from loopty.backends.cuda.arch import resolve_cuda_arch
 from loopty.perf.roofline.analysis import (
     _access_footprint_elements,
     _array_shape_elements,
@@ -151,9 +152,8 @@ def _accepted_mma_tile(
         starts = [("sched", given), (f"Schedule(kernel, target={target!r})", None)]
     else:
         # A name of its own: "cuda" alone would look for a device here.
-        target = {"hopper_gpu": "cuda:sm_90a", "blackwell_gpu": "cuda:sm_100a"}.get(
-            hw.name, "cuda:sm_80"
-        )
+        arch = hw.cuda_arch or "sm_80"
+        target = f"cuda:{resolve_cuda_arch(arch).arch}"
         starts = [(f"Schedule(kernel, target={target!r})", None)]
     m, n, k = (8, 8, 4) if is_f64 else (16, 16, 16)
     options: dict[str, Any] = {"m": m, "n": n, "k": k}
@@ -249,7 +249,7 @@ def suggest_optimizations(
         1.5 if isa_c.best_eligible_pipe == "tensor_fp64" else 2.0
     ):
         c0, gap = contractions[0], isa_c.pipe_gap_ratio
-        meta = {
+        meta: dict[str, Any] = {
             "stmt_id": c0.stmt_id,
             "pipe_gap": gap,
             "best_pipe": isa_c.best_eligible_pipe,
@@ -289,6 +289,34 @@ def suggest_optimizations(
             is_f64 = isa_c.best_eligible_pipe == "tensor_fp64"
             em_tf = isa_c.emitted_pipe_peak_gflops / 1e3
             best_tf = isa_c.best_eligible_pipe_peak_gflops / 1e3
+            tc_label = "FP64 DMMA" if is_f64 else "Tensor Core"
+            sched_raw_target = (
+                getattr(sched, "_raw_target", "") if sched is not None else ""
+            )
+            eff_arch = (
+                sched_raw_target.split(":", 1)[1]
+                if isinstance(sched_raw_target, str)
+                and sched_raw_target.startswith("cuda:")
+                else hw.cuda_arch
+            )
+            if eff_arch:
+                arch_spec = resolve_cuda_arch(eff_arch)
+                meta["cuda_arch"] = arch_spec.arch
+                meta["cuda_family"] = arch_spec.family
+                meta["tensor_core_families"] = arch_spec.tensor_core_families
+                if is_f64:
+                    meta["recommended_tc_isa"] = "dmma"
+                elif arch_spec.supports("tcgen05"):
+                    tc_label = "Blackwell tcgen05/TMEM Tensor Core"
+                    meta["recommended_tc_isa"] = "tcgen05"
+                elif arch_spec.supports("wgmma"):
+                    tc_label = "Hopper wgmma Tensor Core"
+                    meta["recommended_tc_isa"] = "wgmma"
+                elif arch_spec.supports("mma_sync"):
+                    tc_label = "mma_sync Tensor Core"
+                    meta["recommended_tc_isa"] = "mma_sync"
+                else:
+                    meta["recommended_tc_isa"] = "wmma"
             opps.append(
                 OptimizationOpportunity(
                     "contraction_pipe",
@@ -303,7 +331,7 @@ def suggest_optimizations(
                     f"2D {'FP64 ' if is_f64 else ''}contraction {c0.out_array} += "
                     f"{c0.lhs_array} * {c0.rhs_array} runs on "
                     f"'{isa_c.emitted_pipe}' ({em_tf:.1f} TFLOP/s) vs "
-                    f"{'FP64 DMMA' if is_f64 else 'Tensor Core'} peak "
+                    f"{tc_label} peak "
                     f"({best_tf:.1f} TFLOP/s, ~{gap:.1f}x headroom).",
                     tile,
                     1,

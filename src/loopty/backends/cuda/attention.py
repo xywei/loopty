@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from loopty.backends.cuda._ptx_common import attention_mask_bounds, resolve_half_dtype
+from loopty.backends.cuda.arch import resolve_cuda_arch
 
 __all__ = [
     "_classify_fused_attention_domain",
@@ -585,8 +586,15 @@ def lower_cuda_fused_wmma_stages(
         raise ValueError("lower_cuda_fused_wmma_stages requires target='cuda'")
     t_unit = sched._code
     arch = getattr(t_unit.target, "arch", "sm_80")
+    arch_spec = resolve_cuda_arch(arch)
+    arch_spec.require("wmma", context="lower_cuda_fused_wmma_stages")
+    half_spec = resolve_half_dtype(dtype, context="WMMA")
+    arch_spec.require(
+        "bf16" if half_spec.name == "bfloat16" else "fp16",
+        context=f"lower_cuda_fused_wmma_stages ({half_spec.name})",
+    )
     check_wmma_contract(
-        m=16, n=16, k=16, dtype=dtype, arch=arch, acc_dtype=np.float32
+        m=16, n=16, k=16, dtype=dtype, arch=arch_spec.arch, acc_dtype=np.float32
     )
     non_deriv_refuted = [
         f

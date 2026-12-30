@@ -12,6 +12,8 @@ from typing import Any
 
 import numpy as np
 
+from loopty.backends.cuda.arch import resolve_cuda_arch
+
 __all__ = ["fp64_dmma_gemm_schedule"]
 
 
@@ -38,10 +40,23 @@ def fp64_dmma_gemm_schedule(
     if isinstance(kernel_or_schedule, Schedule):
         sched = kernel_or_schedule
         src = sched._source
+        eff_arch = getattr(getattr(sched, "_code", None), "target", None)
+        resolved_arch = getattr(eff_arch, "arch", None)
     else:
         src = kernel_or_schedule
         eff_target = target or (f"cuda:{arch}" if arch else "cuda")
+        if eff_target.startswith("cuda:"):
+            resolved_arch = eff_target.split(":", 1)[1]
+            resolve_cuda_arch(resolved_arch).require(
+                "dmma", context="fp64_dmma_gemm_schedule"
+            )
+        else:
+            resolved_arch = None
         sched = Schedule(src, target=eff_target)
+    if resolved_arch is not None:
+        resolve_cuda_arch(resolved_arch).require(
+            "dmma", context="fp64_dmma_gemm_schedule"
+        )
 
     term = sched.term
     if output is not None:

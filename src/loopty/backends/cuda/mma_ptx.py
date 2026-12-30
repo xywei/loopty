@@ -25,7 +25,7 @@ from loopty.backends.cuda._ptx_common import (
     reconcile_mask_and_window as _reconcile_mask_and_window,
 )
 from loopty.backends.cuda._template_match import match_attention, match_gemm
-from loopty.backends.cuda.build import parse_cuda_sm as _parse_sm
+from loopty.backends.cuda.arch import resolve_cuda_arch
 from loopty.backends.cuda.swizzle import SwizzleLayout, cp_async_swizzle_preamble
 from loopty.verify.tcb_gate import (
     DomainContractCertificate,
@@ -159,11 +159,9 @@ def emit_fa2_mma_sync_cuda(
         head_dim=head_dim,
     )
 
-    if _parse_sm(arch) < 80:
-        raise ValueError(
-            "fa2_mma_sync requires sm_80 or newer (cp.async + mma.sync.m16n8k16), "
-            f"got {arch!r}"
-        )
+    arch_spec = resolve_cuda_arch(arch)
+    arch_spec.require("cp_async", context="fa2_mma_sync")
+    arch_spec.require("mma_sync", context="fa2_mma_sync")
     validate_in("block_r", block_r, (64, 128))
     validate_in("block_c", block_c, (32, 64))
     validate_in("n_warps", n_warps, (4, 8))
@@ -175,6 +173,10 @@ def emit_fa2_mma_sync_cuda(
     validate_in("stages", stages, (2, 3))
 
     in_spec = resolve_half_dtype(dtype, context="FA2 mma.sync")
+    arch_spec.require(
+        "bf16" if in_spec.name == "bfloat16" else "fp16",
+        context=f"fa2_mma_sync ({in_spec.name})",
+    )
     out_spec = resolve_out_dtype(out_dtype)
 
     swizzle = SwizzleLayout.smem_128b_f16(cols=head_dim)
@@ -579,10 +581,9 @@ def emit_dmma_multiwarp_cuda(
         batched=batched,
     )
 
-    if _parse_sm(arch) < 80:
-        raise ValueError(
-            f"dmma_multiwarp requires sm_80 or newer (FP64 Tensor Cores), got {arch!r}"
-        )
+    arch_spec = resolve_cuda_arch(arch)
+    arch_spec.require("dmma", context="dmma_multiwarp")
+    arch_spec.require("cp_async", context="dmma_multiwarp")
     validate_in("block_k", block_k, (8, 16))
     validate_in("stages", stages, (2, 3))
 

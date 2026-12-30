@@ -17,6 +17,7 @@ from loopty.backends.cuda._ptx_common import (
     validate_in,
 )
 from loopty.backends.cuda._template_match import match_attention
+from loopty.backends.cuda.arch import resolve_cuda_arch
 from loopty.backends.cuda.build import supports_wgmma_arch
 from loopty.backends.cuda.mma_ptx import EmittedCudaKernel, emit_fa2_mma_sync_cuda
 from loopty.backends.cuda.swizzle import SwizzleLayout
@@ -144,13 +145,19 @@ def verify_mbarrier_ring_protocol(
 
 
 def wgmma_ptx_preamble(
-    dtype: str = "float16", *, wait_limit: int | None = None
+    dtype: str = "float16",
+    *,
+    wait_limit: int | None = None,
+    arch: str | None = None,
 ) -> tuple[str, str]:
     """Return ``(key, cuda_source)`` defining Hopper ``sm_90a`` WGMMA & ``mbarrier``.
 
     With ``wait_limit`` a wait at a barrier stops the kernel with an error after so
-    many clock cycles.
+    many clock cycles. When ``arch`` is provided, verifies WGMMA support via
+    :func:`~loopty.backends.cuda.arch.resolve_cuda_arch`.
     """
+    if arch is not None:
+        resolve_cuda_arch(arch).require("wgmma", context="wgmma_ptx_preamble")
     spec = resolve_half_dtype(dtype, context="FA3 WGMMA")
     key = f"06_loopty_sm90a_wgmma_{spec.ptx_tag}"
     d_decl = ", ".join(f"float &d{i}" for i in range(32))
@@ -272,6 +279,7 @@ def emit_fa3_wgmma_cuda(
     kernel_name: str | None = None,
     verify: bool = True,
     wait_limit: int | None = None,
+    allow_fallback: bool = True,
 ) -> EmittedCudaKernel:
     """Emit a Hopper ``sm_90a`` warp-specialized ``WGMMA`` + ``mbarrier`` FA3 kernel.
 
@@ -304,7 +312,15 @@ def emit_fa3_wgmma_cuda(
         raise ValueError(f"WGMMA m64n64k16 FA3 requires block_c=64, got {block_c}")
     validate_in("stages", stages, (2, 3))
 
-    if not supports_wgmma_arch(arch):
+    arch_spec = resolve_cuda_arch(arch)
+    if not arch_spec.supports("wgmma"):
+        if not allow_fallback:
+            arch_spec.require("wgmma", context="emit_fa3_wgmma_cuda")
+        try:
+            arch_spec.require("wgmma", context="emit_fa3_wgmma_cuda")
+            fallback_reason = f"arch={arch!r} does not support sm_90a WGMMA"
+        except ValueError as exc:
+            fallback_reason = str(exc)
         fb = emit_fa2_mma_sync_cuda(
             term_or_sched,
             dtype=dtype,
@@ -316,7 +332,7 @@ def emit_fa3_wgmma_cuda(
             stages=stages,
             mask=eff_mask,
             window=eff_window,
-            arch=arch,
+            arch=arch_spec.arch,
             kernel_name=kernel_name,
             verify=True,
         )
@@ -331,7 +347,7 @@ def emit_fa3_wgmma_cuda(
                 **fb.metadata,
                 "requested_template": "fa3_wgmma",
                 "fallback": "fa2_mma_sync",
-                "fallback_reason": f"arch={arch!r} does not support sm_90a WGMMA",
+                "fallback_reason": fallback_reason,
             },
         )
 
