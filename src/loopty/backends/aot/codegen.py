@@ -18,7 +18,7 @@ from loopty.backends.aot.models import (
     AOTVerificationError,
 )
 from loopty.backends.aot.prepare import _format_c_include, _PreparedKernel
-from loopty.backends.toolchain import C_FLAGS
+from loopty.backends.toolchain import build_flags
 
 # ---------------------------------------------------------------------------
 # C99 Header, Zero-Malloc Arena, Embedded Manifest, and Multi-Kernel Merging
@@ -697,7 +697,7 @@ def _resolve_c_compiler(
     if not (0 <= opt_level <= 3):
         raise ValueError(f"opt_level must be in 0..3, got {opt_level!r}")
 
-    flags: list[str] = ["-std=c99", f"-O{opt_level}", *C_FLAGS]
+    flags: list[str] = ["-std=c99", f"-O{opt_level}", *build_flags(cc)]
     if march_native and caps.supports_march_native:
         flags.append("-march=native")
     omp_enabled = bool(openmp and caps.supports_openmp)
@@ -707,7 +707,7 @@ def _resolve_c_compiler(
         if flag:
             flags.append(str(flag))
 
-    return cc, Path(cc).name, caps.version_tag, tuple(flags), omp_enabled
+    return cc, Path(cc).name, caps.version_tag, tuple(dict.fromkeys(flags)), omp_enabled
 
 
 def _compile_wasm_binary(

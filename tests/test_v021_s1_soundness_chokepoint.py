@@ -465,13 +465,14 @@ class TestScheduleDeriveInvariant:
         # assumptions.py LIR branch, and top-level fresh-kernel factory functions
         # (never modifying an existing Schedule).
         allowed: set[tuple[str, str, str]] = {
-            # Canonical constructors inside Schedule core
+            # Canonical constructors in Schedule core & rewrites choke-point
             ("schedule/core.py", "Schedule._from_internal_pipeline", "object.__new__"),
             ("schedule/core.py", "Schedule._from_lir_schedule", "object.__new__"),
             ("schedule/core.py", "Schedule._rebuild", "type(self)"),
             ("schedule/core.py", "Schedule._derive", "cls._from_lir_schedule"),
             ("schedule/core.py", "Schedule._derive", "cls._from_internal_pipeline"),
             ("schedule/core.py", "Schedule._derive", "object.__new__"),
+            ("rewrites/constructors.py", "_rebuild_with_term", "type(schedule)"),
             # S2-owned file (delegates to _from_lir_schedule which preserves metadata)
             (
                 "schedule/assumptions.py",

@@ -415,7 +415,7 @@ class _ScheduleRewriteMixin:
                 f"leaves, so it comes before the loops; put {put} before {taken[0]}"
             )
 
-    def _derive(
+    def _derive_term(
         self,
         after: Term,
         text: str,
@@ -548,7 +548,7 @@ class _ScheduleRewriteMixin:
             decided=tuple(decided[:1]),
             blocks=blocks,
         )
-        out = self._derive(after, text, recipe, array, step)
+        out = self._derive_term(after, text, recipe, array, step)
         out._blocks = blocks
         out._walk = None
         out._made_by = {blocks.stmt: "split"}
