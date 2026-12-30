@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import numpy as np
@@ -16,6 +16,12 @@ from loopty.backends.compiled.types import (
     _pkg,
     _where,
     on_a_device,
+)
+from loopty.backends.isl_codegen import (
+    CompiledPredicate,
+    compile_bool_expr,
+    compile_int_expr,
+    compile_isl_set_predicate,
 )
 
 
@@ -52,6 +58,384 @@ def _all_domains_empty(term: Any, sizes: Mapping[str, int]) -> bool:
 
 class _CompiledValidationMixin:
     """Layout/argument validation, sizing, heap, refusal, and call-packing methods."""
+
+    def _compile_runtime_checks(self) -> None:
+        """Compile ISL domain/access checks and symbolic size predicates once."""
+        import islpy as isl
+        from lanky.terms import free_variables, render
+
+        from loopty.backends.lower import guarded_on_its_loops
+        from loopty.ir.contract.shapes import _linear
+        from loopty.ir.domain import Union
+        from loopty.ir.expr import VAR_TYPES
+        from loopty.ir.term import ArrType
+        from loopty.ir.visitor import expr_vars
+
+        term = self._term
+
+        # 1. Compile term.size_conditions (require(...)) into Python bytecode.
+        self._compiled_size_conditions: tuple[
+            tuple[Callable[[Mapping[str, int]], bool], frozenset[str], str, str], ...
+        ] = tuple(
+            (
+                compile_bool_expr(
+                    cond.expr,
+                    tuple(sorted(cond.names)),
+                    fn_name=f"_size_cond_{idx}",
+                ),
+                frozenset(cond.names),
+                cond.text,
+                cond.where,
+            )
+            for idx, cond in enumerate(term.size_conditions)
+        )
+
+        # 2. Compile schedule / source assumptions into Python bytecode.
+        raw_assumptions = getattr(self._source, "assumptions", ())
+        compiled_assumptions: list[
+            tuple[Callable[[Mapping[str, int]], bool], frozenset[str], str]
+        ] = []
+        for idx, expr in enumerate(raw_assumptions):
+            names = frozenset(expr_vars(expr))
+            compiled_assumptions.append((
+                compile_bool_expr(
+                    expr,
+                    tuple(sorted(names)),
+                    fn_name=f"_sched_assumed_{idx}",
+                ),
+                names,
+                str(expr),
+            ))
+        self._compiled_assumptions: tuple[
+            tuple[Callable[[Mapping[str, int]], bool], frozenset[str], str], ...
+        ] = tuple(compiled_assumptions)
+
+        # 3. Compile statement non-emptiness predicates (replaces _all_domains_empty).
+        scalars = [name for name, typ in term.params if not isinstance(typ, ArrType)]
+        scalar_names = frozenset(scalars)
+        if not term.stmts:
+            self._compiled_never_empty = False
+            self._compiled_always_empty = True
+            self._compiled_nonempty_preds: tuple[CompiledPredicate, ...] = ()
+        else:
+            preds: list[CompiledPredicate] = []
+            seen_keys: set[tuple[str, bool]] = set()
+            never_empty = False
+            for stmt in term.stmts:
+                dom = (
+                    stmt.loop_domain
+                    if stmt.loop_domain is not None
+                    and guarded_on_its_loops(stmt, scalars)
+                    else stmt.domain
+                )
+                dom_params = dom.params()
+                n_p = int(dom_params.dim(isl.dim_type.param))
+                dom_pnames = {
+                    str(dom_params.get_dim_name(isl.dim_type.param, k))
+                    for k in range(n_p)
+                }
+                all_nonneg = not (dom_pnames & scalar_names)
+                key = (str(dom_params), all_nonneg)
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                pred = compile_isl_set_predicate(
+                    dom_params, non_negative_params=all_nonneg
+                )
+                if pred.is_always_true:
+                    never_empty = True
+                    break
+                if not pred.is_always_false:
+                    preds.append(pred)
+            self._compiled_never_empty = never_empty
+            self._compiled_always_empty = (not never_empty) and (not preds)
+            self._compiled_nonempty_preds = () if never_empty else tuple(preds)
+
+        # 4. Compile temporary fiber & extent checks (when term.temporaries exist).
+        temp_checks: list[tuple[str, tuple[Any, ...], tuple[Any, ...]]] = []
+        if term.temporaries:
+            fibers_by_made: dict[str, list[Any]] = {}
+            for fiber in term.fibers:
+                fibers_by_made.setdefault(fiber.made, []).append(fiber)
+            for tname, typ in term.temporaries:
+                fiber_specs: list[Any] = []
+                for fiber in fibers_by_made.get(tname, ()):
+                    for axis, (index, extent) in enumerate(
+                        zip(fiber.index, fiber.extents, strict=True)
+                    ):
+                        if isinstance(extent, int | np.integer):
+                            fiber_specs.append(
+                                (fiber, axis, index, frozenset(), int(extent), None, "")
+                            )
+                        else:
+                            try:
+                                free = frozenset(free_variables(extent))
+                                fn = compile_int_expr(
+                                    extent,
+                                    tuple(sorted(free)),
+                                    fn_name=f"_fiber_{tname}_{axis}",
+                                )
+                                rendered = render(extent)
+                            except Exception:  # noqa: BLE001
+                                continue
+                            fiber_specs.append(
+                                (fiber, axis, index, free, None, fn, rendered)
+                            )
+                extent_specs: list[Any] = []
+                if isinstance(typ, ArrType):
+                    if typ.domain is None:
+                        extents = [
+                            (f"axis {k}", axis_expr)
+                            for k, axis_expr in enumerate(typ.axes)
+                        ]
+                    else:
+                        domain = typ.domain
+                        pieces = (
+                            domain.pieces if isinstance(domain, Union) else (domain,)
+                        )
+                        extents = [
+                            (f"the bound of {binder}", bound)
+                            for piece in pieces
+                            for binder, bound in getattr(piece, "binders", ())
+                        ]
+                    for what, extent in extents:
+                        if isinstance(extent, int | np.integer):
+                            continue
+                        try:
+                            free = frozenset(free_variables(extent))
+                            if not free:
+                                continue
+                            fn = compile_int_expr(
+                                extent,
+                                tuple(sorted(free)),
+                                fn_name=f"_temp_ext_{tname}",
+                            )
+                            rendered = render(extent)
+                        except Exception:  # noqa: BLE001
+                            continue
+                        extent_specs.append((what, free, fn, rendered))
+                temp_checks.append((tname, tuple(fiber_specs), tuple(extent_specs)))
+        self._compiled_temp_checks: tuple[
+            tuple[str, tuple[Any, ...], tuple[Any, ...]], ...
+        ] = tuple(temp_checks)
+
+        # 5. Compile fast refusal check when probes are empty (zero runtime ISL).
+        self._compiled_refusal_fast: (
+            tuple[int, tuple[CompiledPredicate, ...]] | None
+        ) = None
+        if not term.calls and not term.evaluations:
+            try:
+                from loopty.ir.library import _VERSION
+                from loopty.verify.refusal import walk_of
+
+                walk_ = walk_of(term)
+                if (
+                    not term.condition_spans
+                    and not term.subscript_spans
+                    and term.access_check_sizes is not None
+                ):
+                    has_stmt_probes = False
+                    for pos in range(len(term.stmts)):
+                        units, store = walk_.statement(pos)
+                        if units or store is not None:
+                            has_stmt_probes = True
+                            break
+                    if not has_stmt_probes:
+                        outside_preds = tuple(
+                            compile_isl_set_predicate(
+                                outside, non_negative_params=False
+                            )
+                            for outside in term.access_check_sizes
+                        )
+                        if not any(p.is_fallback for p in outside_preds):
+                            self._compiled_refusal_fast = (
+                                int(_VERSION[0]),
+                                outside_preds,
+                            )
+            except Exception:  # noqa: BLE001 - safe fallback to full walk
+                self._compiled_refusal_fast = None
+
+        # 6. Precompile size resolution for dense-only kernels (zero lanky.evaluate).
+        has_special = any(
+            isinstance(typ, ArrType) and (typ.domain is not None or any(typ.ragged))
+            for _name, typ in term.params
+        )
+        if has_special:
+            self._compiled_size_spec: (
+                tuple[tuple[Any, ...], tuple[Any, ...]] | None
+            ) = None
+        else:
+            pass1: list[tuple[str, bool, int, str]] = []
+            linear_axes: list[tuple[str, int, str, int, int]] = []
+            for pname, typ in term.params:
+                if not isinstance(typ, ArrType):
+                    pass1.append((pname, True, -1, pname))
+                    continue
+                for axis_idx, size_expr in enumerate(typ.axes):
+                    if isinstance(size_expr, VAR_TYPES):
+                        pass1.append((pname, False, axis_idx, str(size_expr.name)))
+                    elif not isinstance(size_expr, int | np.integer):
+                        try:
+                            free = free_variables(size_expr)
+                            if len(free) != 1 or not _linear(size_expr):
+                                continue
+                            (vname,) = free
+                            fn = compile_int_expr(
+                                size_expr, (vname,), fn_name=f"_axis_{pname}_{axis_idx}"
+                            )
+                            offset = int(fn({vname: 0}))
+                            slope = int(fn({vname: 1})) - offset
+                        except Exception:  # noqa: BLE001
+                            continue
+                        if slope != 0:
+                            linear_axes.append((pname, axis_idx, vname, offset, slope))
+            self._compiled_size_spec = (tuple(pass1), tuple(linear_axes))
+
+    def _resolve_sizes_fast(self, supplied: Mapping[str, Any]) -> dict[str, int]:
+        """Resolve call sizes using precompiled axis/scalar specs when available."""
+        spec = getattr(self, "_compiled_size_spec", None)
+        if spec is None:
+            from loopty.ir.contract import resolve_sizes
+
+            return resolve_sizes(self._plan.types, supplied)
+        from loopty.ir.arr import Arr
+
+        pass1, linear_axes = spec
+        sizes: dict[str, int] = {}
+        shapes: dict[str, tuple[int, ...] | None] = {}
+
+        def _shape_of(pname: str) -> tuple[int, ...] | None:
+            if pname in shapes:
+                return shapes[pname]
+            val = supplied.get(pname)
+            if val is None:
+                shp: tuple[int, ...] | None = None
+            elif isinstance(val, Arr):
+                shp = tuple(int(s) for s in val.numpy().shape)
+            elif hasattr(val, "shape"):
+                shp = tuple(int(s) for s in val.shape)
+            else:
+                shp = None
+            shapes[pname] = shp
+            return shp
+
+        for pname, is_scalar, axis_idx, var_name in pass1:
+            if var_name in sizes:
+                continue
+            if is_scalar:
+                val = supplied.get(pname)
+                if isinstance(val, int | np.integer) and not isinstance(val, bool):
+                    sizes[var_name] = int(val)
+            else:
+                shp = _shape_of(pname)
+                if shp is not None and axis_idx < len(shp):
+                    sizes[var_name] = shp[axis_idx]
+
+        for pname, axis_idx, var_name, offset, slope in linear_axes:
+            if var_name in sizes:
+                continue
+            shp = _shape_of(pname)
+            if shp is not None and axis_idx < len(shp):
+                diff = shp[axis_idx] - offset
+                if diff % slope == 0:
+                    solved = diff // slope
+                    if solved >= 0:
+                        sizes[var_name] = solved
+        return sizes
+
+    def _check_compiled_assumptions(self, sizes: Mapping[str, int]) -> None:
+        """Check ``term.size_conditions`` and ``source.assumptions`` via bytecode."""
+        term_name = self._term.name
+        for pred, names, text, where in self._compiled_size_conditions:
+            if not names.issubset(sizes):
+                missing = sorted(names - set(sizes))
+                raise ValueError(
+                    f"{term_name} needs {text}, and the arguments do not say what "
+                    f"{', '.join(missing)} is, so it cannot be checked"
+                )
+            if not pred(sizes):
+                at = f" ({where})" if where else ""
+                given = ", ".join(
+                    f"{size} = {int(sizes[size])}" for size in sorted(names)
+                )
+                here = f", and this call has {given}" if given else ""
+                raise ValueError(f"{term_name} needs {text}{at}{here}")
+
+        for pred, names, expr_str in self._compiled_assumptions:
+            if not names.issubset(sizes):
+                missing = sorted(names - set(sizes))
+                raise ValueError(
+                    f"{self._source!r} assumes {expr_str} of its sizes, and "
+                    f"{', '.join(missing)} is not read off the arguments, so the "
+                    "assumption cannot be checked"
+                )
+            if not pred(sizes):
+                at = ", ".join(f"{name} = {sizes[name]}" for name in sorted(names))
+                raise ValueError(
+                    f"{self._source!r} assumes {expr_str} of its sizes, and here "
+                    f"{at}: its casts were checked, and its code generated, where "
+                    "the assumption holds"
+                )
+
+    def _check_compiled_temporaries(self, sizes: Mapping[str, int]) -> None:
+        """Validate temporary fibers and extents via compiled bytecode."""
+        for tname, fiber_specs, extent_specs in self._compiled_temp_checks:
+            for fiber, axis, index, free, const_val, fn, rendered in fiber_specs:
+                if const_val is not None:
+                    value: int | None = const_val
+                else:
+                    if not free.issubset(sizes):
+                        continue
+                    try:
+                        value = int(fn(sizes))
+                    except Exception:  # noqa: BLE001
+                        continue
+                if index < value:
+                    continue
+                at = ", ".join(f"{size} = {sizes[size]}" for size in sorted(free))
+                length = f"{rendered}, which is {value} at {at}" if free else f"{value}"
+                raise IndexError(
+                    f"the program makes {fiber.made} at {fiber.where} with "
+                    f"{fiber.spelled}.size, and axis {axis} of {fiber.array} has "
+                    f"no index {index}: its length is {length}. Natively "
+                    f"{fiber.spelled} raises IndexError when the program makes "
+                    f"{fiber.made}, and so does the compiled run"
+                )
+            for what, free, fn, rendered in extent_specs:
+                if not free.issubset(sizes):
+                    continue
+                try:
+                    value = int(fn(sizes))
+                except Exception:  # noqa: BLE001
+                    continue
+                if value < 0:
+                    at = ", ".join(f"{size} = {sizes[size]}" for size in sorted(free))
+                    raise ValueError(
+                        f"the program makes {tname} with {what} of length "
+                        f"{rendered}, which is {value} at {at}: natively "
+                        "numpy refuses a negative length when the program makes it, "
+                        "and so is the compiled run"
+                    )
+
+    def _is_empty_launch(self, sizes: Mapping[str, int]) -> bool:
+        """Return True when every statement's domain is empty at ``sizes``."""
+        if getattr(self, "_compiled_never_empty", False):
+            return False
+        if getattr(self, "_compiled_always_empty", False):
+            return True
+        preds = getattr(self, "_compiled_nonempty_preds", None)
+        if preds is None:
+            return _all_domains_empty(self._term, sizes)
+        needs_fallback = False
+        for pred in preds:
+            if pred.is_fallback or not pred.param_names.issubset(sizes):
+                needs_fallback = True
+                continue
+            if pred(sizes):
+                return False
+        if needs_fallback:
+            return _all_domains_empty(self._term, sizes)
+        return True
 
     def _layout_key(
         self, supplied: Mapping[str, Any]
@@ -427,39 +811,50 @@ class _CompiledValidationMixin:
         queue: Any,
     ) -> dict[str, Any]:
         from loopty.backends.executor import (
-            _check_assumptions,
             _declared_layouts,
             _off_the_stack,
         )
-        from loopty.ir.contract import made_extents, made_fibers
         from loopty.verify.isl_reading import declining
         from loopty.verify.refusal import NeedsHostValues, refuse_where_native_does
 
         term, lowering = self._term, self._lowering
-        _check_assumptions(self._source, term, supplied)
-        fibers: dict[str, list[Any]] = {}
-        for fiber in term.fibers:
-            fibers.setdefault(fiber.made, []).append(fiber)
-        for name, typ in term.temporaries:
-            made_fibers(fibers.get(name, ()), sizes)
-            made_extents(((name, typ),), sizes)
-        with declining():
-            try:
-                refused = refuse_where_native_does(
-                    term, supplied, kernel=self._kernel, lowering=lowering,
-                    values=False,
-                )
-            except NeedsHostValues as needs:
-                refused = _NEEDS_VALUES
-                replayed_for = str(needs.args[0]) if needs.args else term.name
-                replayed_because = needs.args[1] if len(needs.args) > 1 else None
+        self._check_compiled_assumptions(sizes)
+        if term.temporaries:
+            self._check_compiled_temporaries(sizes)
+        refused: Any = None
+        replayed_for = term.name
+        replayed_because: Any = None
+        need_full_refusal = True
+        fast_refusal = getattr(self, "_compiled_refusal_fast", None)
+        if fast_refusal is not None:
+            from loopty.ir.library import _VERSION
+
+            ver, outside_preds = fast_refusal
+            if _VERSION[0] == ver:
+                if not outside_preds:
+                    need_full_refusal = False
+                elif all(
+                    p.param_names.issubset(sizes) for p in outside_preds
+                ) and not any(p(sizes) for p in outside_preds):
+                    need_full_refusal = False
+        if need_full_refusal:
+            with declining():
+                try:
+                    refused = refuse_where_native_does(
+                        term, supplied, kernel=self._kernel, lowering=lowering,
+                        values=False,
+                    )
+                except NeedsHostValues as needs:
+                    refused = _NEEDS_VALUES
+                    replayed_for = str(needs.args[0]) if needs.args else term.name
+                    replayed_because = needs.args[1] if len(needs.args) > 1 else None
         if refused is not None and refused is not _NEEDS_VALUES:
             # A program's later call refused at these sizes: run() runs the
             # program up to it, and a compiled call refuses before it runs.
             raise refused
         layouts = _declared_layouts(term, lowering, supplied)
         fixed, values = self._plan.sized(layouts, sizes, aside)
-        empty_launch = _all_domains_empty(term, sizes)
+        empty_launch = self._is_empty_launch(sizes)
         made: dict[str, Any] = {
             "layouts": layouts,
             "values": values,

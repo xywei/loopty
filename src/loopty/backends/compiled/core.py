@@ -222,6 +222,7 @@ class Compiled(_CompiledValidationMixin):
         self._before_first = _cross_check(obj, self._kernel, target, self._device)
         self._contract = CallContract(dict(self._term.params), self._queue)
         self._find_probes()
+        self._compile_runtime_checks()
         if target == "opencl" and self._core is not None:
             # ``_find_probes()`` queries isl sets on ``self._term``, which can
             post_key = _context_cache_key(obj, plan, self._term, self._device)
@@ -635,7 +636,7 @@ class Compiled(_CompiledValidationMixin):
     ) -> Any:
         from loopty.backends.executor import _quiet_parameter_finder
         from loopty.backends.hooks import ACTIVE_LAUNCH_OBSERVER, CONTRACT_SINK
-        from loopty.ir.contract import check_arguments, resolve_sizes
+        from loopty.ir.contract import check_arguments
         from loopty.verify.isl_reading import declining
         from loopty.verify.refusal import naming_the_fix
 
@@ -717,7 +718,7 @@ class Compiled(_CompiledValidationMixin):
                         deferred_counts=term.deferred_counts,
                         checks=contract_call,
                     )
-            sizes = resolve_sizes(dict(term.params), supplied)
+            sizes = self._resolve_sizes_fast(supplied)
             if key is not None and key_owners:
                 self._checked_cache.set(
                     key,
@@ -868,7 +869,7 @@ class Compiled(_CompiledValidationMixin):
                 "build. A device call enqueues on its queue already"
             )
         from loopty.backends.executor import _quiet_parameter_finder
-        from loopty.ir.contract import check_arguments, resolve_sizes
+        from loopty.ir.contract import check_arguments
         from loopty.verify.isl_reading import declining
         from loopty.verify.refusal import naming_the_fix
 
@@ -891,7 +892,7 @@ class Compiled(_CompiledValidationMixin):
             deferred_counts=term.deferred_counts,
             checks=prepare_contract,
         )
-        sizes = resolve_sizes(dict(term.params), supplied)
+        sizes = self._resolve_sizes_fast(supplied)
         sized = self._sized_at(sizes, supplied, None)
         if sized["refusal"] is _NEEDS_VALUES:
             raise ValueError(

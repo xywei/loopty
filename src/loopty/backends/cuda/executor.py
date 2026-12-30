@@ -8,7 +8,6 @@ shapes, strides, alignment, and writeability before launching via ``cuda.core``.
 
 from __future__ import annotations
 
-import ast
 import math
 import numbers
 from collections.abc import Callable, Mapping, Sequence
@@ -16,7 +15,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import islpy as isl
 import numpy as np
 
 from loopty.backends.cuda.build import Build
@@ -25,6 +23,15 @@ from loopty.backends.cuda.launcher import (
     _normalize_dtype_name,
 )
 from loopty.backends.executor import require_cells
+from loopty.backends.isl_codegen import (
+    CompiledPredicate,
+    _call_builtin_ast,
+    _compile_py_expr_fn,
+    _isl_ast_expr_to_py_ast,
+    compile_int_tuple,
+    compile_isl_set_predicate,
+    compile_launch_shape,
+)
 
 __all__ = ["ArrayView", "CudaKernel", "PreparedLaunch", "compiled"]
 
@@ -470,355 +477,32 @@ def _signature(
     return params
 
 
-# {{{ Compile-time ISL & expression bytecode codegen (zero runtime ISL overhead)
-
-
-class _UnsupportedAstExpr(Exception):
-    """Raised when an ISL or symbolic expression node requires interpreter fallback."""
-
-
-_COMPILED_BUILTINS: dict[str, Any] = {
-    "bool": bool,
-    "int": int,
-    "min": min,
-    "max": max,
-    "abs": abs,
-}
-
-
-def _size_lookup_ast(name: str) -> ast.Subscript:
-    return ast.Subscript(
-        value=ast.Name(id="_sizes", ctx=ast.Load()),
-        slice=ast.Constant(value=name),
-        ctx=ast.Load(),
-    )
-
-
-def _call_builtin_ast(name: str, args: list[ast.expr]) -> ast.Call:
-    return ast.Call(
-        func=ast.Name(id=name, ctx=ast.Load()),
-        args=args,
-        keywords=[],
-    )
-
-
-def _compile_py_expr_fn(
-    body: ast.expr, *, fn_name: str, filename: str
-) -> Callable[[Mapping[str, int]], Any]:
-    """Compile a single-expression ``def <fn_name>(_sizes): return <body>`` callable."""
-    fn_def = ast.FunctionDef(
-        name=fn_name,
-        args=ast.arguments(
-            posonlyargs=[],
-            args=[ast.arg(arg="_sizes")],
-            kwonlyargs=[],
-            kw_defaults=[],
-            defaults=[],
-        ),
-        body=[ast.Return(value=body)],
-        decorator_list=[],
-    )
-    mod = ast.Module(body=[fn_def], type_ignores=[])
-    ast.fix_missing_locations(mod)
-    code = compile(mod, filename, "exec")
-    ns: dict[str, Any] = {"__builtins__": _COMPILED_BUILTINS}
-    exec(code, ns)  # noqa: S102 - AST built exclusively from ISL/pymbolic IR
-    return ns[fn_name]
-
-
-def _isl_ast_expr_to_py_ast(expr: Any) -> ast.expr:
-    """Lower an ``isl.AstExpr`` tree into an exact Python ``ast.expr``.
-
-    Matches ISL's exact integer arithmetic and Euclidean/floor division
-    semantics (``fdiv_q``, ``pdiv_q``, ``pdiv_r``, ``zdiv_r``, ``div``).
-    """
-    etype = expr.get_type()
-    if etype == isl.ast_expr_type.int:
-        return ast.Constant(value=int(expr.get_val().to_python()))
-    if etype == isl.ast_expr_type.id:
-        return _size_lookup_ast(str(expr.get_id().get_name()))
-    if etype != isl.ast_expr_type.op:
-        raise _UnsupportedAstExpr(f"unsupported isl ast_expr_type: {etype}")
-
-    op = expr.get_op_type()
-    n_args = expr.get_op_n_arg()
-    args = [_isl_ast_expr_to_py_ast(expr.get_op_arg(i)) for i in range(n_args)]
-    op_t: Any = isl.ast_expr_op_type
-
-    if op in (op_t.and_, op_t.and_then):
-        return _call_builtin_ast("bool", [ast.BoolOp(op=ast.And(), values=args)])
-    if op in (op_t.or_, op_t.or_else):
-        return _call_builtin_ast("bool", [ast.BoolOp(op=ast.Or(), values=args)])
-    if op == op_t.minus and n_args == 1:
-        return ast.UnaryOp(op=ast.USub(), operand=args[0])
-    if op in (op_t.select, op_t.cond) and n_args == 3:
-        return ast.IfExp(test=args[0], body=args[1], orelse=args[2])
-    if op == op_t.min and n_args >= 1:
-        return args[0] if n_args == 1 else _call_builtin_ast("min", args)
-    if op == op_t.max and n_args >= 1:
-        return args[0] if n_args == 1 else _call_builtin_ast("max", args)
-
-    if n_args == 2:
-        lhs, rhs = args[0], args[1]
-        cmp_ops: dict[Any, ast.cmpop] = {
-            op_t.eq: ast.Eq(),
-            op_t.le: ast.LtE(),
-            op_t.lt: ast.Lt(),
-            op_t.ge: ast.GtE(),
-            op_t.gt: ast.Gt(),
-        }
-        if op in cmp_ops:
-            return ast.Compare(left=lhs, ops=[cmp_ops[op]], comparators=[rhs])
-        bin_ops: dict[Any, ast.operator] = {
-            op_t.add: ast.Add(),
-            op_t.sub: ast.Sub(),
-            op_t.mul: ast.Mult(),
-            op_t.pdiv_q: ast.FloorDiv(),
-            op_t.fdiv_q: ast.FloorDiv(),
-            op_t.div: ast.FloorDiv(),
-            op_t.pdiv_r: ast.Mod(),
-            op_t.zdiv_r: ast.Mod(),
-        }
-        if op in bin_ops:
-            return ast.BinOp(left=lhs, op=bin_ops[op], right=rhs)
-
-    raise _UnsupportedAstExpr(f"unsupported isl ast_expr_op_type: {op} (n={n_args})")
+# {{{ Compile-time ISL & expression bytecode codegen (delegated to isl_codegen)
 
 
 def _compile_assumed_check(
     t_unit: Any,
-) -> tuple[Callable[[Mapping[str, int]], bool] | None, frozenset[str], str]:
-    """Compile ``kernel.assumptions`` ONCE into a zero-ISL Python predicate.
-
-    Returns ``(predicate_or_none, required_param_names, assumed_text)``.
-    ``predicate_or_none`` is ``None`` only when an exotic ISL AST operator is
-    encountered and runtime ISL fallback is needed.
-    """
+) -> tuple[
+    CompiledPredicate,
+    Callable[[Mapping[str, int]], bool] | None,
+    frozenset[str],
+    str,
+]:
+    """Compile ``kernel.assumptions`` ONCE into a zero-ISL Python predicate."""
     from loopty.verify.named import as_isl_set
 
-    assumed_raw = as_isl_set(t_unit.default_entrypoint.assumptions).params()
-    assumed_text = str(assumed_raw)
-    assumed = assumed_raw.coalesce()
-    param_names = tuple(
-        str(assumed.get_dim_name(isl.dim_type.param, axis))
-        for axis in range(assumed.dim(isl.dim_type.param))
-    )
-    required = frozenset(param_names)
-
-    universe = isl.Set.universe(assumed.get_space())
-    if universe.is_subset(assumed):
-        return (lambda _sizes: True), required, assumed_text
-    if assumed.is_empty():
-        return (lambda _sizes: False), required, assumed_text
-
-    extents = universe
-    for axis in range(len(param_names)):
-        extents = extents.lower_bound_val(
-            isl.dim_type.param, axis, isl.Val.zero(assumed.get_ctx())
-        )
-    nonneg_ok = bool(extents.is_subset(assumed))
-    nonneg_node: ast.expr | None = None
-    if nonneg_ok and param_names:
-        checks: list[ast.expr] = [
-            ast.Compare(
-                left=_size_lookup_ast(name),
-                ops=[ast.GtE()],
-                comparators=[ast.Constant(value=0)],
-            )
-            for name in param_names
-        ]
-        nonneg_node = (
-            checks[0]
-            if len(checks) == 1
-            else ast.BoolOp(op=ast.And(), values=checks)
-        )
-        if bool(extents.is_equal(assumed)):
-            pred = _compile_py_expr_fn(
-                _call_builtin_ast("bool", [nonneg_node]),
-                fn_name="_check_assumed_compiled",
-                filename="<loopty:assumed>",
-            )
-            return pred, required, assumed_text
-
-    build = isl.AstBuild.from_context(isl.Set.universe(assumed.get_space()))
-    ast_expr = build.expr_from_set(assumed)
-    try:
-        body = _isl_ast_expr_to_py_ast(ast_expr)
-    except _UnsupportedAstExpr:
-        return None, required, assumed_text
-
-    if nonneg_node is not None:
-        body = ast.BoolOp(op=ast.Or(), values=[nonneg_node, body])
-    pred = _compile_py_expr_fn(
-        _call_builtin_ast("bool", [body]),
-        fn_name="_check_assumed_compiled",
-        filename="<loopty:assumed>",
-    )
-    return pred, required, assumed_text
+    assumed_set = as_isl_set(t_unit.default_entrypoint.assumptions).params()
+    compiled_pred = compile_isl_set_predicate(assumed_set, non_negative_params=False)
+    pred = None if compiled_pred.is_fallback else compiled_pred.fn
+    return compiled_pred, pred, compiled_pred.param_names, compiled_pred.isl_text
 
 
-def _node_children(node: Any) -> tuple[Any, ...]:
-    raw: Any = node.children
-    seq: Any = raw() if callable(raw) else raw
-    return tuple(seq)
-
-
-def _fold_binop(nodes: list[ast.expr], op: ast.operator) -> ast.expr:
-    acc = nodes[0]
-    for nxt in nodes[1:]:
-        acc = ast.BinOp(left=acc, op=op, right=nxt)
-    return acc
-
-
-def _expr_to_py_ast(expr: Any) -> ast.expr:
-    """Lower a pymbolic or lanky integer expression into a Python ``ast.expr``."""
-    from lanky.ir import Abs, Extremum
-
-    from loopty.ir import expr as ex
-
-    abs_cls: Any = Abs
-    extremum_cls: Any = Extremum
-    node: Any = expr
-
-    if isinstance(node, bool):
-        return ast.Constant(value=node)
-    if isinstance(node, numbers.Integral):
-        return ast.Constant(value=int(node))
-    if isinstance(node, numbers.Real):
-        return ast.Constant(value=float(node))
-    if isinstance(node, ex.VAR_TYPES):
-        return _size_lookup_ast(str(node.name))
-    nary_specs: tuple[tuple[Any, type[ast.operator], int | None], ...] = (
-        (ex.ADD_TYPES, ast.Add, 0),
-        (ex.PRODUCT_TYPES, ast.Mult, 1),
-        (ex.BITWISE_AND_TYPES, ast.BitAnd, None),
-        (ex.BITWISE_OR_TYPES, ast.BitOr, None),
-        (ex.BITWISE_XOR_TYPES, ast.BitXor, None),
-    )
-    for nary_types, nary_op, identity in nary_specs:
-        if isinstance(node, nary_types):
-            children = [_expr_to_py_ast(c) for c in _node_children(node)]
-            if not children:
-                if identity is None:
-                    raise _UnsupportedAstExpr(f"empty {type(node).__name__}")
-                return ast.Constant(value=identity)
-            return _fold_binop(children, nary_op())
-    div_specs: tuple[tuple[Any, type[ast.operator]], ...] = (
-        (ex.FLOORDIV_TYPES, ast.FloorDiv),
-        (ex.REMAINDER_TYPES, ast.Mod),
-        (ex.QUOTIENT_TYPES, ast.Div),
-    )
-    for div_types, div_op in div_specs:
-        if isinstance(node, div_types):
-            return ast.BinOp(
-                _expr_to_py_ast(node.numerator),
-                div_op(),
-                _expr_to_py_ast(node.denominator),
-            )
-    if isinstance(node, ex.POWER_TYPES):
-        return ast.BinOp(
-            _expr_to_py_ast(node.base), ast.Pow(), _expr_to_py_ast(node.exponent)
-        )
-    if isinstance(node, extremum_cls):
-        fn = str(node.function)
-        if fn not in ("min", "max") or not node.arguments:
-            raise _UnsupportedAstExpr(f"unsupported Extremum: {fn}")
-        args = [_expr_to_py_ast(c) for c in node.arguments]
-        return args[0] if len(args) == 1 else _call_builtin_ast(fn, args)
-    ext_specs: tuple[tuple[Any, str], ...] = (
-        (ex.MIN_TYPES, "min"),
-        (ex.MAX_TYPES, "max"),
-    )
-    for ext_types, fn_name in ext_specs:
-        if isinstance(node, ext_types):
-            args = [_expr_to_py_ast(c) for c in _node_children(node)]
-            if not args:
-                raise _UnsupportedAstExpr(f"empty {fn_name}")
-            return args[0] if len(args) == 1 else _call_builtin_ast(fn_name, args)
-    if isinstance(node, ex.IF_TYPES):
-        return ast.IfExp(
-            _expr_to_py_ast(node.condition),
-            _expr_to_py_ast(node.then),
-            _expr_to_py_ast(node.else_),
-        )
-    if isinstance(node, ex.COMPARISON_TYPES):
-        cmp_op = {
-            "==": ast.Eq, "!=": ast.NotEq, "<": ast.Lt,
-            "<=": ast.LtE, ">": ast.Gt, ">=": ast.GtE,
-        }.get(str(node.operator))
-        if cmp_op is None:
-            raise _UnsupportedAstExpr(f"unsupported comparison: {node.operator}")
-        return ast.Compare(
-            _expr_to_py_ast(node.left), [cmp_op()], [_expr_to_py_ast(node.right)]
-        )
-    if isinstance(node, ex.LOGICAL_AND_TYPES):
-        return ast.BoolOp(ast.And(), [_expr_to_py_ast(c) for c in _node_children(node)])
-    if isinstance(node, ex.LOGICAL_OR_TYPES):
-        return ast.BoolOp(ast.Or(), [_expr_to_py_ast(c) for c in _node_children(node)])
-    if isinstance(node, ex.LOGICAL_NOT_TYPES):
-        return ast.UnaryOp(ast.Not(), _expr_to_py_ast(node.child))
-    if isinstance(node, ex.LEFT_SHIFT_TYPES):
-        return ast.BinOp(
-            _expr_to_py_ast(node.shiftee), ast.LShift(), _expr_to_py_ast(node.shift)
-        )
-    if isinstance(node, ex.RIGHT_SHIFT_TYPES):
-        return ast.BinOp(
-            _expr_to_py_ast(node.shiftee), ast.RShift(), _expr_to_py_ast(node.shift)
-        )
-    if isinstance(node, ex.BITWISE_NOT_TYPES):
-        return ast.UnaryOp(ast.Invert(), _expr_to_py_ast(node.child))
-    if isinstance(node, abs_cls):
-        return _call_builtin_ast("abs", [_expr_to_py_ast(node.operand)])
-    raise _UnsupportedAstExpr(f"unsupported expression node: {type(node).__name__}")
-
-
-def _compile_int_tuple(
-    exprs: tuple[Any, ...], *, fn_name: str
-) -> Callable[[Mapping[str, int]], tuple[int, ...]]:
-    """Compile a tuple of symbolic integer expressions into a fast Python callable."""
-    try:
-        elts: list[ast.expr] = [
-            _call_builtin_ast("int", [_expr_to_py_ast(e)]) for e in exprs
-        ]
-        body = ast.Tuple(elts=elts, ctx=ast.Load())
-        return _compile_py_expr_fn(
-            body, fn_name=fn_name, filename=f"<loopty:{fn_name}>"
-        )
-    except _UnsupportedAstExpr:
-        return lambda sizes: tuple(_evaluate(e, sizes) for e in exprs)
-
-
-def _compile_launch_shape(
-    gsize: tuple[Any, ...], lsize: tuple[Any, ...]
-) -> Callable[[Mapping[str, int]], tuple[tuple[int, int, int], tuple[int, int, int]]]:
-    """Compile ``(grid, block)`` symbolic expressions ONCE into a Python callable."""
-    g_padded = gsize + (1,) * max(0, 3 - len(gsize))
-    l_padded = lsize + (1,) * max(0, 3 - len(lsize))
-    try:
-        g_tuple = ast.Tuple(
-            elts=[_call_builtin_ast("int", [_expr_to_py_ast(e)]) for e in g_padded[:3]],
-            ctx=ast.Load(),
-        )
-        l_tuple = ast.Tuple(
-            elts=[_call_builtin_ast("int", [_expr_to_py_ast(e)]) for e in l_padded[:3]],
-            ctx=ast.Load(),
-        )
-        body = ast.Tuple(elts=[g_tuple, l_tuple], ctx=ast.Load())
-        return _compile_py_expr_fn(
-            body, fn_name="_launch_shape_compiled", filename="<loopty:launch_shape>"
-        )
-    except _UnsupportedAstExpr:
-
-        def _fallback(
-            sizes: Mapping[str, int],
-        ) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
-            g = tuple(_evaluate(e, sizes) for e in gsize)
-            g = g + (1,) * (3 - len(g))
-            bl = tuple(_evaluate(e, sizes) for e in lsize)
-            bl = bl + (1,) * (3 - len(bl))
-            return (g[0], g[1], g[2]), (bl[0], bl[1], bl[2])
-
-        return _fallback
+# Re-exported aliases for backward compatibility with internal callers/tests.
+_REEXPORTED_ISL_CODEGEN = (
+    _call_builtin_ast,
+    _compile_py_expr_fn,
+    _isl_ast_expr_to_py_ast,
+)
 
 
 # }}}
@@ -886,10 +570,13 @@ class CudaKernel:
                 t_unit.callables_table
             )
             self._sizes_exprs = (tuple(gsize), tuple(lsize))
-            self._assumed_pred, self._assumed_params, self._assumed_text = (
-                _compile_assumed_check(t_unit)
-            )
-            self._launch_shape_fn = _compile_launch_shape(
+            (
+                self._assumed_compiled,
+                self._assumed_pred,
+                self._assumed_params,
+                self._assumed_text,
+            ) = _compile_assumed_check(t_unit)
+            self._launch_shape_fn = compile_launch_shape(
                 self._sizes_exprs[0], self._sizes_exprs[1]
             )
             self._layout_fns: dict[
@@ -900,8 +587,8 @@ class CudaKernel:
                 ],
             ] = {
                 arg.name: (
-                    _compile_int_tuple(arg.shape, fn_name=f"_shape_{arg.name}"),
-                    _compile_int_tuple(arg.strides, fn_name=f"_strides_{arg.name}"),
+                    compile_int_tuple(arg.shape, fn_name=f"_shape_{arg.name}"),
+                    compile_int_tuple(arg.strides, fn_name=f"_strides_{arg.name}"),
                 )
                 for arg in self.arguments
                 if arg.array
@@ -1151,6 +838,8 @@ class CudaKernel:
                     "sizes it allows"
                 )
             return
+
+        import islpy as isl
 
         from loopty.verify.named import as_isl_set
 
