@@ -1,21 +1,30 @@
 # SPDX-License-Identifier: MIT
 """Checked special-function and polynomial recurrence LIR builders.
 
-Every builder emits typed :class:`~loopty.ir.lir.LIRKernel` AST nodes verified
-by :func:`~loopty.ir.lir.verify_lir` (zero raw C strings, zero ``loopy``
-imports, CPU/OpenMP/GPU/WASM portable):
+When to use / Gotchas:
+    - Use for high-accuracy numerical special functions and polynomial
+      evaluators directly inside compiled C/OpenMP/GPU/Wasm kernels without
+      SciPy Python callbacks or raw C strings:
+      - :func:`barycentric_lagrange_val_deriv`: cancellation-free down to
+        ``d = 0`` and ``1e-15`` node proximity.
+      - :func:`piecewise_chebyshev_eval`: binary-search panel lookup + Clenshaw.
+      - :func:`solid_harmonics`: trig-free 3D Cartesian ``R_n^m`` / ``S_n^m``.
+      - :func:`miller_sph_bessel`: downward Miller ``j_n, y_n, i_n, k_n``.
+      - :func:`hankel_01`: FP64-accurate 2D ``H_0^(1), H_1^(1)`` and ``J/Y``.
+    - All builders are lazy-imported (zero overhead on ``import loopty``) and
+      safe inside ``#pragma omp parallel for``.
 
-- :func:`barycentric_lagrange_val_deriv`: cancellation-free barycentric
-  Lagrange basis evaluation and differentiation-matrix derivative safe down to
-  ``d = 0`` and ``1e-15`` node proximity.
-- :func:`piecewise_chebyshev_eval`: binary-search panel lookup + Clenshaw
-  Chebyshev series evaluation on arbitrary intervals ``[a, b]``.
-- :func:`solid_harmonics`: trig-free 3D regular (``R_n^m``) and singular
-  (``S_n^m``) Cartesian solid harmonics (orthonormal & Schmidt normalizations).
-- :func:`miller_sph_bessel`: downward Miller spherical Bessel ``j_n(x)``,
-  modified ``i_n(x)`` / ``k_n(x)``, and spherical Neumann ``y_n(x)``.
-- :func:`hankel_01`: FP64-accurate 2D cylindrical Hankel ``H_0^(1), H_1^(1)``
-  and Bessel ``J_0, J_1, Y_0, Y_1`` via Chebyshev + modulus-phase expansions.
+Example::
+
+    from loopty import LIRSchedule
+    from loopty.special import solid_harmonics
+
+    knl = solid_harmonics(order_p=8, kind="regular", parallel=True)
+    eval_sh = LIRSchedule(knl).compile(openmp=True)
+
+Evidence:
+    ``verify_lir``-checked typed LIR AST (``readback-checked`` on compiled C99;
+    numerically verified against SciPy/mpmath references).
 """
 
 from __future__ import annotations

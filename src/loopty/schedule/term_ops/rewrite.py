@@ -246,7 +246,27 @@ class _ScheduleRewriteMixin:
         accumulate: bool = False,
         cast: Any = None,
     ) -> Schedule:
-        """Fuse a pointwise callable or ``@kernel`` epilogue into this schedule."""
+        """Fuse a pointwise callable or ``@kernel`` epilogue into this schedule.
+
+        When to use / Gotchas:
+            - Use instead of cloning a ``@kernel`` to bolt on bias adds,
+              activations, scaling, casts, or ``y += alpha * out`` accumulation
+              (``accumulate=True``) — eliminates intermediate HBM traffic.
+            - ``epilogue`` must be pointwise over the target ``output``; for
+              multi-kernel reduction chains use :func:`~loopty.fuse_kernels`.
+
+        Example::
+
+            sched = Schedule(matmul, target="c").with_epilogue(
+                lambda val, alpha: alpha * val,
+                extra_params=("alpha",),
+                accumulate=True,
+            )
+
+        Evidence:
+            ``ISL-decided`` (fused access/domain equivalence checked by ISL;
+            ``readback-checked`` on compiled C99).
+        """
         from loopty.schedule.epilogue import with_epilogue_schedule
 
         return with_epilogue_schedule(

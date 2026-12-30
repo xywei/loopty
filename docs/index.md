@@ -89,7 +89,7 @@ Two recipes can produce the same iteration order through different steps. [Compa
 
 | Question | Start here |
 | --- | --- |
-| How do I write good Loopty? | [The Zen of Loopty](zen.md), and the [skill for coding agents](../skills/idiomatic-loopty/SKILL.md) |
+| How do I write good Loopty? | [Cheat sheet](cheatsheet.md), [The Zen of Loopty](zen.md), and the [skill for coding agents](../skills/idiomatic-loopty/SKILL.md) |
 | Which occurrence of a value do I mean? | [Select an expression](selection.md) |
 | When should a copy exist? | [Plan a movement](movement.md) |
 | How many device kernels run? | [Inspect the launch plan](compilation.md) |

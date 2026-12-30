@@ -229,11 +229,73 @@ class _FinMeta(type):
 
 
 class Fin(metaclass=_FinMeta):
-    """Build lanky's finite sort, adding statement loops inside a kernel trace."""
+    """Finite index domain ``0 .. k - 1`` with explicit unroll vs. IR-loop control.
+
+    Choose the spelling based on whether a fixed integer bound ``k`` should stay
+    a real loop in the IR or unroll at trace time in Python:
+
+    +--------------------+---------------------------+------------------------------+
+    | Spelling           | Concrete ``int`` bound    | Symbolic ``Dim`` bound       |
+    +====================+===========================+==============================+
+    | ``Fin[k]``         | Trace-time Python unroll  | Real IR loop (``0<=i<k``)    |
+    |                    | (warns if many copies)    |                              |
+    +--------------------+---------------------------+------------------------------+
+    | ``Fin.loop(k)``    | **Always a real IR loop** | Real IR loop (``0<=i<k``)    |
+    |                    | (compact IR, no quota hit)|                              |
+    +--------------------+---------------------------+------------------------------+
+    | ``Fin.unrolled(k)``| Explicit trace unroll     | ``TypeError`` (fixed ``int``)|
+    |                    | (no warning on large k)   |                              |
+    +--------------------+---------------------------+------------------------------+
+
+    When to use / Gotchas:
+        - Use ``Fin[n]`` for symbolic dimensions ``n = dims("n")[0]`` and array
+          shape annotations (``Arr[Fin[n], Real]``).
+        - Use ``Fin.loop(k)`` for concrete-int loops (SIMD lanes ``vec_w=8/16``,
+          fixed-step recurrences, small matrix axes). Writing ``for i in Fin[16]:``
+          duplicates the body 16x in Python, bloats IR, triggers
+          :class:`~loopty.PerformanceWarning`, and can exhaust ISL op quota.
+        - Use ``Fin.unrolled(k)`` only for tiny fixed counts where the body
+          needs ``i`` as a Python ``int`` (e.g. indexing a Python list of
+          weights). Unbound ``Fin[d]`` in a signature raises at trace time.
+
+    Example::
+
+        from loopty import Arr, Fin, Real, dims, kernel
+
+        (n,) = dims("n")
+
+        @kernel
+        def scale_lanes(x: Arr[Fin[n], Fin[8], Real], y: Arr[Fin[n], Fin[8], Real]):
+            for i in Fin[n]:
+                for lane in Fin.loop(8):   # real IR loop (auto-vectorizable)
+                    y[i, lane] = 2.0 * x[i, lane]
+
+    Evidence:
+        ``ISL-decided`` (every ``Fin`` bound emits ``0 <= i < k`` domain
+        constraints checked by :class:`~loopty.IslOracle`).
+    """
 
     @staticmethod
     def loop(bound: Any) -> FinType:
-        """Iterate a statement loop, keeping even a fixed count in the trace."""
+        """Iterate ``0 .. bound - 1`` as a **real IR loop**, even for concrete ``int``.
+
+        When to use / Gotchas:
+            - Default choice for any fixed-count loop (``vec_w=8/16``, fixed
+              quadrature/recurrence steps) so IR stays compact, ISL op quota
+              does not blow up, and ``Schedule``/Loopy/C can vectorize or tile
+              the loop cleanly.
+            - Unlike ``Fin[k]`` / ``Fin.unrolled(k)``, the loop variable is a
+              symbolic index term (not a Python ``int``), so it cannot index a
+              plain Python ``list``; use a ``@table`` or ``Arr`` instead.
+
+        Example::
+
+            for lane in Fin.loop(8):
+                y[i, lane] = a[i, lane] + b[i, lane]
+
+        Evidence:
+            ``ISL-decided`` (single Presburger loop domain ``0 <= i < bound``).
+        """
         if isinstance(bound, Integral) and not isinstance(bound, bool):
             if bound < 0:
                 raise ValueError("Fin.loop needs a nonnegative count")
@@ -244,10 +306,25 @@ class Fin(metaclass=_FinMeta):
 
     @staticmethod
     def unrolled(count: Any) -> FinType:
-        """Visit each point of a fixed count, writing the body out ``count`` times.
+        """Explicitly unroll ``0 .. count - 1`` at trace time without warning.
 
-        This is what ``for s in Fin[4]`` does in a kernel. The spelling says
-        that the copies are wanted, so a long unrolling is not reported.
+        When to use / Gotchas:
+            - Use only for tiny fixed counts where the loop body genuinely
+              needs a Python ``int`` (e.g. selecting from a Python tuple of
+              arrays or coefficients, or unrolling 2-3 spatial dimensions).
+            - Duplicates the traced body ``count`` times; prefer
+              :meth:`Fin.loop` + ``Schedule.unroll(...)`` for numerical loops so
+              ISL verifies one compact loop instead of ``count`` copies.
+            - Raises ``TypeError`` on symbolic ``Dim`` bounds (write ``Fin[n]``).
+
+        Example::
+
+            weights = (0.25, 0.5, 0.25)
+            for k in Fin.unrolled(3):
+                acc = acc + weights[k] * x[i + k]
+
+        Evidence:
+            ``ISL-decided`` (each emitted copy is individually checked by ISL).
         """
         if not isinstance(count, Integral) or isinstance(count, bool):
             raise TypeError(

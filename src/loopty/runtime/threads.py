@@ -244,11 +244,26 @@ def get_num_threads() -> int:
 def set_num_threads(n: int) -> NumThreadsGuard:
     """Set the active OpenMP thread count to ``n`` and return a restoring guard.
 
-    Works both as an immediate setter (``loopty.runtime.set_num_threads(4)``)
-    and as a scoped context manager::
+    When to use / Gotchas:
+        - Use to control OpenMP concurrency at runtime without restarting the
+          process or mutating ``OMP_NUM_THREADS``; prefers the context-manager
+          form so nested solvers/benchmarks restore the prior thread count.
+        - Calls ``omp_set_num_threads`` on the loaded host OpenMP runtime
+          (``libgomp``/``libomp``/``libiomp5``), falling back cleanly to an
+          internal counter if no OpenMP shared library is present.
+        - Avoid oversubscription when mixing OpenMP kernels with BLAS calls
+          by pinning ``OPENBLAS_NUM_THREADS=1`` / ``MKL_NUM_THREADS=1``.
+
+    Example::
+
+        import loopty.runtime
 
         with loopty.runtime.set_num_threads(4):
-            compiled_kernel(...)
+            compiled_kernel(a, b)
+
+    Evidence:
+        Runtime host control (no IR/mathematical proof impact; does not alter
+        kernel semantics or verification status).
     """
     target = _validate_num_threads(n)
     with _LOCK:

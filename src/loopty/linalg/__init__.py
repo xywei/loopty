@@ -1,12 +1,30 @@
 # SPDX-License-Identifier: MIT
 """Checked small-matrix thread-private LIR linear algebra builders.
 
-Every builder emits typed :class:`~loopty.ir.lir.LIRKernel` AST nodes using
-thread-private stack allocations (``AddressSpace.PRIVATE``), structured
-``LIRFor``/``LIRIf``/``LIRBreak``/``LIRWhile``, and native real/complex LIR
-types (``F32``/``F64``/``C64``/``C128``), checked by
-:func:`~loopty.ir.lir.verify_lir` and safe inside ``#pragma omp parallel for``
-with zero heap allocations and zero raw C strings.
+When to use / Gotchas:
+    - Use for batched small dense solves/inversions/factorizations
+      (``k <= ~64``) inside parallel loops — avoids Python/LAPACK call overhead
+      and runs thread-safely inside ``#pragma omp parallel for`` with zero heap
+      allocations (``AddressSpace.PRIVATE`` stack scratch).
+    - Exports: :func:`small_lu_solve`, :func:`small_inv`,
+      :func:`small_cholesky_solve`, :func:`small_rrqr_id`, plus statement
+      emitters (``emit_small_lu_factor_stmts``, ``emit_small_lu_solve_stmts``,
+      ``emit_small_cholesky_solve_stmts``). Supports ``F32``, ``F64``, ``C64``,
+      and ``C128``.
+    - For large dense matrices (``k > 64``), bind BLAS/LAPACK via
+      ``@loopty.foreign`` instead of stack-allocated small-matrix builders.
+
+Example::
+
+    from loopty import LIRSchedule
+    from loopty.linalg import small_lu_solve
+
+    knl = small_lu_solve(k=4, dtype="float64", batched=True, parallel=True)
+    solve_fn = LIRSchedule(knl).compile(openmp=True)
+
+Evidence:
+    ``verify_lir``-checked typed LIR AST (``readback-checked`` on compiled C99;
+    numerically verified against NumPy/SciPy reference implementations).
 """
 
 from __future__ import annotations

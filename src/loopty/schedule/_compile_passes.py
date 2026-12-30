@@ -903,13 +903,18 @@ class _ScheduleCompileMixin:
     ) -> Schedule:
         """Pack polyhedral-domain arrays or apply checked BLIS panel packing.
 
-        When called with only positional handles (no ``tile``/``scope``/BLIS
-        options), stores ``Where``/``Sigma``/union arrays packed row-by-row.
-        When any panel-packing option (``tile``, ``micro_tile``, ``scope``,
-        ``align``, ``k_unroll``, ``prefetch``, ``omp_schedule``,
-        ``simd_width_bits``, ``parallel``) is provided, verifies packing index
-        bijection and bounds via ISL and lowers to a 64-byte-aligned BLIS
-        panel-packed microkernel.
+        When to use / Gotchas:
+            - Positional handles only: packs ``Where``/``Sigma`` arrays densely.
+            - With BLIS kwargs (``tile``, ``micro_tile``, ``scope``, ``align``,
+              ``k_unroll``, ``prefetch``, ``omp_schedule``, ``parallel``): emits
+              a 64-byte-aligned panel-packed microkernel for GEMM/contractions.
+
+        Example::
+
+            sched = Schedule(gemm, target="c").pack(gemm.A, gemm.B, tile=(64, 64))
+
+        Evidence:
+            ``ISL-decided`` (packing bijection & bounds); ``readback-checked``.
         """
         if all(
             opt is None
@@ -1065,10 +1070,20 @@ class _ScheduleCompileMixin:
         shared_arrays: Iterable[Any] | None = None,
         batched_args: Iterable[Any] | None = None,
     ) -> Schedule:
-        """Lift this schedule by a batch axis (``batch(n_rhs)`` or ``batch('r', K)``).
+        """Lift a single-RHS schedule over a batch axis without cloning ``@kernel``.
 
-        Supports ``batch('rhs', K, layout='trailing'|'leading', shared_arrays=...)``
-        and the concise ``batch(n_rhs, batched_args=..., axis=-1|0)`` form.
+        When to use / Gotchas:
+            - Turns a matvec/operator into a batched GEMM-like kernel sharing
+              operator weights via ``shared_arrays`` (or ``batched_args``).
+            - Supports ``batch('rhs', K, layout='trailing'|'leading')`` and
+              ``batch(n_rhs, batched_args=..., axis=-1|0)``.
+
+        Example::
+
+            sched = Schedule(matvec, target="c").batch("rhs", K, layout="trailing")
+
+        Evidence:
+            ``ISL-decided`` (lifted domain & shared-read reuse); ``readback-checked``.
         """
         from loopty.schedule.batch_lift import batch_schedule
 

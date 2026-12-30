@@ -43,13 +43,32 @@ class LIRSchedule(
     _ParallelAndMultilayerMixin,
     _CompileAndBridgeMixin,
 ):
-    """Immutable, history-recording structural schedule over an :class:`LIRKernel`.
+    """Immutable, checked structural schedule over a non-polyhedral :class:`LIRKernel`.
 
-    Wraps an enclosing (possibly non-affine) :class:`LIRKernel`, enforces
-    :func:`~loopty.ir.lir.verify_lir` after every transform, records explicit
-    evidence labels in :attr:`history`, exposes affine islands via
-    :meth:`regions`, and bridges bidirectionally to Loopty's checked
-    :class:`~loopty.schedule.Schedule` and peer ``LoopyBackend``.
+    When to use / Gotchas:
+        - Wraps ``@kernel(non_polyhedral=True)`` (``while``, CSR/ragged loops,
+          ``local_scratch``, ``@loopty.foreign`` calls) and runs
+          :func:`~loopty.ir.lir.verify_lir` after every transform.
+        - Use :meth:`hoist_invariant`, :meth:`parallelize_disjoint`,
+          :meth:`schedule_dynamic`, :meth:`stage_gather`, and :meth:`on_region`
+          to optimize outer non-affine control flow while delegating inner
+          affine regions to :class:`~loopty.Schedule` / ``loopy``.
+        - Every step records an explicit evidence label in :attr:`history`.
+
+    Example::
+
+        sched = (
+            LIRSchedule(csr_knl.to_lir())
+            .hoist_invariant("row")
+            .parallelize_disjoint("row")
+            .schedule_dynamic("row", policy="guided")
+        )
+        fast = sched.compile(openmp=True)
+
+    Evidence:
+        ``verify_lir`` + ``structural-checked`` (or ``ISL-decided`` on lifted
+        affine regions; ``readback-checked`` on compiled C99;
+        ``external-ffi-unverified`` if invoking ``@loopty.foreign``).
     """
 
     def __init__(

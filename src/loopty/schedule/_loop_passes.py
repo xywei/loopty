@@ -739,10 +739,26 @@ class _ScheduleLoopMixin:
     ) -> Schedule:
         """Tile one loop (``tile(i, ti)``) or two loops (``tile(i, j, ti, tj)``).
 
-        ``tail="guard"`` (default) guards inner tile loops against domain bounds.
-        ``tail="peel"`` separates the final partial tile(s) so the bulk tiles
-        execute unguarded constant-trip-count inner loops followed by peeled
-        remainder loop(s).
+        When to use / Gotchas:
+            - Never hand-tile inside ``@kernel``; write the untiled domain and
+              call ``tile(...)`` here so ISL proves dependence legality.
+            - ``tail="guard"`` (default): keeps one compact loop nest with
+              bounds guards inside inner tiles.
+            - ``tail="peel"``: splits off remainder loops so bulk tiles run
+              with unguarded, constant trip counts (clean AVX/NEON SIMD without
+              per-iteration branch masks or cloning a ``_tail`` kernel).
+            - Call ``tile`` *before* tagging the generated inner/outer loops
+              with ``parallelize`` / ``vectorize``.
+
+        Example::
+
+            sched = Schedule(matmul, target="c").tile(
+                matmul.i, matmul.j, 16, 16, tail="peel"
+            )
+
+        Evidence:
+            ``ISL-decided`` (dependence legality and tile/peel partitioning
+            discharged by ISL; ``readback-checked`` on compiled C99).
         """
         _check_tail(tail, f"tile({first!r}, {second!r}, ..., tail={tail!r})")
         if first_factor is None and second_factor is None:
