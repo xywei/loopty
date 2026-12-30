@@ -37,6 +37,7 @@ from lanky.ledger import Status
 from loopty import (
     Arr,
     Fin,
+    Int,
     Real,
     Schedule,
     dims,
@@ -172,6 +173,93 @@ def _reduce_2d_dot(
     out[0] = reduce_sum(a[i, j] * b[i, j] for i in Fin[nx] for j in Fin[ny])
 
 
+@kernel
+def _reduce_floor_div_int(x: Arr[Fin[n], Int], y: Arr[Fin[1], Int]):
+    y[0] = reduce_sum(x[i] for i in x.dom) // 2
+
+
+@kernel
+def _reduce_floor_div_real(x: Arr[Fin[n], Real], y: Arr[Fin[1], Real]):
+    y[0] = reduce_sum(x[i] for i in x.dom) // 2.0
+
+
+@kernel
+def _reduce_remainder_int(x: Arr[Fin[n], Int], y: Arr[Fin[1], Int]):
+    y[0] = reduce_sum(x[i] for i in x.dom) % 5
+
+
+@kernel
+def _reduce_reused_in_sum(
+    x: Arr[Fin[n], Int], y: Arr[Fin[1], Int], z: Arr[Fin[1], Int]
+):
+    y[0] = reduce_sum(x[i] for i in x.dom)
+    z[0] = reduce_sum(x[j] * y[0] for j in x.dom)
+
+
+@kernel
+def _reduce_reused_in_clause(
+    x: Arr[Fin[n], Int], y: Arr[Fin[1], Int], z: Arr[Fin[1], Int]
+):
+    y[0] = reduce_sum(x[i] for i in x.dom)
+    z[0] = reduce_sum(x[j] for j in x.dom if x[j] > y[0])
+
+
+@kernel
+def _reduce_reused_in_guard(
+    x: Arr[Fin[n], Int], y: Arr[Fin[1], Int], z: Arr[Fin[1], Int]
+):
+    y[0] = reduce_sum(x[i] for i in x.dom)
+    if y[0] > 0:
+        z[0] = reduce_sum(x[j] for j in x.dom)
+
+
+@kernel
+def _reduce_reused_in_dist_out(
+    x: Arr[Fin[n], Real], y: Arr[Fin[1], Real], w: Arr[Fin[n], Real]
+):
+    y[0] = reduce_sum(x[i] for i in x.dom)
+    for j in w.dom:
+        w[j] = x[j] + y[0]
+
+
+@kernel
+def _reduce_int_true_div(x: Arr[Fin[n], Int], y: Arr[Fin[1], Int]):
+    y[0] = reduce_sum(x[i] for i in x.dom) / 2
+
+
+@kernel
+def _reduce_int_float_scale(x: Arr[Fin[n], Int], y: Arr[Fin[1], Int]):
+    y[0] = 0.5 * reduce_sum(x[i] for i in x.dom)
+
+
+@kernel
+def _reduce_int_scaled(x: Arr[Fin[n], Int], y: Arr[Fin[1], Int]):
+    y[0] = 2 * reduce_sum(x[i] for i in x.dom)
+
+
+@kernel
+def _reduce_int_to_real_div(x: Arr[Fin[n], Int], y: Arr[Fin[1], Real]):
+    y[0] = reduce_sum(x[i] for i in x.dom) / 2
+
+
+@kernel
+def _reduce_2d_floor_div(a: Arr[Fin[nx], Fin[ny], Int], out: Arr[Fin[1], Int]):
+    out[0] = reduce_sum(a[i, j] for i in Fin[nx] for j in Fin[ny]) // 7
+
+
+@kernel
+def _reduce_2d_remainder(a: Arr[Fin[nx], Fin[ny], Int], out: Arr[Fin[1], Int]):
+    out[0] = reduce_sum(a[i, j] for i in Fin[nx] for j in Fin[ny]) % 7
+
+
+@kernel
+def _reduce_2d_reused(
+    a: Arr[Fin[nx], Fin[ny], Int], y: Arr[Fin[1], Int], z: Arr[Fin[1], Int]
+):
+    y[0] = reduce_sum(a[i, j] for i in Fin[nx] for j in Fin[ny])
+    z[0] = reduce_sum(a[i, j] * y[0] for i in Fin[nx] for j in Fin[ny])
+
+
 class TestMPIReduceOpHomomorphism:
     """Non-homomorphic reduce_op wrappers and mismatched ops are refuted."""
 
@@ -194,6 +282,14 @@ class TestMPIReduceOpHomomorphism:
             (_reduce_two_stmt_post_add, "sum"),
             (_reduce_max_guarded, "sum"),
             (_reduce_min_guarded, "max"),
+            (_reduce_floor_div_int, "sum"),
+            (_reduce_floor_div_real, "sum"),
+            (_reduce_remainder_int, "sum"),
+            (_reduce_reused_in_sum, "sum"),
+            (_reduce_reused_in_clause, "sum"),
+            (_reduce_reused_in_guard, "sum"),
+            (_reduce_int_true_div, "sum"),
+            (_reduce_int_float_scale, "sum"),
         ],
     )
     def test_non_homomorphic_and_mismatched_reduce_op_refused(
@@ -213,20 +309,71 @@ class TestMPIReduceOpHomomorphism:
         assert res.primary_fact.status == Status.REFUTED
 
         with pytest.raises(MPIPartitionError):
-            sched.distribute_mpi(axis=0, halo=0, reduce_op=op)
+            sched.distribute_mpi(axis=0, halo=0, reduce_op=op, strict_soundness=True)
+
+    def test_reduced_output_read_by_distributed_statement_refused(self) -> None:
+        sched = Schedule(_reduce_reused_in_dist_out)
+        res = check_mpi_halo_soundness(
+            sched,
+            axes=(0,),
+            halos=((0, 0),),
+            periodics=(False,),
+            distributed_outputs=("w",),
+            reduce_op="sum",
+            owner="_reduce_reused_in_dist_out",
+        )
+        assert res is not None
+        assert res.is_refuted
+        assert res.primary_fact.status == Status.REFUTED
+
+        with pytest.raises(MPIPartitionError):
+            sched.distribute_mpi(
+                axis=0,
+                halo=0,
+                distributed_outputs=("w",),
+                reduce_op="sum",
+                strict_soundness=True,
+            )
 
     def test_2d_nd_non_homomorphic_and_mismatched_refused(self) -> None:
         grid = CartesianProcessGrid((2, 2))
         decomp = DomainDecompositionND((8, 8), grid, halo=0)
 
-        with pytest.raises(MPIPartitionError):
-            decomp.verify_partition_nd(
-                schedule=Schedule(_reduce_2d_offset), reduce_op="sum"
+        for knl, op in (
+            (_reduce_2d_offset, "sum"),
+            (_reduce_2d_dot, "max"),
+            (_reduce_2d_floor_div, "sum"),
+            (_reduce_2d_remainder, "sum"),
+            (_reduce_2d_reused, "sum"),
+        ):
+            with pytest.raises(MPIPartitionError):
+                decomp.verify_partition_nd(schedule=Schedule(knl), reduce_op=op)
+
+    def test_homomorphic_int_and_real_div_reductions_rank_invariant(self) -> None:
+        x_int = np.arange(1, 13, dtype=np.int64)
+        d_scaled = Schedule(_reduce_int_scaled).distribute_mpi(
+            axis=0, halo=0, reduce_op="sum", strict_soundness=True
+        )
+        ref_s, _ = d_scaled.run_global_loopback(
+            1, inputs={"x": x_int}, outputs={"y": np.zeros(1, dtype=np.int64)}
+        )
+        for ranks in (2, 4):
+            out_s, _ = d_scaled.run_global_loopback(
+                ranks, inputs={"x": x_int}, outputs={"y": np.zeros(1, dtype=np.int64)}
             )
-        with pytest.raises(MPIPartitionError):
-            decomp.verify_partition_nd(
-                schedule=Schedule(_reduce_2d_dot), reduce_op="max"
+            np.testing.assert_array_equal(out_s["y"], ref_s["y"])
+
+        d_div = Schedule(_reduce_int_to_real_div).distribute_mpi(
+            axis=0, halo=0, reduce_op="sum", strict_soundness=True
+        )
+        ref_d, _ = d_div.run_global_loopback(
+            1, inputs={"x": x_int}, outputs={"y": np.zeros(1, dtype=np.float64)}
+        )
+        for ranks in (2, 4):
+            out_d, _ = d_div.run_global_loopback(
+                ranks, inputs={"x": x_int}, outputs={"y": np.zeros(1, dtype=np.float64)}
             )
+            np.testing.assert_allclose(out_d["y"], ref_d["y"], rtol=1e-13, atol=1e-13)
 
     @pytest.mark.parametrize(
         ("knl", "op"),
@@ -398,6 +545,231 @@ class TestDisjointWriteContractWitnessMatching:
             "i", policy="guided", contract=c_ok
         )
         assert "Lean-proved" in [h.evidence for h in s_dyn._lir_schedule.history]
+
+    @pytest.mark.parametrize(
+        "statement",
+        [
+            (
+                "n : Nat, p : Fn[Fin(n), Int], i : Fin(n), j : Fin(n) |- "
+                "(p(i) != p(j) or p(i) == p(j)) or i != j"
+            ),
+            (
+                "n : Nat, p : Fn[Fin(n), Int], i : Fin(n), j : Fin(n) |- "
+                "p(i) + 1 != p(i) and p(j) + 1 != p(j)"
+            ),
+            (
+                "p : Fn[Fin(1), Int], i : Fin(1), j : Fin(1) |- "
+                "(i == j or p(i) != p(j)) or i != j"
+            ),
+            "p : Fn[Fin(1), Int], i : Fin(1), j : Fin(1) |- i == j or p(i) != p(j)",
+            (
+                "n : Nat, p : Fn[Fin(n), Int] | "
+                "forall i in Fin(n), j in Fin(n) where i != j. p(i) != p(j) |- "
+                "forall i in Fin(n), j in Fin(n) where i != j. p(i) != p(j)"
+            ),
+            (
+                "n : Nat, p : Fn[Fin(n), Int] | "
+                "forall i in Fin(n), j in Fin(n) where i + 1 == j. p(i) != p(j) |- "
+                "forall i in Fin(n), j in Fin(n) where i + 1 == j. "
+                "p(i) != p(j) and i != j"
+            ),
+            (
+                "n : Nat, p : Fn[Fin(n), Int] | "
+                "forall i in Fin(n), j in Fin(n) where i < j. p(i) < p(j) |- "
+                "forall i in Fin(n), j in Fin(n) where i != j. p(i) != p(j)"
+            ),
+            (
+                "n : Nat, p : Fn[Fin(n), Int] | False |- "
+                "forall i in Fin(n), j in Fin(n) where i != j. p(i) != p(j)"
+            ),
+            "n : Nat, p : Fn[Fin(n), Int], i : Fin(n), j : Fin(n) |- p(i) != p(j)",
+            (
+                "n : Nat, p : Fn[Fin(n), Int], i : Fin(n), j : Fin(n) |- "
+                "i != j -> p(i) == p(j)"
+            ),
+            "n : Nat, p : Fn[Fin(n), Int], i : Fin(n), j : Fin(n) |- i != j -> i != j",
+            (
+                "n : Nat, p : Fn[Fin(n), Int], i : Fin(n), j : Fin(n) |- "
+                "i != j or p(i) != p(j)"
+            ),
+            (
+                "n : Nat, p : Fn[Fin(n), Int], i : Fin(n), j : Fin(n) |- "
+                "p(i) == p(j) or p(i) != p(j)"
+            ),
+        ],
+    )
+    def test_decoy_tautology_and_hypothesis_text_never_stamps_lean_proved(
+        self, statement: str
+    ) -> None:
+        decoy = lanky.Fact(
+            id="claim:decoy",
+            kind="claim",
+            statement=statement,
+            status=Status.PROVED,
+            decided_by="lean",
+        )
+        c = DisjointWriteContract("i", ("y",), witness=decoy)
+        assert c.evidence == "Lanky-contract"
+        s = Schedule(_scatter).optimize_lir().parallelize_disjoint("i", contract=c)
+        assert "Lean-proved" not in [h.evidence for h in s._lir_schedule.history]
+        assert "Lean-proved" not in s.compile().evidence
+        with pytest.raises(LIRTransformError, match="disjoint-write"):
+            DisjointWriteContract("i", ("y",), witness=decoy, evidence="Lean-proved")
+
+    def test_decoy_claim_file_asts_never_stamp_lean_proved(
+        self, tmp_path: Path
+    ) -> None:
+        claim_file = tmp_path / "decoy_claims.py"
+        claim_file.write_text(
+            "from __future__ import annotations\n"
+            "from lanky import Fin, Fn, Int, Nat, claim\n\n"
+            "@claim\n"
+            "def tautology(n: Nat, p: Fn[Fin[n], Int], i: Fin[n], j: Fin[n]) -> "
+            "(p(i) != p(j)) | (p(i) == p(j)) | (i != j): ...\n\n"
+            "@claim\n"
+            "def successor(n: Nat, p: Fn[Fin[n], Int], i: Fin[n], j: Fin[n]) -> "
+            "(p(i) + 1 != p(i)) & (p(j) + 1 != p(j)): ...\n\n"
+            "@claim\n"
+            "def size_one(p: Fn[Fin[1], Int], i: Fin[1], j: Fin[1]) -> "
+            "(i == j) | (p(i) != p(j)) | (i != j): ...\n\n"
+            "@claim\n"
+            "def size_one_two_way(p: Fn[Fin[1], Int], i: Fin[1], j: Fin[1]) -> "
+            "(i == j) | (p(i) != p(j)): ...\n\n"
+            "@claim\n"
+            "def assumed_inj(n: Nat, p: Fn[Fin[n], Int], "
+            "given: all(p(i) != p(j) for i in Fin[n] for j in Fin[n] if i != j)) -> "
+            "all(p(i) != p(j) for i in Fin[n] for j in Fin[n] if i != j): ...\n\n"
+            "@claim\n"
+            "def neighbours_only(n: Nat, p: Fn[Fin[n], Int], "
+            "given: all(p(i) != p(j) for i in Fin[n] "
+            "for j in Fin[n] if i + 1 == j)) -> "
+            "all((p(i) != p(j)) & (i != j) for i in Fin[n] "
+            "for j in Fin[n] if i + 1 == j): ...\n\n"
+            "@claim\n"
+            "def rising_assumed(n: Nat, p: Fn[Fin[n], Int], "
+            "given: all(p(i) < p(j) for i in Fin[n] for j in Fin[n] if i < j)) -> "
+            "all(p(i) != p(j) for i in Fin[n] for j in Fin[n] if i != j): ...\n",
+            encoding="utf-8",
+        )
+        facts = [f for f in lanky.check(str(claim_file)) if f.id.startswith("claim:")]
+        assert len(facts) == 7
+        for raw_fact in facts:
+            # Simulate Lean proving every decoy statement.
+            lean_fact = raw_fact.with_status(Status.PROVED, decided_by="lean")
+            c = DisjointWriteContract("i", ("y",), witness=lean_fact)
+            assert c.evidence == "Lanky-contract", (
+                f"decoy {raw_fact.owner!r} must not be stamped Lean-proved"
+            )
+            s = Schedule(_scatter).optimize_lir().parallelize_disjoint("i", contract=c)
+            assert "Lean-proved" not in [h.evidence for h in s._lir_schedule.history]
+            assert "Lean-proved" not in s.compile().evidence
+            with pytest.raises(LIRTransformError, match="disjoint-write"):
+                DisjointWriteContract(
+                    "i", ("y",), witness=lean_fact, evidence="Lean-proved"
+                )
+
+    def test_genuine_structured_ast_injectivity_witnesses_keep_lean_proved(
+        self,
+    ) -> None:
+        from lanky.ir import Call, Comparison, Forall, LogicalOr, Var
+        from lanky.prelude import FinType, FnType
+        from lanky.prelude import Int as LInt
+        from lanky.prelude import Nat as LNat
+
+        n_var = Var("n")
+        p_var = Var("p")
+        q_var = Var("q")
+        i_var = Var("i")
+        j_var = Var("j")
+        fin_n = FinType(n_var)
+        fn_t = FnType(fin_n, LInt)
+        pi = Call(p_var, (i_var,))
+        pj = Call(p_var, (j_var,))
+        qi = Call(q_var, (i_var,))
+        qj = Call(q_var, (j_var,))
+
+        valid_terms = [
+            # Direct guarded injectivity
+            Forall(
+                ((n_var, LNat), (p_var, fn_t), (i_var, fin_n), (j_var, fin_n)),
+                Comparison(pi, "!=", pj),
+                Comparison(i_var, "!=", j_var),
+            ),
+            # Nested Forall
+            Forall(
+                ((n_var, LNat), (p_var, fn_t)),
+                Forall(
+                    ((i_var, fin_n), (j_var, fin_n)),
+                    Comparison(pi, "!=", pj),
+                    Comparison(i_var, "!=", j_var),
+                ),
+                None,
+            ),
+            # Contrapositive injectivity
+            Forall(
+                ((n_var, LNat), (p_var, fn_t), (i_var, fin_n), (j_var, fin_n)),
+                Comparison(i_var, "==", j_var),
+                Comparison(pi, "==", pj),
+            ),
+            # Strict monotonicity
+            Forall(
+                ((n_var, LNat), (p_var, fn_t), (i_var, fin_n), (j_var, fin_n)),
+                Comparison(pi, "<", pj),
+                Comparison(i_var, "<", j_var),
+            ),
+            # Exact 2-branch disjunctive implication
+            Forall(
+                ((n_var, LNat), (p_var, fn_t), (i_var, fin_n), (j_var, fin_n)),
+                LogicalOr((Comparison(i_var, "==", j_var), Comparison(pi, "!=", pj))),
+                None,
+            ),
+        ]
+
+        for idx, term in enumerate(valid_terms):
+            fact = lanky.Fact(
+                id=f"claim:valid_ast_{idx}",
+                kind="claim",
+                statement="n : Nat, p : Fn[Fin(n), Int] |- forall i != j, p(i) != p(j)",
+                term=term,
+                status=Status.PROVED,
+                decided_by="lean",
+            )
+            c = DisjointWriteContract("i", ("y",), witness=fact)
+            assert c.evidence == "Lean-proved"
+            s = Schedule(_scatter).optimize_lir().parallelize_disjoint("i", contract=c)
+            assert "Lean-proved" in [h.evidence for h in s._lir_schedule.history]
+            assert "Lean-proved" in s.compile().evidence
+
+        # Genuine hypothesis-free AST proving injectivity of `q` (wrong array)
+        # MUST still be refused when applied to scatter over `p`.
+        wrong_ast = Forall(
+            (
+                (n_var, LNat),
+                (p_var, fn_t),
+                (q_var, fn_t),
+                (i_var, fin_n),
+                (j_var, fin_n),
+            ),
+            Comparison(qi, "!=", qj),
+            Comparison(i_var, "!=", j_var),
+        )
+        wrong_fact = lanky.Fact(
+            id="claim:valid_ast_wrong_array",
+            kind="claim",
+            statement=(
+                "n : Nat, p : Fn[Fin(n), Int], q : Fn[Fin(n), Int] |- "
+                "forall i != j, q(i) != q(j)"
+            ),
+            term=wrong_ast,
+            status=Status.PROVED,
+            decided_by="lean",
+        )
+        c_wrong = DisjointWriteContract("i", ("y",), witness=wrong_fact)
+        assert c_wrong.evidence == "Lean-proved"
+        with pytest.raises(LIRTransformError, match="does not match"):
+            Schedule(_scatter).optimize_lir().parallelize_disjoint(
+                "i", contract=c_wrong
+            )
 
 
 # ---------------------------------------------------------------------------
