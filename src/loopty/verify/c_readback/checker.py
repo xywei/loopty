@@ -71,15 +71,21 @@ class _LIRReadbackChecker:
     """Checks parsed :class:`CKernel` against a reference :class:`LIRKernel`."""
 
     def __init__(self, spec: LIRKernel, parsed: CKernel) -> None:
+        from loopty.ir.lir._c_ident import build_lir_c_ident_map
+
         self.spec = spec
         self.parsed = parsed
         self.mismatches: list[str] = []
+        self.c_names: dict[str, str] = build_lir_c_ident_map(spec)
         self.buffer_shapes: dict[str, tuple[LIRExpr, ...]] = {
             p.name: p.shape for p in spec.params if p.is_buffer
         }
         self.buffer_dtypes: dict[str, str] = {
             p.name: p.dtype.scalar for p in spec.params if p.is_buffer
         }
+
+    def _cid(self, name: str) -> str:
+        return self.c_names.get(name, name)
 
     def _fail(self, kind: str, msg: str, line: int | None = None) -> None:
         prefix = f"line {line}: " if line is not None else ""
@@ -90,6 +96,9 @@ class _LIRReadbackChecker:
         self._check_block(self.spec.body, self.parsed.body, context="kernel body")
         # Independent read/write buffer set cross-check.
         spec_reads, spec_writes = _analyze_lir_buffers(self.spec)
+        if self.c_names:
+            spec_reads = tuple(sorted({self._cid(n) for n in spec_reads}))
+            spec_writes = tuple(sorted({self._cid(n) for n in spec_writes}))
         c_reads, c_writes, _, _, _ = _analyze_parsed_kernel(self.parsed)
         if spec_reads != c_reads:
             self._fail(
@@ -129,10 +138,11 @@ class _LIRReadbackChecker:
             self._check_param(sp, cp)
 
     def _check_param(self, sp: LIRParam, cp: CParam) -> None:
-        if sp.name != cp.name:
+        expect_name = self._cid(sp.name)
+        if expect_name != cp.name:
             self._fail(
                 "signature",
-                f"parameter name mismatch: spec={sp.name!r}, parsed={cp.name!r}",
+                f"parameter name mismatch: spec={expect_name!r}, parsed={cp.name!r}",
                 cp.line,
             )
         if sp.is_buffer != cp.is_pointer:
@@ -254,10 +264,11 @@ class _LIRReadbackChecker:
                 getattr(c_alloc, "line", None),
             )
             return
-        if c_alloc.name != spec.name:
+        expect_name = self._cid(spec.name)
+        if c_alloc.name != expect_name:
             self._fail(
                 "alloc",
-                f"local buffer name mismatch: spec={spec.name!r}, "
+                f"local buffer name mismatch: spec={expect_name!r}, "
                 f"parsed={c_alloc.name!r}",
                 c_alloc.line,
             )
@@ -329,7 +340,7 @@ class _LIRReadbackChecker:
                 return
             st = init_loop.body[0]
             if (
-                st.buffer != spec.name
+                st.buffer != expect_name
                 or st.op is not None
                 or not isinstance(st.index, CVar)
                 or st.index.name != init_loop.var
@@ -361,7 +372,9 @@ class _LIRReadbackChecker:
             return
         c_let = c_stmts[ci]
         c_atom = c_stmts[ci + 1]
-        if not isinstance(c_let, CLet) or c_let.name != spec.result_var:
+        if not isinstance(c_let, CLet) or c_let.name != self._cid(
+            spec.result_var or ""
+        ):
             self._fail(
                 "atomic",
                 f"expected result capture const {spec.result_var!r} "
@@ -389,10 +402,10 @@ class _LIRReadbackChecker:
                     line,
                 )
                 return
-            if c_stmt.name != spec.name:
+            if c_stmt.name != self._cid(spec.name):
                 self._fail(
                     "alloc",
-                    f"scalar alloc name mismatch: spec={spec.name!r}, "
+                    f"scalar alloc name mismatch: spec={self._cid(spec.name)!r}, "
                     f"parsed={c_stmt.name!r}",
                     line,
                 )
@@ -424,10 +437,11 @@ class _LIRReadbackChecker:
                     line,
                 )
                 return
-            if c_stmt.name != spec.name:
+            if c_stmt.name != self._cid(spec.name):
                 self._fail(
                     "let",
-                    f"let name mismatch: spec={spec.name!r}, parsed={c_stmt.name!r}",
+                    f"let name mismatch: spec={self._cid(spec.name)!r}, "
+                    f"parsed={c_stmt.name!r}",
                     line,
                 )
             if c_stmt.dtype != spec.resolved_dtype.scalar:
@@ -451,10 +465,10 @@ class _LIRReadbackChecker:
                     line,
                 )
                 return
-            if c_stmt.buffer != spec.buffer:
+            if c_stmt.buffer != self._cid(spec.buffer):
                 self._fail(
                     "store_target",
-                    f"store target mismatch: spec={spec.buffer!r}, "
+                    f"store target mismatch: spec={self._cid(spec.buffer)!r}, "
                     f"parsed={c_stmt.buffer!r}",
                     line,
                 )
@@ -499,10 +513,11 @@ class _LIRReadbackChecker:
                     line,
                 )
                 return
-            if c_stmt.buffer != spec.buffer or c_stmt.op != spec.op:
+            expect_buf = self._cid(spec.buffer)
+            if c_stmt.buffer != expect_buf or c_stmt.op != spec.op:
                 self._fail(
                     "atomic",
-                    f"atomic mismatch: spec=atomic_{spec.op}({spec.buffer}), "
+                    f"atomic mismatch: spec=atomic_{spec.op}({expect_buf}), "
                     f"parsed=atomic_{c_stmt.op}({c_stmt.buffer})",
                     line,
                 )
@@ -531,10 +546,11 @@ class _LIRReadbackChecker:
                     line,
                 )
                 return
-            if c_stmt.var != spec.var:
+            if c_stmt.var != self._cid(spec.var):
                 self._fail(
                     "loop_nest",
-                    f"loop variable mismatch: spec={spec.var!r}, parsed={c_stmt.var!r}",
+                    f"loop variable mismatch: spec={self._cid(spec.var)!r}, "
+                    f"parsed={c_stmt.var!r}",
                     c_stmt.line,
                 )
             expect_ty = spec.start.dtype.scalar
@@ -632,6 +648,12 @@ class _LIRReadbackChecker:
                 return
 
         sp_poly = _lir_to_int_poly(spec)
+        if sp_poly is not None and self.c_names:
+            remapped: dict[tuple[str, ...], int] = {}
+            for mono, coeff in sp_poly.items():
+                key = tuple(sorted(self._cid(v) for v in mono))
+                remapped[key] = remapped.get(key, 0) + coeff
+            sp_poly = {k: v for k, v in remapped.items() if v != 0}
         cp_poly = _c_to_int_poly(parsed)
         if sp_poly is not None and cp_poly is not None:
             if sp_poly != cp_poly:
@@ -662,10 +684,11 @@ class _LIRReadbackChecker:
             return
 
         if isinstance(spec, LIRVar):
-            if not isinstance(parsed, CVar) or parsed.name != spec.name:
+            expect_var = self._cid(spec.name)
+            if not isinstance(parsed, CVar) or parsed.name != expect_var:
                 self._fail(
                     "expression",
-                    f"{label}: expected variable {spec.name!r}, got {parsed!r}",
+                    f"{label}: expected variable {expect_var!r}, got {parsed!r}",
                     line,
                 )
                 return
@@ -679,11 +702,12 @@ class _LIRReadbackChecker:
             return
 
         if isinstance(spec, LIRLoad):
+            expect_buf = self._cid(spec.buffer)
             if not spec.indices:
-                if not isinstance(parsed, CVar) or parsed.name != spec.buffer:
+                if not isinstance(parsed, CVar) or parsed.name != expect_buf:
                     self._fail(
                         "expression",
-                        f"{label}: expected scalar load {spec.buffer!r}, "
+                        f"{label}: expected scalar load {expect_buf!r}, "
                         f"got {parsed!r}",
                         line,
                     )
@@ -699,15 +723,15 @@ class _LIRReadbackChecker:
             if not isinstance(parsed, CLoad):
                 self._fail(
                     "expression",
-                    f"{label}: expected load from {spec.buffer!r}, got {parsed!r}",
+                    f"{label}: expected load from {expect_buf!r}, got {parsed!r}",
                     line,
                 )
                 return
-            if parsed.buffer != spec.buffer:
+            if parsed.buffer != expect_buf:
                 self._fail(
                     "read_buffer",
                     f"{label}: load buffer mismatch: "
-                    f"spec={spec.buffer!r}, parsed={parsed.buffer!r}",
+                    f"spec={expect_buf!r}, parsed={parsed.buffer!r}",
                     line,
                 )
             if parsed.dtype != spec.dtype.scalar:

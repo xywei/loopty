@@ -36,6 +36,7 @@ __all__ = [
     "build_lir_c_ident_map",
     "format_c_alias_comment",
     "needs_c_ident_sanitization",
+    "sanitize_c_kernel_name",
 ]
 
 #: ISO C99 / C11 / C23 keywords and common compiler keyword extensions.
@@ -48,7 +49,8 @@ C_RESERVED_KEYWORDS: frozenset[str] = frozenset(
     volatile while complex imaginary noreturn
     _Alignas _Alignof _Atomic _BitInt _Bool _Complex _Decimal32 _Decimal64
     _Decimal128 _Generic _Imaginary _Noreturn _Static_assert _Thread_local
-    asm __asm__ __inline __inline__ __restrict __restrict__ __volatile__
+    _Pragma asm __asm__ __func__ __inline __inline__ __restrict __restrict__
+    __volatile__
     """.split()
 )
 
@@ -56,7 +58,7 @@ C_RESERVED_KEYWORDS: frozenset[str] = frozenset(
 #: collide with variable names in headers included by ``emit_c``.
 _C_HEADER_RESERVED: frozenset[str] = frozenset(
     """
-    NAN INFINITY HUGE_VAL HUGE_VALF HUGE_VALL FP_INFINITE FP_NAN FP_NORMAL
+    I NAN INFINITY HUGE_VAL HUGE_VALF HUGE_VALL FP_INFINITE FP_NAN FP_NORMAL
     FP_SUBNORMAL FP_ZERO FP_FAST_FMA FP_FAST_FMAF FP_FAST_FMAL FP_ILOGB0
     FP_ILOGBNAN MATH_ERRNO MATH_ERREXCEPT math_errhandling float_t double_t
     NULL size_t ptrdiff_t wchar_t max_align_t intmax_t uintmax_t intptr_t
@@ -64,8 +66,17 @@ _C_HEADER_RESERVED: frozenset[str] = frozenset(
     SHRT_MIN SHRT_MAX USHRT_MAX INT_MIN INT_MAX UINT_MAX LONG_MIN LONG_MAX
     ULONG_MAX LLONG_MIN LLONG_MAX ULLONG_MAX SIZE_MAX PTRDIFF_MIN PTRDIFF_MAX
     linux unix i386 malloc free abort
+    loopty_floordiv_i32 loopty_floordiv_i64 loopty_mod_i32 loopty_mod_i64
+    loopty_min_i32 loopty_min_i64 loopty_max_i32 loopty_max_i64
+    loopty_dim_to_size loopty_checked_mul_size loopty_heap_alloc
+    loopty_arena_init loopty_arena_alloc loopty_arena_reset
+    loopty_arena_used loopty_arena_remaining loopty_arena_peak
+    loopty_arena_init_static loopty_aot_manifest_json
     """.split()
 )
+
+#: ISO C 7.1.3 reserved identifier prefixes: ``_[A-Z]*`` and ``__*``.
+_C_RESERVED_PREFIX_RE = re.compile(r"^_[A-Z_]")
 
 _STDINT_RE = re.compile(
     r"^u?int(_least|_fast)?(8|16|32|64)_t$"
@@ -88,11 +99,58 @@ def needs_c_ident_sanitization(
         return True
     if name in C_RESERVED_KEYWORDS or name in _C_HEADER_RESERVED:
         return True
+    if _C_RESERVED_PREFIX_RE.match(name):
+        return True
     if name in called_c_funcs:
         return True
     if _STDINT_RE.match(name) or _MATH_CONST_RE.match(name):
         return True
     return False
+
+
+#: C standard library / math function names declared by ``<math.h>`` and
+#: ``<stdlib.h>`` that cannot be redefined as global C kernel symbols.
+_C_GLOBAL_FUNC_RESERVED: frozenset[str] = frozenset(
+    """
+    main abs labs llabs div ldiv lldiv rand srand atoi atol atoll atof strtol
+    strtoll strtoul strtoull strtod strtof exit quick_exit atexit qsort bsearch
+    calloc realloc malloc free abort system getenv
+    acos asin atan atan2 cos sin tan acosh asinh atanh cosh sinh tanh
+    exp exp2 expm1 frexp ilogb ldexp log log10 log1p log2 logb modf scalbn
+    scalbln cbrt fabs hypot pow sqrt erf erfc lgamma tgamma ceil floor
+    nearbyint rint lrint llrint round lround llround trunc fmod remainder
+    remquo copysign nan nextafter nexttoward fdim fmax fmin fma
+    """.split()
+) | frozenset(
+    f"{fn}{suf}"
+    for fn in (
+        "acos", "asin", "atan", "atan2", "cos", "sin", "tan", "acosh", "asinh",
+        "atanh", "cosh", "sinh", "tanh", "exp", "exp2", "expm1", "frexp",
+        "ilogb", "ldexp", "log", "log10", "log1p", "log2", "logb", "modf",
+        "scalbn", "scalbln", "cbrt", "fabs", "hypot", "pow", "sqrt", "erf",
+        "erfc", "lgamma", "tgamma", "ceil", "floor", "nearbyint", "rint",
+        "lrint", "llrint", "round", "lround", "llround", "trunc", "fmod",
+        "remainder", "remquo", "copysign", "nan", "nextafter", "nexttoward",
+        "fdim", "fmax", "fmin", "fma",
+    )
+    for suf in ("f", "l")
+)
+
+
+def sanitize_c_kernel_name(name: str) -> str:
+    """Return a valid C99 function identifier for kernel ``name``."""
+    if name in _C_GLOBAL_FUNC_RESERVED or needs_c_ident_sanitization(name):
+        ascii_name = re.sub(
+            r"[^0-9A-Za-z_]",
+            lambda m: f"u{ord(m.group(0)):x}",
+            name,
+        )
+        stripped = ascii_name.lstrip("_") or "kernel"
+        cand = f"{stripped}_knl"
+        if not _ASCII_IDENT_RE.match(cand) or needs_c_ident_sanitization(cand):
+            cand = f"knl_{stripped}"
+        return cand
+    return name
 
 
 def _sanitize_c_ident(

@@ -91,9 +91,13 @@ def _param_specs_from_lir(kernel: LIRKernel) -> tuple[AOTParamSpec, ...]:
 
 
 def _c_signature_from_lir(kernel: LIRKernel, *, restrict: bool = True) -> str:
+    from loopty.ir.lir._c_ident import build_lir_c_ident_map
+
+    c_names = build_lir_c_ident_map(kernel)
     ret_c = "void" if kernel.return_type is None else kernel.return_type.c_type
     sig_params: list[str] = []
     for p in kernel.params:
+        cname = c_names.get(p.name, p.name)
         if p.is_buffer:
             qual = (
                 "const "
@@ -101,13 +105,13 @@ def _c_signature_from_lir(kernel: LIRKernel, *, restrict: bool = True) -> str:
                 else ""
             )
             r_qual = "__restrict__ " if restrict else ""
-            sig_params.append(f"{qual}{p.dtype.c_type} *{r_qual}{p.name}")
+            sig_params.append(f"{qual}{p.dtype.c_type} *{r_qual}{cname}")
         elif p.dtype.is_complex:
             comp_c = p.dtype.component_type.c_type
-            sig_params.append(f"{comp_c} {p.name}_re")
-            sig_params.append(f"{comp_c} {p.name}_im")
+            sig_params.append(f"{comp_c} {cname}_re")
+            sig_params.append(f"{comp_c} {cname}_im")
         else:
-            sig_params.append(f"{p.dtype.c_type} {p.name}")
+            sig_params.append(f"{p.dtype.c_type} {cname}")
     param_str = ", ".join(sig_params) if sig_params else "void"
     return f"{ret_c} {kernel.name}({param_str})"
 
@@ -234,12 +238,15 @@ def _build_external_evidence(
 
 
 def _rename_lir_kernel(kernel: LIRKernel, new_name: str) -> LIRKernel:
-    if kernel.name == new_name:
-        return kernel
+    from loopty.ir.lir._c_ident import sanitize_c_kernel_name
+
     if not _IDENT_RE.match(new_name):
         raise ValueError(f"Invalid C/WASM kernel identifier: {new_name!r}")
+    safe_name = sanitize_c_kernel_name(new_name)
+    if kernel.name == safe_name:
+        return kernel
     return LIRKernel(
-        name=new_name,
+        name=safe_name,
         params=kernel.params,
         body=kernel.body,
         return_type=kernel.return_type,

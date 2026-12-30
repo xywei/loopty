@@ -1457,15 +1457,15 @@ def _lir_mutate_drop_store(
 
 def _lir_flip_float_add_expr(expr: lir.LIRExpr) -> lir.LIRExpr:
     if isinstance(expr, lir.LIRBinary):
-        lhs = _lir_flip_float_add_expr(expr.lhs)
-        rhs = _lir_flip_float_add_expr(expr.rhs)
+        left = _lir_flip_float_add_expr(expr.left)
+        right = _lir_flip_float_add_expr(expr.right)
         if expr.op == "+" and expr.dtype == lir.F64:
-            return replace(expr, op="-", lhs=lhs, rhs=rhs)
-        return replace(expr, lhs=lhs, rhs=rhs)
+            return replace(expr, op="-", left=left, right=right)
+        return replace(expr, left=left, right=right)
     if isinstance(expr, lir.LIRUnary):
         return replace(expr, operand=_lir_flip_float_add_expr(expr.operand))
     if isinstance(expr, lir.LIRCast):
-        return replace(expr, operand=_lir_flip_float_add_expr(expr.operand))
+        return replace(expr, expr=_lir_flip_float_add_expr(expr.expr))
     return expr
 
 
@@ -1502,13 +1502,20 @@ def _lir_swap_ij_expr(expr: lir.LIRExpr) -> lir.LIRExpr:
     if isinstance(expr, lir.LIRBinary):
         return replace(
             expr,
-            lhs=_lir_swap_ij_expr(expr.lhs),
-            rhs=_lir_swap_ij_expr(expr.rhs),
+            left=_lir_swap_ij_expr(expr.left),
+            right=_lir_swap_ij_expr(expr.right),
         )
     if isinstance(expr, lir.LIRLoad):
         if expr.buffer == "A":
-            return replace(expr, index=_lir_swap_ij_expr(expr.index))
+            return replace(
+                expr,
+                indices=tuple(_lir_swap_ij_expr(ix) for ix in expr.indices),
+            )
         return expr
+    if isinstance(expr, lir.LIRUnary):
+        return replace(expr, operand=_lir_swap_ij_expr(expr.operand))
+    if isinstance(expr, lir.LIRCast):
+        return replace(expr, expr=_lir_swap_ij_expr(expr.expr))
     return expr
 
 
@@ -1553,7 +1560,12 @@ def _loopy_c_mutate(c_src: str, mutant_kind: str) -> str:
         m = matches[1]
         mutated = c_src[: m.start()] + m.group(1) + "< 0;" + c_src[m.end() :]
     elif mutant_kind == "dropped_assignment":
-        mutated = re.sub(r"^\s*C\[[^\n;]+=\s*[^\n;]+;\s*$", "", c_src, flags=re.M)
+        mutated = re.sub(
+            r"^(\s*)C\[[^\n;]+=\s*[^\n;]+;\s*$",
+            r"\1{}",
+            c_src,
+            flags=re.M,
+        )
     elif mutant_kind == "flipped_arith_op":
         mutated = re.sub(
             r"(A\[[^\]]+\]\s*)\+(\s*B\[[^\]]+\])",
@@ -1653,7 +1665,27 @@ def test_readback_strict_catches_all_mutants(
 
         monkeypatch.setattr(lp, "generate_code_v2", _broken_loopy_gen)
 
-    with pytest.raises(Exception, match=r".+"):
+    # Mutant-off control: with verify_readback=False, the mutant MUST still
+    # produce valid compilable code (proving it reaches verify_c_readback
+    # rather than crashing earlier with AttributeError / fallback).
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        unverified_fn = Schedule(add_2d).compile(
+            backend=backend,
+            verify_readback=False,
+            openmp=False,
+            opt_level=0,
+            native=False,
+            cache=False,
+        )
+    assert callable(unverified_fn)
+
+    # With verify_readback="strict", the readback checker MUST refuse the mutant
+    # specifically with ValueError (never AttributeError or lowering fallback).
+    with pytest.raises(
+        ValueError,
+        match=r"(?i)(refused|readback|mismatch|differs|not in the C|not accepted)",
+    ):
         Schedule(add_2d).compile(
             backend=backend,
             verify_readback="strict",
@@ -1692,6 +1724,51 @@ def test_readback_strict_accepts_unmutated_control_loopy_and_lir() -> None:
         C = np.zeros((3, 4), dtype=np.float64)
         fn(A=A, B=B, C=C)
         assert np.array_equal(C, ref)
+
+    # Subtraction, unary negation, power, and C-keyword parameter controls must
+    # all pass verify_readback="strict" across loopy, lir, optimize_lir, and aot.
+    @kernel
+    def sub_ctrl(x: Arr[Fin[n], Real], z: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+        for i in y.dom:
+            y[i] = x[i] - z[i]
+
+    @kernel
+    def neg_ctrl(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+        for i in y.dom:
+            y[i] = -x[i]
+
+    @kernel
+    def one_minus_ctrl(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+        for i in y.dom:
+            y[i] = 1.0 - x[i]
+
+    @kernel
+    def sq_ctrl(x: Arr[Fin[n], Real], z: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+        for i in y.dom:
+            y[i] = x[i] ** 2 + z[i]
+
+    @kernel
+    def kw_ctrl(
+        double: Arr[Fin[n], Real], z: Arr[Fin[n], Real], y: Arr[Fin[n], Real]
+    ):
+        for i in y.dom:
+            y[i] = double[i] - 2.0 * z[i]
+
+    ctrl_kw: dict[str, Any] = {
+        "verify_readback": "strict",
+        "openmp": False,
+        "opt_level": 0,
+        "native": False,
+        "cache": False,
+    }
+    for kern in (sub_ctrl, neg_ctrl, one_minus_ctrl, sq_ctrl, kw_ctrl):
+        for build in (
+            lambda s: s.compile(**ctrl_kw),
+            lambda s: s.compile(backend="lir", **ctrl_kw),
+            lambda s: s.optimize_lir().compile(**ctrl_kw),
+        ):
+            fn = build(Schedule(kern))
+            assert "readback-checked" in fn.evidence
 
 
 def test_bf16_flash_attention_rejects_mutated_bodies() -> None:

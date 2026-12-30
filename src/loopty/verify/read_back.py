@@ -99,6 +99,8 @@ def read_back(
     *,
     strict_param_order: bool = True,
     allow_lir_syntax: bool = False,
+    expected_name: str | None = None,
+    c_names: Mapping[str, str] | None = None,
 ) -> ReadBack:
     """Read back the C of ``obj``, a kernel or a schedule for the C target.
 
@@ -116,8 +118,18 @@ def read_back(
         function = c.read_c(code, allow_lir_syntax=allow_lir_syntax)
         kernel = _Scheduled(obj)
         name = kernel.name
+        if c_names is not None:
+            lmap = kernel.loopy_from_logical
+            c_to_loopy = {
+                c_names.get(k, k): lmap.get(k, k)
+                for k in (*c_names, *lmap)
+                if c_names.get(k, k) != lmap.get(k, k)
+            }
+            if c_to_loopy:
+                function = c.remap_names(function, c_to_loopy)
         found = _Comparison(
-            function, kernel, strict_param_order=strict_param_order
+            function, kernel, strict_param_order=strict_param_order,
+            expected_name=expected_name,
         )
         pairs = found.run()
     except (c.NotRead, _NotTaken) as exc:
@@ -192,6 +204,10 @@ class _Scheduled:
         self.lengths = lowering.row_length_inits.keys() - {
             site.name for stmt in term.stmts for site in direct_bounds(stmt, term)
         }
+        self.loopy_from_logical: dict[str, str] = {}
+        for tag, text in self.kernel.preambles:
+            if tag == "00_loopty_names":
+                self.loopy_from_logical.update(c.parse_alias_comment(text))
 
     def statements(self) -> list[_Statement]:
         """The instructions in the order of the schedule."""
@@ -989,15 +1005,13 @@ class _Pair:
 
 class _Comparison:
     def __init__(
-        self,
-        function: c.Function,
-        kernel: _Scheduled,
-        *,
-        strict_param_order: bool = True,
+        self, function: c.Function, kernel: _Scheduled, *,
+        strict_param_order: bool = True, expected_name: str | None = None,
     ) -> None:
         self.function = function
         self.kernel = kernel
         self.strict_param_order = strict_param_order
+        self.expected_name = expected_name
         self.needs: dict[str, None] = {}
         self.sizes = {}
         for name, kind in kernel.scalars.items():
@@ -1052,7 +1066,7 @@ class _Comparison:
 
     def declarations(self) -> None:
         function, kernel = self.function, self.kernel.kernel
-        if function.name != kernel.name:
+        if function.name != (self.expected_name or kernel.name):
             raise _Differs(f"the function is called {function.name}")
         wanted = [
             (
@@ -1329,6 +1343,13 @@ class _Comparison:
         a, b = _negated(a), _negated(b)
         if isinstance(b, c.Op) and b.op == "**" and self.power(a, b, same):
             return True
+        if (
+            isinstance(a, c.Call) and a.name == "pow" and a.type in _REAL
+            and isinstance(a.args[1], c.Num) and a.args[1].value == 2.0
+            and isinstance(b, c.Op) and b.op == "*" and a.type == b.type
+            and same(a.args[0], b.args[0]) and same(a.args[0], b.args[1])
+        ):
+            return True
         if type(a) is type(b) and a.type == b.type:
             if isinstance(a, c.Num) and isinstance(b, c.Num):
                 alike = _one_value(a.value, b.value)
@@ -1420,19 +1441,31 @@ def _narrows(node: c.Expr) -> bool:
 
 
 def _negated(node: c.Expr) -> c.Expr:
-    """``-1 * literal`` and ``x - literal`` normalized without changing rounding."""
+    """Normalize exact IEEE-754/signed-int negation and subtraction forms."""
     if isinstance(node, c.Cast):
         inside = _negated(node.arg)
         return c.convert(inside, node.type) if isinstance(inside, c.Num) else node
-    if isinstance(node, c.Op) and node.op == "*" and node.type in _REAL:
+    signed = node.type in _REAL or node.type in ("int32", "int64")
+    if not (isinstance(node, c.Op) and signed):
+        return node
+    if node.op == "*":
         one, other = node.args
-        if one == c.Num(node.type, -1.0) and isinstance(other, c.Num):
-            return c.Num(node.type, -other.value)
-    if isinstance(node, c.Op) and node.op == "-" and node.type in _REAL:
+        if isinstance(one, c.Num) and one.value == -1:
+            return _negated(c.Op(node.type, "neg", (other,)))
+    elif node.op == "neg":
+        arg = _negated(node.args[0])
+        if isinstance(arg, c.Num):
+            return c.Num(node.type, -arg.value)
+        if isinstance(arg, c.Op) and arg.op == "neg":
+            return arg.args[0]
+        if isinstance(arg, c.Op) and arg.op == "*":
+            u, v = arg.args
+            if isinstance(u, c.Num) and u.value != 0 and u.value == u.value:
+                return _negated(c.Op(node.type, "*", (c.Num(node.type, -u.value), v)))
+        return c.Op(node.type, "neg", (arg,))
+    elif node.op == "-":
         lhs, rhs = node.args
-        rhs_n = _negated(rhs)
-        if isinstance(rhs_n, c.Num) and rhs_n.value != 0.0:
-            return c.Op(node.type, "+", (lhs, c.Num(node.type, -rhs_n.value)))
+        return c.Op(node.type, "+", (lhs, _negated(c.Op(node.type, "neg", (rhs,)))))
     return node
 
 
