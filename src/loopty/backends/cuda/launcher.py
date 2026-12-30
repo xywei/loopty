@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ctypes
 import math
+import numbers
 import os
 import re
 import shutil
@@ -76,8 +77,9 @@ def _extract_device_ptr(obj: Any) -> int:
         return 0
     if isinstance(obj, int):
         return obj
-    if hasattr(obj, "data_ptr") and callable(obj.data_ptr):
-        return int(obj.data_ptr())
+    if callable(getattr(obj, "data_ptr", None)):
+        raw_ptr: Any = obj.data_ptr()
+        return int(raw_ptr)
     iface = getattr(obj, "__cuda_array_interface__", None)
     if isinstance(iface, dict) and "data" in iface:
         return int(iface["data"][0])
@@ -90,28 +92,91 @@ def _extract_device_ptr(obj: Any) -> int:
     )
 
 
+_EXTENDED_FLOAT_ITEMSIZES: dict[str, int] = {
+    "bfloat16": 2,
+    "float8_e4m3fn": 1,
+    "float8_e5m2": 1,
+}
+
+_DTYPE_ALIASES: dict[str, str] = {
+    "bf16": "bfloat16",
+    "bfloat16": "bfloat16",
+    "__nv_bfloat16": "bfloat16",
+    "__bf16": "bfloat16",
+    "fp8_e4m3fn": "float8_e4m3fn",
+    "f8_e4m3fn": "float8_e4m3fn",
+    "float8_e4m3fn": "float8_e4m3fn",
+    "fp8_e5m2": "float8_e5m2",
+    "f8_e5m2": "float8_e5m2",
+    "float8_e5m2": "float8_e5m2",
+    "fp16": "float16",
+    "f16": "float16",
+    "half": "float16",
+    "__half": "float16",
+    "fp32": "float32",
+    "f32": "float32",
+    "fp64": "float64",
+    "f64": "float64",
+    "bool_": "bool",
+}
+
+
+def _normalize_dtype_name(raw: Any) -> str:
+    """Normalize a framework dtype object or string to its canonical name."""
+    text = getattr(raw, "name", None)
+    text = str(raw) if not isinstance(text, str) else text
+    name = text.strip().lower()
+    for prefix in (
+        "torch.",
+        "jax.numpy.",
+        "jnp.",
+        "ml_dtypes.",
+        "numpy.",
+        "np.",
+        "cupy.",
+        "cp.",
+    ):
+        if name.startswith(prefix):
+            name = name[len(prefix) :]
+            break
+    return _DTYPE_ALIASES.get(name, name)
+
+
 def _type_and_contiguity(obj: Any) -> tuple[str, bool]:
     """The element type of a device array, by name, and whether it is contiguous."""
-    import numpy as np
-
     contiguous = getattr(obj, "is_contiguous", None)
     if callable(contiguous):  # torch
-        return str(obj.dtype).removeprefix("torch."), bool(contiguous())
+        return _normalize_dtype_name(obj.dtype), bool(contiguous())
+
     iface = getattr(obj, "__cuda_array_interface__", None)
     if isinstance(iface, dict):
-        dtype, strides = np.dtype(iface["typestr"]), iface.get("strides")
-        shape = tuple(iface["shape"])
+        raw_dtype: Any = iface["typestr"]
+        strides = iface.get("strides")
+        shape = tuple(int(s) for s in iface["shape"])
     else:
-        dtype, strides = np.dtype(obj.dtype), getattr(obj, "strides", None)
-        shape = tuple(obj.shape)
+        raw_dtype = obj.dtype
+        strides = getattr(obj, "strides", None)
+        shape = tuple(int(s) for s in obj.shape)
+
+    norm = _normalize_dtype_name(raw_dtype)
+    if norm in _EXTENDED_FLOAT_ITEMSIZES:
+        dtype_name = norm
+        itemsize = _EXTENDED_FLOAT_ITEMSIZES[norm]
+    else:
+        import numpy as np
+
+        dtype = np.dtype(raw_dtype)
+        dtype_name = _normalize_dtype_name(dtype.name)
+        itemsize = dtype.itemsize
+
     if strides is None or 0 in shape:
-        return dtype.name, True
-    step = dtype.itemsize
+        return dtype_name, True
+    step = itemsize
     for extent, stride in zip(reversed(shape), reversed(strides), strict=True):
-        if extent != 1 and stride != step:
-            return dtype.name, False
+        if extent != 1 and int(stride) != step:
+            return dtype_name, False
         step *= extent
-    return dtype.name, True
+    return dtype_name, True
 
 
 def _cptr(kernel: str, name: str, obj: Any, dtype: str) -> ctypes.c_void_p:
@@ -121,9 +186,10 @@ def _cptr(kernel: str, name: str, obj: Any, dtype: str) -> ctypes.c_void_p:
     """
     if obj is not None and not isinstance(obj, int):
         have, contiguous = _type_and_contiguity(obj)
+        want = _normalize_dtype_name(dtype)
         # numpy has no bfloat16; its 16 bits are passed as uint16 or as raw bytes.
-        bits = dtype == "bfloat16" and have in ("uint16", "void16")
-        if have != dtype and not bits:
+        bits = want == "bfloat16" and have in ("uint16", "void16")
+        if have != want and not bits:
             raise ValueError(
                 f"{kernel} reads {name} as {dtype}; the array passed has elements of "
                 f"{have}. Pass it as the type the kernel reads: nothing is converted"
@@ -137,21 +203,51 @@ def _cptr(kernel: str, name: str, obj: Any, dtype: str) -> ctypes.c_void_p:
 
 
 def _extract_stream_ptr(stream: Any) -> int:
-    """Extract a raw CUstream pointer handle (0 for legacy default stream)."""
-    if stream is None or stream == 0:
+    """Extract a raw CUstream pointer handle (0 for legacy default stream).
+
+    Accepts ``None``, ``0``, raw integer handles, PyTorch ``torch.cuda.Stream``
+    (``.cuda_stream``), CUDA Python ``__cuda_stream__``, CuPy ``Stream``
+    (``.ptr``), and ``cuda.core.Stream`` (``.handle``).
+    """
+    if stream is None:
         return 0
-    if isinstance(stream, int):
-        return stream
+    if isinstance(stream, bool):
+        raise TypeError("CUDA stream handle cannot be a bool")
+    if isinstance(stream, numbers.Integral):
+        ptr = int(stream)
+        if ptr < 0:
+            raise ValueError(f"CUDA stream handle must be non-negative, got {ptr}")
+        return ptr
     if hasattr(stream, "cuda_stream"):
-        return int(stream.cuda_stream)
-    if hasattr(stream, "__cuda_stream__"):
-        proto = stream.__cuda_stream__()
+        raw = stream.cuda_stream
+        if raw is not None:
+            ptr = int(raw)
+            if ptr < 0:
+                raise ValueError(f"CUDA stream handle must be non-negative, got {ptr}")
+            return ptr
+    proto_fn = getattr(stream, "__cuda_stream__", None)
+    if callable(proto_fn):
+        proto = proto_fn()
         if isinstance(proto, tuple) and len(proto) >= 2:
-            return int(proto[1])
+            ptr = int(proto[1])
+            if ptr < 0:
+                raise ValueError(f"CUDA stream handle must be non-negative, got {ptr}")
+            return ptr
     for attr in ("ptr", "handle"):
         if hasattr(stream, attr):
-            return int(getattr(stream, attr))
-    return 0
+            raw = getattr(stream, attr)
+            if raw is not None:
+                ptr = int(raw)
+                if ptr < 0:
+                    raise ValueError(
+                        f"CUDA stream handle must be non-negative, got {ptr}"
+                    )
+                return ptr
+    raise TypeError(
+        f"cannot extract CUDA stream handle from {type(stream).__name__}; "
+        "expected None, an int handle, torch.cuda.Stream (.cuda_stream), "
+        "CuPy Stream (.ptr), cuda.core.Stream (.handle), or __cuda_stream__"
+    )
 
 
 _VOID_P = ctypes.c_void_p
@@ -370,6 +466,27 @@ class CompiledCudaKernel:
                 self._configured_smem[symbol] = smem_bytes
         return fn
 
+    def prepare(
+        self, symbol: str | None = None, *, smem_bytes: int | None = None
+    ) -> None:
+        """Pre-load the cubin, function handle(s), and dynamic smem attribute.
+
+        Call before entering CUDA Graph capture so subsequent launches perform
+        zero module loads or driver attribute mutations during capture.
+        """
+        if symbol is not None:
+            eff_smem = (
+                self.emitted.smem_bytes if smem_bytes is None else int(smem_bytes)
+            )
+            self._ensure_loaded(symbol, eff_smem)
+            return
+        meta = self.emitted.metadata
+        if self.template == "decode_fp16_gqa":
+            self._ensure_loaded(str(meta["stage1_name"]), self.emitted.smem_bytes)
+            self._ensure_loaded(str(meta["stage2_name"]), 0)
+            return
+        self._ensure_loaded(self.emitted.name, self.emitted.smem_bytes)
+
     def launch_raw(
         self,
         symbol: str,
@@ -566,46 +683,49 @@ class CompiledCudaKernel:
                 f"{tuple(A.shape)}, {tuple(B.shape)}"
             )
         if batched:
-            batch, M, K = (int(x) for x in A.shape)
-            N = int(B.shape[1 if trans_b else 2])
-            c_shape: tuple[int, ...] = (batch, M, N)
+            batch, m_dim, k_dim = (int(x) for x in A.shape)
+            n_dim = int(B.shape[1 if trans_b else 2])
+            c_shape: tuple[int, ...] = (batch, m_dim, n_dim)
         else:
             batch = 1
-            M, K = (int(x) for x in A.shape)
-            N = int(B.shape[0 if trans_b else 1])
-            c_shape = (M, N)
+            m_dim, k_dim = (int(x) for x in A.shape)
+            n_dim = int(B.shape[0 if trans_b else 1])
+            c_shape = (m_dim, n_dim)
 
-        if C is None:
-            C = _alloc_like(A, c_shape, "float64")
+        out_c = _alloc_like(A, c_shape, "float64") if C is None else C
         block_m, block_n = int(meta["block_m"]), int(meta["block_n"])
         args: list[Any] = [
-            _cptr(self.name, "C", C, "float64"),
+            _cptr(self.name, "C", out_c, "float64"),
             _cptr(self.name, "A", A, "float64"),
             _cptr(self.name, "B", B, "float64"),
-            _size(self.name, "M", M),
-            _size(self.name, "N", N),
-            _size(self.name, "K", K),
-            _size(self.name, "K", K),
-            _size(self.name, "ldb", K if trans_b else N),
-            _size(self.name, "N", N),
+            _size(self.name, "M", m_dim),
+            _size(self.name, "N", n_dim),
+            _size(self.name, "K", k_dim),
+            _size(self.name, "K", k_dim),
+            _size(self.name, "ldb", k_dim if trans_b else n_dim),
+            _size(self.name, "N", n_dim),
         ]
         if batched:
             args.extend(
                 (
-                    ctypes.c_longlong(M * K),
-                    ctypes.c_longlong(N * K),
-                    ctypes.c_longlong(M * N),
+                    ctypes.c_longlong(m_dim * k_dim),
+                    ctypes.c_longlong(n_dim * k_dim),
+                    ctypes.c_longlong(m_dim * n_dim),
                 )
             )
         self.launch_raw(
             self.emitted.name,
-            ((N + block_n - 1) // block_n, (M + block_m - 1) // block_m, batch),
+            (
+                (n_dim + block_n - 1) // block_n,
+                (m_dim + block_m - 1) // block_m,
+                batch,
+            ),
             self.emitted.block_dim,
             tuple(args),
             smem_bytes=self.emitted.smem_bytes,
             stream=stream,
         )
-        return C
+        return out_c
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         """Dispatch to ``run_attention``, ``run_decode``, or ``run_gemm``."""
@@ -640,7 +760,7 @@ def _alloc_like(ref: Any, shape: tuple[int, ...], dtype_name: str) -> Any:
     """Allocate an uninitialized device tensor matching ``ref``'s framework."""
     mod = type(ref).__module__.split(".")[0]
     if mod == "torch":
-        import torch
+        import torch  # pyright: ignore[reportMissingImports]
 
         dt_map = {
             "float32": torch.float32,
@@ -648,9 +768,13 @@ def _alloc_like(ref: Any, shape: tuple[int, ...], dtype_name: str) -> Any:
             "bfloat16": torch.bfloat16,
             "float64": torch.float64,
         }
+        for fp8_name in ("float8_e4m3fn", "float8_e5m2"):
+            fp8_dt = getattr(torch, fp8_name, None)
+            if fp8_dt is not None:
+                dt_map[fp8_name] = fp8_dt
         return torch.empty(shape, dtype=dt_map[dtype_name], device=ref.device)
     if mod == "cupy":
-        import cupy as cp
+        import cupy as cp  # pyright: ignore[reportMissingImports]
 
         return cp.empty(shape, dtype=dtype_name)
     raise TypeError(
