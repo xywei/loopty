@@ -324,8 +324,9 @@ class ArgumentPlan:
             starts = layout.table_bases if packed else layout.box_bases
             fixed[argument] = starts[piece]
         values: dict[str, int] = {}
-        if lowering.storage or aside:
-            # a size an array set aside carried has no shape left to be read off
+        if lowering.storage or aside or self.shapeless:
+            # a size carried only by a set-aside, packed, or shapeless array
+            # has no loopy shape left to be read off
             values = {
                 name: sizes[name] for name in lowering.value_args if name in sizes
             }
@@ -368,7 +369,11 @@ class ArgumentPlan:
                 out[name] = _as_numpy(value, dtypes.get(name), name)
             else:
                 out[name] = _as_scalar(value, dtypes.get(name))
-        sizes = resolve_sizes(self.types, supplied) if lowering.storage or aside else {}
+        sizes = (
+            resolve_sizes(self.types, supplied)
+            if lowering.storage or aside or self.shapeless
+            else {}
+        )
         fixed, values = self.sized(layouts, sizes, aside)
         out.update(fixed)
         for name, owner in self.term.stored_counts:

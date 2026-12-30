@@ -122,34 +122,26 @@ class _ScheduleIntrospectionMixin:
         root = handle.root
         if root is self._source or _term_of(root) is self._term:
             return
-        # Accept handles from the unspecialized origin kernel/program, or from
-        # an enclosing LaunchPlan's source program.
-        source_origin = getattr(self._source, "_origin", None)
-        root_origin = getattr(root, "_origin", None)
-        if (
-            (source_origin is not None and root is source_origin)
-            or (root_origin is not None and root_origin is self._source)
-            or (
-                source_origin is not None
-                and root_origin is not None
-                and source_origin is root_origin
-            )
-        ):
+
+        # Accept handles from any kernel/program sharing an ``_origin`` ancestor
+        # with this schedule's source (for example after chained term rewrites
+        # like ``scale_output().batch()`` replayed through ``specialize()``), or
+        # from an enclosing LaunchPlan's ``_parent_source``.
+        def _origin_chain(obj: Any) -> set[int]:
+            ids: set[int] = set()
+            cur = obj
+            while cur is not None and id(cur) not in ids:
+                ids.add(id(cur))
+                cur = getattr(cur, "_origin", None)
+            return ids
+
+        family_ids = (
+            _origin_chain(self._source)
+            | _origin_chain(getattr(self, "_parent_source", None))
+            | _origin_chain(getattr(self, "_first_source", None))
+        )
+        if family_ids & _origin_chain(root):
             return
-        parent = getattr(self, "_parent_source", None)
-        if parent is not None:
-            parent_origin = getattr(parent, "_origin", None)
-            if (
-                root is parent
-                or (parent_origin is not None and root is parent_origin)
-                or (root_origin is not None and root_origin is parent)
-                or (
-                    parent_origin is not None
-                    and root_origin is not None
-                    and parent_origin is root_origin
-                )
-            ):
-                return
         mine = self._handles.name
         suggestion = ""
         if isinstance(handle, Loop) and handle.binder is not None:
