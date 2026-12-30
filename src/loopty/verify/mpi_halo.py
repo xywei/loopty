@@ -33,11 +33,17 @@ from typing import Any
 from lanky.ir import Add as _lanky_Add
 from lanky.ir import Var as _lanky_Var
 
+from loopty.verify._mpi_shift import (
+    ShiftInvarianceViolation,
+    check_mpi_shift_invariance,
+)
+
 __all__ = [
     "CarriedDependenceViolation",
     "HaloViolation",
     "MPIHaloCheckResult",
     "NonAffineHaloRead",
+    "ShiftInvarianceViolation",
     "check_mpi_halo_soundness",
     "enforce_mpi_halo_basis",
     "extract_term",
@@ -91,10 +97,15 @@ class MPIHaloCheckResult:
     non_affine_reads: tuple[NonAffineHaloRead, ...]
     primary_fact: Any
     facts: tuple[Any, ...]
+    shift_violations: tuple[ShiftInvarianceViolation, ...] = ()
 
     @property
     def is_refuted(self) -> bool:
-        return bool(self.halo_violations or self.carried_dependences)
+        return bool(
+            self.halo_violations
+            or self.carried_dependences
+            or self.shift_violations
+        )
 
     @property
     def is_undecided(self) -> bool:
@@ -133,6 +144,14 @@ class MPIHaloCheckResult:
                 lines.append(
                     f"  axis {v.axis}, {v.stmt_id} reading {v.read_index} "
                     f"with declared halo {v.declared_halo}{req_txt}: {v.witness}"
+                )
+        if self.shift_violations:
+            lines.append(
+                f"{self.owner}: kernel is not shift/size-invariant across MPI ranks:"
+            )
+            for sv in self.shift_violations[:4]:
+                lines.append(
+                    f"  axis {sv.axis}, {sv.stmt_id} ({sv.kind}): {sv.witness}"
                 )
         return "\n".join(lines)
 
@@ -1038,20 +1057,40 @@ def check_mpi_halo_soundness(
         (lo, hi) for lo, hi in zip(req_lo_per_ax, req_hi_per_ax, strict=True)
     )
 
+    # 3b. Check shift/size invariance along every divided axis (#1051):
+    # refuses divided loop indices / sizes used as numerical values and
+    # guards / reduction domains that are not window-shift invariant.
+    shift_violations = check_mpi_shift_invariance(
+        term,
+        schedule,
+        axes_t,
+        halos_t,
+        periodics_t,
+        dist_in=dist_in,
+        written_arrays=_written_arrays,
+        distributed_outputs=dist_out_override,
+        halo_offset_arg=halo_offset_arg,
+        reduce_op=reduce_op,
+        reflected_names=reflected_names,
+    )
+
     # 4. Construct DecidedFact(s).
-    if halo_violations or carried_deps:
+    if halo_violations or carried_deps or shift_violations:
         reasons: list[str] = []
         if carried_deps:
             reasons.append(carried_deps[0].witness)
         if halo_violations:
             reasons.append(halo_violations[0].witness)
+        if shift_violations:
+            reasons.append(shift_violations[0].witness)
         primary_fact = as_decided(
             Fact(
                 id=fid,
                 kind="mpi-halo",
                 statement=(
                     f"{owner}: declared halo {halos_t} along axis {axes_t} is "
-                    "refuted by kernel accesses or carried dependences"
+                    "refuted by kernel accesses, carried dependences, or "
+                    "non-shift-invariant index/size/guard use"
                 ),
                 term=None,
                 status=Status.REFUTED,
@@ -1061,11 +1100,13 @@ def check_mpi_halo_soundness(
                     "declared_halos": halos_t,
                     "required_halos": required_halos_t,
                     "carried_dependence": bool(carried_deps),
+                    "shift_invariant": not bool(shift_violations),
                     "halo_sufficiency": "refuted",
                     "reason": "; ".join(reasons),
                     "witnesses": tuple(
                         [d.witness for d in carried_deps]
                         + [v.witness for v in halo_violations]
+                        + [sv.witness for sv in shift_violations]
                     ),
                 },
                 where=where,
@@ -1137,6 +1178,7 @@ def check_mpi_halo_soundness(
         non_affine_reads=tuple(non_affine_reads),
         primary_fact=primary_fact,
         facts=(primary_fact,),
+        shift_violations=tuple(shift_violations),
     )
 
 

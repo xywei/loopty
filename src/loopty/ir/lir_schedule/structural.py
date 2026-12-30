@@ -41,6 +41,10 @@ from loopty.ir.region_lineage import (
     RegionLineageEdge,
 )
 
+from ._dep_check import (
+    check_split_merge_array_dependences,
+    loop_bound_vars_and_bufs,
+)
 from .analysis import (
     _analyze_effects,
     _collect_all_names,
@@ -673,39 +677,56 @@ class _StructuralTransformsMixin:
             )
 
         # 3. Check loop bounds not mutated by either half.
-        bound_vars: set[str] = set()
-        bound_bufs: set[str] = set()
-        for be in (loop_node.start, loop_node.stop, loop_node.step):
-            bv, bb = _expr_vars_and_bufs(be)
-            bound_vars.update(bv)
-            bound_bufs.update(bb)
+        bound_vars, bound_bufs = loop_bound_vars_and_bufs(loop_node)
         mutated_bounds = bound_bufs & (eff1.bufs_written | eff2.bufs_written)
         if mutated_bounds:
             raise LIRTransformError(
                 f"fission({loop!r}, {split_at}): loop bounds read buffer(s) "
                 f"{sorted(mutated_bounds)} mutated inside the loop"
             )
-
-        # 4. Backward dependence check: W2 ∩ R1 (part2 writes array read by part1).
-        backward_deps = eff2.bufs_written & eff1.bufs_read
-        if backward_deps:
+        mutated_bound_scalars = bound_vars & (
+            eff1.outer_scalar_writes | eff2.outer_scalar_writes
+        )
+        if mutated_bound_scalars:
             raise LIRTransformError(
-                f"fission({loop!r}, {split_at}): refused due to backward "
-                f"dependence on buffer(s) {sorted(backward_deps)} (written after "
-                "split_at and read before split_at)"
-            )
-
-        # 5. Output dependence check: W1 ∩ W2 (both halves write the same buffer).
-        waw_deps = eff1.bufs_written & eff2.bufs_written
-        if waw_deps:
-            raise LIRTransformError(
-                f"fission({loop!r}, {split_at}): refused due to output (WAW) "
-                f"dependence on buffer(s) {sorted(waw_deps)} written on both "
-                "sides of split_at"
+                f"fission({loop!r}, {split_at}): loop bounds read scalar(s) "
+                f"{sorted(mutated_bound_scalars)} mutated inside the loop"
             )
 
         vars_scope, bufs_scope = _collect_scope_at_path(self._kernel, path, idx)
         int_vars = {k for k, v in vars_scope.items() if v.is_int}
+
+        # 4-6. Full cross-iteration array dependence checks across split_at:
+        #   - W2 <-> R1 (backward true dependence: part2 writes, later part1 reads)
+        #   - W1 <-> W2 (output / WAW dependence across iterations)
+        #   - W1 <-> R2 (carried anti-dependence / WAR: part2 reads cell that a
+        #     later iteration of part1 overwrites, e.g. a[i]=...; y[i]=a[i+1])
+        w2_r1_deps, waw_deps, war_deps = check_split_merge_array_dependences(
+            part1,
+            part2,
+            loop_node,
+            invariant_vars=int_vars,
+            outer_mutated_scalars=eff1.outer_scalar_writes | eff2.outer_scalar_writes,
+        )
+        if w2_r1_deps:
+            raise LIRTransformError(
+                f"fission({loop!r}, {split_at}): refused due to backward "
+                f"dependence on buffer(s) {w2_r1_deps} (written after "
+                "split_at and read before split_at across iterations)"
+            )
+        if waw_deps:
+            raise LIRTransformError(
+                f"fission({loop!r}, {split_at}): refused due to output (WAW) "
+                f"dependence on buffer(s) {waw_deps} written on both "
+                "sides of split_at"
+            )
+        if war_deps:
+            raise LIRTransformError(
+                f"fission({loop!r}, {split_at}): refused due to loop-carried "
+                f"anti (WAR) dependence on buffer(s) {war_deps} (read after "
+                "split_at before a later iteration overwrites it before split_at)"
+            )
+
         param_order = tuple(p.name for p in self._kernel.params)
 
         name1 = names[0] if names is not None and len(names) >= 1 else None
@@ -842,19 +863,64 @@ class _StructuralTransformsMixin:
             raise LIRTransformError(
                 f"fuse({first!r}, {second!r}): cannot fuse loops containing LIRBarrier"
             )
-        # Disallow cross-iteration RAW dependence if second reads a buffer
-        # written by first at an index that is not strictly pointwise in loop1.var.
-        shared_rw = eff1.bufs_written & eff2.bufs_read
-        for bname in shared_rw:
-            writes_b = [s for s in eff1.stores if s.buffer == bname]
-            reads_b = [ld for ld in eff2.loads if ld.buffer == bname]
-            w_idx = {s.indices for s in writes_b}
-            r_idx = {ld.indices for ld in reads_b}
-            if w_idx != r_idx:
-                raise LIRTransformError(
-                    f"fuse({first!r}, {second!r}): refused due to non-pointwise "
-                    f"dependence on buffer {bname!r}"
-                )
+        # Check loop bounds not mutated by either loop (fusing evaluates bounds once).
+        bound_vars, bound_bufs = loop_bound_vars_and_bufs(loop1)
+        mutated_bounds = bound_bufs & (eff1.bufs_written | eff2.bufs_written)
+        if mutated_bounds:
+            raise LIRTransformError(
+                f"fuse({first!r}, {second!r}): loop bounds read buffer(s) "
+                f"{sorted(mutated_bounds)} mutated inside the loops"
+            )
+        mutated_bound_scalars = bound_vars & (
+            eff1.outer_scalar_writes | eff2.outer_scalar_writes
+        )
+        if mutated_bound_scalars:
+            raise LIRTransformError(
+                f"fuse({first!r}, {second!r}): loop bounds read scalar(s) "
+                f"{sorted(mutated_bound_scalars)} mutated inside the loops"
+            )
+        # Check enclosing scalar alloc dependences across the two loops.
+        shared_scalars = (
+            eff1.outer_scalar_writes & (eff2.vars_read | eff2.outer_scalar_writes)
+        ) | (eff2.outer_scalar_writes & eff1.vars_read)
+        if shared_scalars:
+            raise LIRTransformError(
+                f"fuse({first!r}, {second!r}): refused due to loop-carried "
+                f"dependence on scalar allocation(s) {sorted(shared_scalars)}"
+            )
+
+        vars_scope, bufs_scope = _collect_scope_at_path(self._kernel, rp1, ri1)
+        int_vars = {k for k, v in vars_scope.items() if v.is_int}
+
+        # Check all three fusion-preventing array dependence classes:
+        #   - R1 <-> W2 (WAR: loop2 writes before a later loop1 iter reads)
+        #   - W1 <-> W2 (WAW: loop1 overwrites after an earlier loop2 write)
+        #   - W1 <-> R2 (RAW: loop2 reads before a later loop1 iter writes)
+        war_deps, waw_deps, raw_deps = check_split_merge_array_dependences(
+            loop1.body,
+            body2,
+            loop1,
+            invariant_vars=int_vars,
+            outer_mutated_scalars=eff1.outer_scalar_writes | eff2.outer_scalar_writes,
+        )
+        if raw_deps:
+            raise LIRTransformError(
+                f"fuse({first!r}, {second!r}): refused due to true (RAW) "
+                f"dependence on buffer(s) {raw_deps} (second loop reads a cell "
+                "written by a later iteration of the first loop)"
+            )
+        if war_deps:
+            raise LIRTransformError(
+                f"fuse({first!r}, {second!r}): refused due to anti (WAR) "
+                f"dependence on buffer(s) {war_deps} (second loop overwrites a "
+                "cell read by a later iteration of the first loop)"
+            )
+        if waw_deps:
+            raise LIRTransformError(
+                f"fuse({first!r}, {second!r}): refused due to output (WAW) "
+                f"dependence on buffer(s) {waw_deps} (both loops write conflicting "
+                "elements across iterations)"
+            )
 
         id1, stem1 = self._semantic_id_for_loop(p1, i1, loop1, reg1)
         id2, stem2 = self._semantic_id_for_loop(p2, i2, loop2, reg2)
@@ -865,8 +931,6 @@ class _StructuralTransformsMixin:
             body=(*loop1.body, *body2),
             parallel=loop1.parallel and loop2.parallel,
         )
-        vars_scope, bufs_scope = _collect_scope_at_path(self._kernel, rp1, ri1)
-        int_vars = {k for k, v in vars_scope.items() if v.is_int}
         feff = _analyze_effects((fused_loop,))
         fused_is_affine = (
             is_affine_region((fused_loop,), affine_vars=int_vars)
