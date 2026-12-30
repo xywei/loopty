@@ -15,11 +15,16 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from loopty.backends.cuda.arch import parse_cuda_sm, resolve_cuda_arch
+
+if TYPE_CHECKING:
+    from loopty.diagnostics import DiagnosticsConfig, DiagnosticsInput
 
 __all__ = [
     "Build",
@@ -56,6 +61,57 @@ _FORMAT = 2
 _NVCC_ENVIRONMENT = ("NVCC_PREPEND_FLAGS", "NVCC_APPEND_FLAGS", "CPATH",
                      "CPLUS_INCLUDE_PATH", "C_INCLUDE_PATH")
 
+_OPT_FLAG_RE = re.compile(r"^-O(?:[0-3sfg]|fast|z)?$")
+
+
+def _has_flag_pair(flags: Sequence[str], opt: str, val: str) -> bool:
+    """Return ``True`` when the adjacent pair ``(opt, val)`` already appears."""
+    return any(
+        flags[i] == opt and i + 1 < len(flags) and flags[i + 1] == val
+        for i in range(len(flags))
+    )
+
+
+def _apply_cuda_diagnostic_flags(
+    base_flags: Sequence[str],
+    cfg: DiagnosticsConfig,
+    *,
+    extra_flags: Sequence[str] = (),
+) -> tuple[str, ...]:
+    """Merge ``cuda_diagnostic_flags(cfg)`` onto ``base_flags`` cleanly.
+
+    Preserves paired ``-Xptxas <val>`` tokens without duplicating flags already
+    present in ``base_flags`` or ``extra_flags``. When ``-G`` (device debug
+    symbols) is enabled in ``"debug"`` mode, strips ``-O<n>`` and ``-DNDEBUG``
+    so device debugging and device assertions are not suppressed.
+    """
+    from loopty.diagnostics import cuda_diagnostic_flags
+
+    diag_flags = cuda_diagnostic_flags(cfg)
+    if not diag_flags:
+        return tuple(base_flags)
+
+    out = list(base_flags)
+    if "-G" in diag_flags:
+        out = [f for f in out if not _OPT_FLAG_RE.match(f) and f != "-DNDEBUG"]
+
+    existing = (*out, *extra_flags)
+    i = 0
+    while i < len(diag_flags):
+        flag = diag_flags[i]
+        if flag == "-Xptxas" and i + 1 < len(diag_flags):
+            val = diag_flags[i + 1]
+            if not _has_flag_pair(existing, "-Xptxas", val):
+                out.extend(("-Xptxas", val))
+                existing = (*existing, "-Xptxas", val)
+            i += 2
+            continue
+        if flag not in existing:
+            out.append(flag)
+            existing = (*existing, flag)
+        i += 1
+    return tuple(out)
+
 
 @dataclass(frozen=True)
 class Build:
@@ -73,10 +129,21 @@ class Build:
     ptxas_log: str
     sass: str
     cached: bool
+    compile_time_ms: float = 0.0
 
     @property
     def sha256(self) -> str:
         return hashlib.sha256(self.cubin).hexdigest()
+
+    @property
+    def source_path(self) -> Path | None:
+        """Path to the kept ``kernel.cu`` source file, if cached on disk."""
+        return None if self.directory is None else self.directory / "kernel.cu"
+
+    @property
+    def binary_path(self) -> Path | None:
+        """Path to the kept ``kernel.cubin`` binary, if cached on disk."""
+        return None if self.directory is None else self.directory / "kernel.cubin"
 
 
 @functools.cache
@@ -161,11 +228,12 @@ def include_digest(include: Path) -> str:
 
 
 def key(source: str, flags: tuple[str, ...], *, nvcc: str, ccbin: str,
-        include_dirs: tuple[Path, ...] = ()) -> str:
+        include_dirs: tuple[Path, ...] = (),
+        diagnostics_key: str = "off") -> str:
     """Hash the compiler inputs, including user-provided header trees."""
     digest = hashlib.sha256()
 
-    parts = (
+    parts: list[str] = [
         f"loopty cuda build {_FORMAT}",
         source,
         "\0".join(flags),
@@ -174,7 +242,9 @@ def key(source: str, flags: tuple[str, ...], *, nvcc: str, ccbin: str,
         ccbin,
         _version(ccbin),
         *(f"{name}={os.environ.get(name, '')}" for name in _NVCC_ENVIRONMENT),
-    )
+    ]
+    if diagnostics_key and diagnostics_key != "off":
+        parts.append(f"diagnostics={diagnostics_key}")
     for part in (*parts, *(include_digest(root) for root in include_dirs)):
         data = part.encode()
         digest.update(len(data).to_bytes(8, "little"))
@@ -226,18 +296,22 @@ def contraction_flags(source: str, given: tuple[str, ...] = ()) -> tuple[str, ..
 
 def build_cubin(source: str, *, arch: str, nvcc: str = "nvcc",
                 include_dirs: tuple[Path, ...] = (),
-                extra_flags: tuple[str, ...] = ()) -> Build:
+                extra_flags: tuple[str, ...] = (),
+                diagnostics: DiagnosticsInput = None) -> Build:
     """Compile ``source`` to a cubin for ``arch``, or return the kept build."""
     from loopty.backends.build_cache import _alone
+    from loopty.diagnostics import resolve_diagnostics
 
+    diag_cfg = resolve_diagnostics(diagnostics)
     roots = tuple(Path(d).resolve() for d in include_dirs)
     nvcc_path = _program(nvcc, "CUDA compiler")
     ccbin, compat_flags = _select_host_compiler(nvcc_path)
     compat = tuple(f for f in compat_flags if f not in extra_flags)
     exact = contraction_flags(source, extra_flags)
     arch_spec = resolve_cuda_arch(arch)
+    base_flags = _apply_cuda_diagnostic_flags(FLAGS, diag_cfg, extra_flags=extra_flags)
     flags = (
-        *FLAGS,
+        *base_flags,
         *compat,
         *exact,
         *extra_flags,
@@ -246,7 +320,14 @@ def build_cubin(source: str, *, arch: str, nvcc: str = "nvcc",
         ccbin,
         *(flag for root in roots for flag in ("-I", str(root))),
     )
-    name = key(source, flags, nvcc=nvcc_path, ccbin=ccbin, include_dirs=roots)
+    name = key(
+        source,
+        flags,
+        nvcc=nvcc_path,
+        ccbin=ccbin,
+        include_dirs=roots,
+        diagnostics_key=diag_cfg.cache_key(),
+    )
 
     root = _cache_root()
     if root is not None:
@@ -264,6 +345,7 @@ def build_cubin(source: str, *, arch: str, nvcc: str = "nvcc",
     parent = root if root is not None else None
     staging = Path(tempfile.mkdtemp(dir=parent, prefix=f".{name[:12]}-"))
     try:
+        t0 = time.perf_counter()
         (staging / "kernel.cu").write_text(source)
         command = (nvcc_path, *flags, "-o", str(staging / "kernel.cubin"),
                    str(staging / "kernel.cu"))
@@ -271,6 +353,7 @@ def build_cubin(source: str, *, arch: str, nvcc: str = "nvcc",
         log = done.stdout + done.stderr
         if done.returncode != 0:
             raise RuntimeError(f"nvcc failed (exit {done.returncode}):\n{log}")
+        compile_ms = (time.perf_counter() - t0) * 1000.0
         cuobjdump_cand = Path(nvcc_path).with_name("cuobjdump")
         cuobjdump_bin = (
             str(cuobjdump_cand)
@@ -302,13 +385,27 @@ def build_cubin(source: str, *, arch: str, nvcc: str = "nvcc",
                 pass  # another process kept the same build first
             else:
                 staging = None  # type: ignore[assignment]
-        return Build(name, final, cubin, command, log, sass, cached=False)
+        return Build(
+            name,
+            final,
+            cubin,
+            command,
+            log,
+            sass,
+            cached=False,
+            compile_time_ms=compile_ms,
+        )
     finally:
         if staging is not None:
             shutil.rmtree(staging, ignore_errors=True)
 
 
-def build_kernel(t_unit: Any, **kwargs: Any) -> Build:
+def build_kernel(
+    t_unit: Any,
+    *,
+    diagnostics: DiagnosticsInput = None,
+    **kwargs: Any,
+) -> Build:
     """The code loopy writes for ``t_unit``, built for its target's architecture.
 
     The target must name one (a :class:`~loopty.backends.cuda.target.CudaTarget`);
@@ -325,4 +422,4 @@ def build_kernel(t_unit: Any, **kwargs: Any) -> Build:
     if "arch" in kwargs:
         raise TypeError("build_kernel takes the architecture from the target")
     source = lp.generate_code_v2(t_unit).device_code()
-    return build_cubin(source, arch=arch, **kwargs)
+    return build_cubin(source, arch=arch, diagnostics=diagnostics, **kwargs)

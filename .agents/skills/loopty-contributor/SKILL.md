@@ -43,6 +43,8 @@ Before editing code or filing an issue, verify the gap is not already covered by
 
 **Hard stop rule:** Do not add domain physics, unverified C-string templates, or heuristic band-aids to Loopty — and do not accept splintered micro-kernels or target-cloned copies downstream when a domain-agnostic compiler primitive is missing. If an invariant resists, pause and open a crisp issue/RFC instead of bypassing the checker.
 
+**Anti-creep & compile-time-first rule:** Never fix a compiler bug by adding runtime value-guessing sentinels (e.g., bit-flipped buffers that collide with valid values like `-1`), per-call Python/ISL/NumPy re-evaluators, or ad-hoc per-case `if`-chains. Push checks to **compile-time ISL/IR/C99 codegen** (`isl_codegen`, compiled C99 bounds/entry checks, exact IR written slices, single `np.result_type` promotion table). If a checking/patching layer grows past ~1,200 LOC or takes 3+ consecutive fixes for the same mechanism, stop patching and redesign it cleanly at the compiler layer.
+
 ---
 
 ## Step 2 — Minimal Reproducer Extraction
@@ -84,9 +86,11 @@ Capture and record:
 
 ---
 
-## Step 3 — Loopty Architecture Map (`v0.19+` Reality)
+## Step 3 — Loopty Architecture Map (`v0.22+` Reality)
 
 Locate the exact layer before writing code. Do not guess based on pre-`v0.19` layouts.
+
+- **`v0.22` Core Subsystems Quick-Ref**: `loopty.diagnostics` (single-toggle CPU/CUDA debug symbols, compiler/`ptxas` feedback & zero-overhead-when-off telemetry), `loopty.testing.check_backends_agree` (cross-backend parity + ASan/UBSan checks), `StageBundle` `PrecisionBudget` / `loopty.lint_numerics` (precision-floor & cancellation auditing), modular `CudaArchSpec` / `CpuArchSpec` / `WasmArchSpec` registries (`backends/cuda/arch.py`, `backends/hw_arch.py`), `loopty.stdlib.llm` (LLM kernels & schedules), and compile-time `loopty.backends.isl_codegen` (ISL/shape bytecode lowering).
 
 ### Compilation & Dispatch Layers
 

@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import math
 import numbers
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -32,6 +33,13 @@ from loopty.backends.isl_codegen import (
     compile_isl_set_predicate,
     compile_launch_shape,
 )
+
+if TYPE_CHECKING:
+    from loopty.diagnostics import (
+        CallTelemetry,
+        DiagnosticsInput,
+        KernelDiagnostics,
+    )
 
 __all__ = ["ArrayView", "CudaKernel", "PreparedLaunch", "compiled"]
 
@@ -535,6 +543,23 @@ def _solve(expr: Any, extent: int) -> tuple[str, int] | None:
     return None
 
 
+def _extract_compiler_and_flags(
+    command: tuple[str, ...],
+) -> tuple[str, tuple[str, ...]]:
+    """Split an ``nvcc`` command tuple into ``(compiler, compile_flags)``."""
+    if not command:
+        return "nvcc", ()
+    if command[0].startswith("-"):
+        compiler = "nvcc"
+        args = command
+    else:
+        compiler = command[0]
+        args = command[1:]
+    if len(args) >= 3 and args[-3] == "-o":
+        args = args[:-3]
+    return compiler, args
+
+
 class CudaKernel:
     """A loopy kernel for the CUDA target: built once, loaded once, called by name.
 
@@ -549,10 +574,13 @@ class CudaKernel:
         *,
         device: int = 0,
         include_dirs: tuple[Path, ...] = (),
+        diagnostics: DiagnosticsInput = None,
     ) -> None:
         from loopty.backends.cuda.build import build_kernel
+        from loopty.diagnostics import build_kernel_diagnostics, resolve_diagnostics
         from loopty.verify.isl_reading import declining
 
+        diag_cfg = resolve_diagnostics(diagnostics)
         self.t_unit = t_unit
         kernel = t_unit.default_entrypoint
         self.name: str = kernel.name
@@ -593,7 +621,35 @@ class CudaKernel:
                 for arg in self.arguments
                 if arg.array
             }
-            self.build: Build = build_kernel(t_unit, include_dirs=include_dirs)
+            t_build0 = time.perf_counter()
+            self.build: Build = build_kernel(
+                t_unit,
+                include_dirs=include_dirs,
+                diagnostics=diag_cfg,
+            )
+            measured_ms = (time.perf_counter() - t_build0) * 1000.0
+        compiler, compile_flags = _extract_compiler_and_flags(self.build.command)
+        compile_time_ms = (
+            self.build.compile_time_ms
+            if self.build.compile_time_ms > 0.0
+            else measured_ms
+        )
+        self.diagnostics: KernelDiagnostics = build_kernel_diagnostics(
+            kernel_name=self.name,
+            backend="cuda",
+            compiler=compiler,
+            compile_flags=compile_flags,
+            compile_time_ms=compile_time_ms,
+            config=diag_cfg,
+            source_path=self.build.source_path,
+            binary_path=self.build.binary_path,
+            compiler_stderr=self.build.ptxas_log,
+            cache_hit=self.build.cached,
+            cache_tier="disk" if self.build.cached else "compile",
+        )
+        self._record_telemetry: CallTelemetry | None = (
+            self.diagnostics.telemetry if self.diagnostics.telemetry.enabled else None
+        )
         self._loaded: Any = None
         self._object_code: Any = None
 
@@ -715,6 +771,8 @@ class CudaKernel:
         an explicit sequence of launch values in :attr:`signature` order with
         ``grid`` and ``block``. Safe inside CUDA Graph capture once loaded.
         """
+        rec = getattr(self, "_record_telemetry", None)
+        t0 = time.perf_counter() if rec is not None else 0.0
         if isinstance(prepared_or_values, PreparedLaunch):
             if prepared_or_values.kernel_name != self.name:
                 raise ValueError(
@@ -722,6 +780,8 @@ class CudaKernel:
                     f"not {self.name!r}"
                 )
             if prepared_or_values.empty:
+                if rec is not None:
+                    rec.record((time.perf_counter() - t0) * 1000.0)
                 return
             values = prepared_or_values.values
             eff_grid = prepared_or_values.grid if grid is None else grid
@@ -741,6 +801,8 @@ class CudaKernel:
             eff_block = block
 
         if 0 in eff_grid or 0 in eff_block:
+            if rec is not None:
+                rec.record((time.perf_counter() - t0) * 1000.0)
             return
         core, device, kernel = self._kernel()
         launch_stream, _ = _resolve_stream(core, device, stream)
@@ -750,8 +812,12 @@ class CudaKernel:
             kernel,
             *values,
         )
+        if rec is not None:
+            rec.record((time.perf_counter() - t0) * 1000.0)
 
     def __call__(self, *, stream: Any = None, **given: Any) -> None:
+        rec = getattr(self, "_record_telemetry", None)
+        t0 = time.perf_counter() if rec is not None else 0.0
         self._reject_unknown(given)
         core, device, kernel = self._kernel()
         launch_stream, handle = _resolve_stream(core, device, stream)
@@ -767,6 +833,8 @@ class CudaKernel:
         packed = self.pack(views, given, device=device.device_id)
         grid, block = self.launch_shape(packed.sizes)
         if 0 in grid or 0 in block:
+            if rec is not None:
+                rec.record((time.perf_counter() - t0) * 1000.0)
             return  # no thread has anything to do, and CUDA refuses an empty launch
         core.launch(
             launch_stream,
@@ -774,6 +842,8 @@ class CudaKernel:
             kernel,
             *packed.values,
         )
+        if rec is not None:
+            rec.record((time.perf_counter() - t0) * 1000.0)
 
     @property
     def _wide(self) -> bool:
@@ -1076,7 +1146,16 @@ def _sizes_text(sizes: Mapping[str, int]) -> str:
 
 
 def compiled(
-    t_unit: Any, *, device: int = 0, include_dirs: tuple[Path, ...] = ()
+    t_unit: Any,
+    *,
+    device: int = 0,
+    include_dirs: tuple[Path, ...] = (),
+    diagnostics: DiagnosticsInput = None,
 ) -> CudaKernel:
     """``t_unit`` built for its target's architecture, to be called on device arrays."""
-    return CudaKernel(t_unit, device=device, include_dirs=include_dirs)
+    return CudaKernel(
+        t_unit,
+        device=device,
+        include_dirs=include_dirs,
+        diagnostics=diagnostics,
+    )

@@ -40,6 +40,7 @@ class _ScheduleCompileMixin:
         checking_once: Any = (),
         auto_check_once: bool = False,
         strict_soundness: bool | None = None,
+        diagnostics: Any = None,
     ) -> Compiled | Any:
         """The schedule built once, as a call on arrays where they are.
 
@@ -91,7 +92,9 @@ class _ScheduleCompileMixin:
                 self.require_buildable()
                 device_ord = queue if isinstance(queue, int) else 0
                 _, unit, _, _ = _resolve(self, running=False)
-                inner: Any = cuda_compiled(unit, device=device_ord)
+                inner: Any = cuda_compiled(
+                    unit, device=device_ord, diagnostics=diagnostics
+                )
                 inner.basis = basis_of(self)
             elif (
                 self._target == "c"
@@ -312,6 +315,7 @@ class _ScheduleCompileMixin:
                 checking_once=checking_once,
                 auto_check_once=auto_check_once,
                 strict_soundness=eff_strict,
+                diagnostics=diagnostics,
             )
 
         def _wrap_c_kernel(compiled_inner: Any) -> Any:
