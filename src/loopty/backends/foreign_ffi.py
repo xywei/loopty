@@ -68,6 +68,8 @@ _LIR_SCALAR_TO_NUMPY: dict[str, str] = {
     "i32": "int32",
     "u64": "uint64",
     "u32": "uint32",
+    "u16": "uint16",
+    "u8": "uint8",
     "bool": "bool",
     "complex64": "complex64",
     "complex128": "complex128",
@@ -80,6 +82,8 @@ _LIR_SCALAR_TO_CTYPES: dict[str, Any] = {
     "i32": ctypes.c_int32,
     "u64": ctypes.c_uint64,
     "u32": ctypes.c_uint32,
+    "u16": ctypes.c_uint16,
+    "u8": ctypes.c_uint8,
     "bool": ctypes.c_bool,
 }
 
@@ -90,6 +94,8 @@ _LIR_SCALAR_ITEMSIZE: dict[str, int] = {
     "i32": 4,
     "u64": 8,
     "u32": 4,
+    "u16": 2,
+    "u8": 1,
     "bool": 1,
     "complex64": 8,
     "complex128": 16,

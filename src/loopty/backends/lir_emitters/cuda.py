@@ -16,6 +16,7 @@ from loopty.backends.lir_emitters.common import (
     _can_negate_const,
     _const_int_value,
     _format_float_literal,
+    _format_for_cond,
     _require_valid_lir,
     _SplitComplexMixin,
     _validate_gpu_private_alloc,
@@ -67,11 +68,14 @@ _CUDA_MATH_F32: dict[str, str] = {
     "abs": "fabsf",
     "fabs": "fabsf",
     "sqrt": "sqrtf",
+    "cbrt": "cbrtf",
     "exp": "expf",
     "exp2": "exp2f",
+    "expm1": "expm1f",
     "log": "logf",
     "log2": "log2f",
     "log10": "log10f",
+    "log1p": "log1pf",
     "sin": "sinf",
     "cos": "cosf",
     "tan": "tanf",
@@ -82,12 +86,18 @@ _CUDA_MATH_F32: dict[str, str] = {
     "sinh": "sinhf",
     "cosh": "coshf",
     "tanh": "tanhf",
+    "asinh": "asinhf",
+    "acosh": "acoshf",
+    "atanh": "atanhf",
     "floor": "floorf",
     "ceil": "ceilf",
     "erf": "erff",
     "erfc": "erfcf",
     "fmin": "fminf",
     "fmax": "fmaxf",
+    "hypot": "hypotf",
+    "copysign": "copysignf",
+    "fma": "fmaf",
     "pow": "powf",
 }
 
@@ -95,11 +105,14 @@ _CUDA_MATH_F64: dict[str, str] = {
     "abs": "fabs",
     "fabs": "fabs",
     "sqrt": "sqrt",
+    "cbrt": "cbrt",
     "exp": "exp",
     "exp2": "exp2",
+    "expm1": "expm1",
     "log": "log",
     "log2": "log2",
     "log10": "log10",
+    "log1p": "log1p",
     "sin": "sin",
     "cos": "cos",
     "tan": "tan",
@@ -110,12 +123,18 @@ _CUDA_MATH_F64: dict[str, str] = {
     "sinh": "sinh",
     "cosh": "cosh",
     "tanh": "tanh",
+    "asinh": "asinh",
+    "acosh": "acosh",
+    "atanh": "atanh",
     "floor": "floor",
     "ceil": "ceil",
     "erf": "erf",
     "erfc": "erfc",
     "fmin": "fmin",
     "fmax": "fmax",
+    "hypot": "hypot",
+    "copysign": "copysign",
+    "fma": "fma",
     "pow": "pow",
 }
 
@@ -173,7 +192,7 @@ class _CUDAEmitter(_SplitComplexMixin):
             return f"{iv}"
         if sc == "u64":
             return f"{iv}ULL"
-        if sc == "u32":
+        if sc in ("u8", "u16", "u32"):
             return f"{iv}U"
         return str(val)
 
@@ -581,10 +600,11 @@ class _CUDAEmitter(_SplitComplexMixin):
                 s_c = self._emit_expr(stmt.start)
                 e_c = self._emit_expr(stmt.stop)
                 step_c = self._emit_expr(stmt.step)
+                step_const = _const_int_value(stmt.step)
+                cond_c = _format_for_cond(stmt.var, e_c, step_c, step_const)
                 if self.map_parallel and stmt.parallel and parallel_depth < 3:
                     ax = _CUDA_AXIS[parallel_depth]
                     s_const = _const_int_value(stmt.start)
-                    step_const = _const_int_value(stmt.step)
                     tid = f"({v_ty})(blockIdx.{ax} * blockDim.{ax} + threadIdx.{ax})"
                     gstride = f"({v_ty})(gridDim.{ax} * blockDim.{ax})"
                     if s_const == 0 and step_const == 1:
@@ -601,7 +621,7 @@ class _CUDAEmitter(_SplitComplexMixin):
                         stride_expr = f"{gstride} * ({step_c})"
                     out.append(
                         f"{pad}for ({v_ty} {stmt.var} = {init_expr}; "
-                        f"{stmt.var} < {e_c}; {stmt.var} += {stride_expr}) {{"
+                        f"{cond_c}; {stmt.var} += {stride_expr}) {{"
                     )
                     self._emit_block(stmt.body, out, indent + 1, parallel_depth + 1)
                     out.append(f"{pad}}}")
@@ -610,7 +630,7 @@ class _CUDAEmitter(_SplitComplexMixin):
                         out.append(f"{pad}#pragma unroll {stmt.unroll}")
                     out.append(
                         f"{pad}for ({v_ty} {stmt.var} = {s_c}; "
-                        f"{stmt.var} < {e_c}; {stmt.var} += {step_c}) {{"
+                        f"{cond_c}; {stmt.var} += {step_c}) {{"
                     )
                     self._emit_block(stmt.body, out, indent + 1, parallel_depth)
                     out.append(f"{pad}}}")

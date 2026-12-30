@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from loopty.ir.lir import (
@@ -201,13 +202,64 @@ class _CallLoweringMixin:
             except Exception:  # noqa: BLE001
                 pass
 
-        lowered = lower_kernel_ast_to_lir(
-            callee, out_param_for_array_return=out_param
-        )
+        if out_param is None:
+            cached = getattr(callee, "_lir_lowered_cache", None)
+            if isinstance(cached, LIRLoweredKernel):
+                lowered = cached
+            else:
+                lowered = lower_kernel_ast_to_lir(callee)
+                if hasattr(callee, "_lir_lowered_cache"):
+                    callee._lir_lowered_cache = lowered
+        else:
+            lowered = lower_kernel_ast_to_lir(
+                callee, out_param_for_array_return=out_param
+            )
         for sub in lowered.callees:
             self.callees.setdefault(sub.name, sub)
         self.callees[lowered.kernel.name] = lowered.kernel
         return lowered
+
+    @staticmethod
+    def _callee_const_param_names(callee: Any) -> set[str]:
+        """Return parameter names bound/specialized away as ``Const[...]``."""
+        from loopty.ir.specialize import ConstSpec
+
+        const_names: set[str] = set()
+        raw_consts = getattr(callee, "_const_values", None)
+        if isinstance(raw_consts, Mapping):
+            const_names.update(raw_consts.keys())
+        eff_const_fn = getattr(callee, "_effective_const_values", None)
+        if callable(eff_const_fn):
+            try:
+                const_names.update(eff_const_fn().keys())
+            except Exception:  # noqa: BLE001
+                pass
+        raw_anns = getattr(callee, "annotations", None)
+        if isinstance(raw_anns, Mapping):
+            for pname, ann in raw_anns.items():
+                if isinstance(ann, ConstSpec):
+                    const_names.add(pname)
+        return const_names
+
+    @classmethod
+    def _callee_py_param_names(
+        cls, callee: Any, n_pos_args: int | None = None
+    ) -> list[str]:
+        """Return positional param names of ``callee``, omitting ``Const`` params."""
+        if isinstance(callee, LIRKernel):
+            return [p.name for p in callee.params]
+        sig = inspect.signature(callee.fn)
+        all_names = list(sig.parameters.keys())
+        const_names = cls._callee_const_param_names(callee)
+        if not const_names:
+            return all_names
+        non_const_names = [nm for nm in all_names if nm not in const_names]
+        if (
+            n_pos_args is not None
+            and len(non_const_names) < n_pos_args <= len(all_names)
+        ):
+            return all_names
+        return non_const_names
 
     def _bind_callee_args(
         self,
@@ -218,11 +270,7 @@ class _CallLoweringMixin:
         *,
         extra_out_buf: str | None = None,
     ) -> tuple[LIRExpr | str | LIRBufferSlice, ...]:
-        if isinstance(callee, LIRKernel):
-            py_param_names = [p.name for p in callee.params]
-        else:
-            sig = inspect.signature(callee.fn)
-            py_param_names = list(sig.parameters.keys())
+        py_param_names = self._callee_py_param_names(callee, len(call_node.args))
         bound_ast: dict[str, ast.AST] = {}
         for pos, arg in enumerate(call_node.args):
             if pos < len(py_param_names):
@@ -334,14 +382,18 @@ class _CallLoweringMixin:
         pre: list[LIRStmt] = []
 
         # Map callee shape vars to caller expressions via passed arguments.
-        sig = inspect.signature(callee.fn)
-        py_params = list(sig.parameters.keys())
+        py_params = self._callee_py_param_names(callee, len(call_node.args))
         callee_arg_types = dict(getattr(callee, "arg_types", {}))
         subst_map: dict[str, LIRExpr] = {}
-        for pos, arg in enumerate(call_node.args):
-            if pos >= len(py_params):
-                break
-            pname = py_params[pos]
+        bound_shape_args: list[tuple[str, ast.AST]] = [
+            (py_params[pos], arg)
+            for pos, arg in enumerate(call_node.args)
+            if pos < len(py_params)
+        ]
+        bound_shape_args.extend(
+            (kw.arg, kw.value) for kw in call_node.keywords if kw.arg is not None
+        )
+        for pname, arg in bound_shape_args:
             if isinstance(arg, ast.Name) and arg.id in self.bufs_scope:
                 caller_shape = self.bufs_scope[arg.id].shape
                 ctyp = callee_arg_types.get(pname)

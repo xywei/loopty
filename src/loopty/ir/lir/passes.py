@@ -1105,6 +1105,57 @@ def _parallel_loop_has_non_disjoint_write(
     return walk(loop.body, init_bounds, init_lets)
 
 
+def _scalar_no_upward_exposed_read(
+    stmts: Sequence[LIRStmt], name: str, *, written: bool = False
+) -> bool:
+    """Return True if scalar ``name`` is never read before being overwritten."""
+    is_written = written
+    for st in stmts:
+        if isinstance(st, LIRStore) and st.buffer == name and not st.indices:
+            if not is_written:
+                if st.op is not None or name in _collect_expr_var_names(st.value):
+                    return False
+            is_written = True
+            continue
+        if isinstance(st, LIRFor):
+            hdr_refs: set[str] = set()
+            _stmt_expr_refs(st.start, hdr_refs)
+            _stmt_expr_refs(st.stop, hdr_refs)
+            _stmt_expr_refs(st.step, hdr_refs)
+            if not is_written and name in hdr_refs:
+                return False
+            if not _scalar_no_upward_exposed_read(st.body, name, written=is_written):
+                return False
+        elif isinstance(st, LIRIf):
+            cond_refs: set[str] = set()
+            _stmt_expr_refs(st.cond, cond_refs)
+            if not is_written and name in cond_refs:
+                return False
+            if not _scalar_no_upward_exposed_read(
+                st.then_body, name, written=is_written
+            ):
+                return False
+            if st.else_body and not _scalar_no_upward_exposed_read(
+                st.else_body, name, written=is_written
+            ):
+                return False
+        elif isinstance(st, LIRWhile):
+            cond_refs = set()
+            _stmt_expr_refs(st.cond, cond_refs)
+            if st.max_iters is not None:
+                _stmt_expr_refs(st.max_iters, cond_refs)
+            if not is_written and name in cond_refs:
+                return False
+            if not _scalar_no_upward_exposed_read(st.body, name, written=is_written):
+                return False
+        elif isinstance(st, LIRAffineRegion):
+            if not _scalar_no_upward_exposed_read(st.body, name, written=is_written):
+                return False
+        elif not is_written and name in _collect_all_refs((st,)):
+            return False
+    return True
+
+
 def sink_private_allocs_into_parallel_loops(
     stmts: tuple[LIRStmt, ...],
     *,
@@ -1286,7 +1337,7 @@ def sink_private_allocs_into_parallel_loops(
             lets_at_alloc,
             set(),
         )
-        if outside_use or cannot_sink or not target_loops:
+        if cannot_sink or not target_loops:
             continue
 
         if all(
@@ -1295,9 +1346,19 @@ def sink_private_allocs_into_parallel_loops(
             )
             for par_loop, par_outer_vars, par_bounds, par_lets in target_loops
         ):
-            sunk_indices.add(a_idx)
-            for par_loop, _ov, _ob, _ol in target_loops:
-                sunk_into_loop.setdefault(id(par_loop), []).append(alloc)
+            if not outside_use:
+                sunk_indices.add(a_idx)
+                for par_loop, _ov, _ob, _ol in target_loops:
+                    sunk_into_loop.setdefault(id(par_loop), []).append(alloc)
+            elif (
+                not alloc.is_buffer
+                and alloc.init is None
+                and _scalar_no_upward_exposed_read(stmts[a_idx + 1 :], alloc.name)
+            ):
+                # Keep outer alloc for sequential uses (e.g. peeled tail loops)
+                # and privatize a shadowed copy inside each parallel loop.
+                for par_loop, _ov, _ob, _ol in target_loops:
+                    sunk_into_loop.setdefault(id(par_loop), []).append(alloc)
 
     def inject_and_recurse(
         body: Sequence[LIRStmt],

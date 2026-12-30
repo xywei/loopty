@@ -11,12 +11,12 @@ from collections.abc import Sequence
 
 from loopty.backends.lir_emitters.common import (
     LIRCapabilityError,
+    _const_int_value,
     _require_valid_lir,
     analyze_kernel_features,
 )
 from loopty.ir.lir import (
     I64,
-    U32,
     U64,
     LIRAffineRegion,
     LIRAlloc,
@@ -54,6 +54,8 @@ _WAT_SCALAR_TYPE: dict[str, str] = {
     "f64": "f64",
     "i32": "i32",
     "i64": "i64",
+    "u8": "i32",
+    "u16": "i32",
     "u32": "i32",
     "u64": "i64",
     "bool": "i32",
@@ -119,7 +121,7 @@ class _WasmWATEmitter:
             s = self._emit_expr(e)
             if e.dtype in (I64, U64):
                 return s
-            if e.dtype == U32:
+            if e.dtype.scalar in ("u8", "u16", "u32"):
                 return f"(i64.extend_i32_u {s})"
             return f"(i64.extend_i32_s {s})"
 
@@ -154,9 +156,9 @@ class _WasmWATEmitter:
             sign = "s" if dst.is_signed else "u"
             wdst = _WAT_SCALAR_TYPE[d]
             return f"({wdst}.trunc_{s}_{sign} {inner})"
-        if s in ("i64", "u64") and d in ("i32", "u32", "bool"):
+        if s in ("i64", "u64") and d in ("i32", "u8", "u16", "u32", "bool"):
             return f"(i32.wrap_i64 {inner})"
-        if s in ("i32", "u32", "bool") and d in ("i64", "u64"):
+        if s in ("i32", "u8", "u16", "u32", "bool") and d in ("i64", "u64"):
             sign = "s" if src.is_signed else "u"
             return f"(i64.extend_i32_{sign} {inner})"
         return inner
@@ -225,6 +227,9 @@ class _WasmWATEmitter:
                     return f"({wty}.{base} {lhs} {rhs})"
                 sign = "s" if op_ty.is_signed else "u"
                 return f"({wty}.{base}_{sign} {lhs} {rhs})"
+            if op in ("&", "|", "^"):
+                bw_m = {"&": "and", "|": "or", "^": "xor"}[op]
+                return f"({wty}.{bw_m} {lhs} {rhs})"
             if op == "&&":
                 return f"(i32.and {lhs} {rhs})"
             if op == "||":
@@ -239,8 +244,10 @@ class _WasmWATEmitter:
                 return f"(local.get ${expr.buffer})"
             addr = self._addr_expr(expr.buffer, expr.indices, expr.dtype)
             wty = self._wat_type(expr.dtype)
-            if expr.dtype.is_bool:
+            if expr.dtype.is_bool or expr.dtype.scalar == "u8":
                 return f"(i32.load8_u {addr})"
+            if expr.dtype.scalar == "u16":
+                return f"(i32.load16_u {addr})"
             return f"({wty}.load {addr})"
         if isinstance(expr, LIRCall):
             wty = self._wat_type(expr.dtype)
@@ -302,7 +309,12 @@ class _WasmWATEmitter:
                     if stmt.op is not None:
                         op_m = {"+": "add", "-": "sub", "*": "mul", "/": "div"}[stmt.op]
                         val_w = f"({wty}.{op_m} ({wty}.load {addr}) {val_w})"
-                    store_op = "i32.store8" if elem_ty.is_bool else f"{wty}.store"
+                    if elem_ty.is_bool or elem_ty.scalar == "u8":
+                        store_op = "i32.store8"
+                    elif elem_ty.scalar == "u16":
+                        store_op = "i32.store16"
+                    else:
+                        store_op = f"{wty}.store"
                     out.append(f"{pad}({store_op} {addr} {val_w})")
 
             elif isinstance(stmt, LIRFor):
@@ -312,19 +324,31 @@ class _WasmWATEmitter:
                 blk_lbl = self._fresh_label("break")
                 loop_lbl = self._fresh_label("loop")
                 ge_op = "ge_s" if v_ty.is_signed else "ge_u"
+                le_op = "le_s" if v_ty.is_signed else "le_u"
+                step_const = _const_int_value(stmt.step)
+                stop_w = self._emit_expr(stmt.stop)
+                step_w = self._emit_expr(stmt.step)
                 out.append(
                     f"{pad}(local.set {local_v} {self._emit_expr(stmt.start)})"
                 )
                 out.append(f"{pad}(block {blk_lbl}")
                 out.append(f"{pad}  (loop {loop_lbl}")
-                out.append(
-                    f"{pad}    (br_if {blk_lbl} ({wty}.{ge_op} "
-                    f"(local.get {local_v}) {self._emit_expr(stmt.stop)}))"
-                )
+                if step_const is not None and step_const > 0:
+                    exit_cond = f"({wty}.{ge_op} (local.get {local_v}) {stop_w})"
+                elif step_const is not None and step_const < 0:
+                    exit_cond = f"({wty}.{le_op} (local.get {local_v}) {stop_w})"
+                else:
+                    exit_cond = (
+                        f"(select ({wty}.{ge_op} (local.get {local_v}) {stop_w}) "
+                        f"(i32.or ({wty}.ge_s {step_w} ({wty}.const 0)) "
+                        f"({wty}.{le_op} (local.get {local_v}) {stop_w})) "
+                        f"({wty}.gt_s {step_w} ({wty}.const 0)))"
+                    )
+                out.append(f"{pad}    (br_if {blk_lbl} {exit_cond})")
                 self._emit_block(stmt.body, out, indent + 2)
                 out.append(
                     f"{pad}    (local.set {local_v} ({wty}.add "
-                    f"(local.get {local_v}) {self._emit_expr(stmt.step)}))"
+                    f"(local.get {local_v}) {step_w}))"
                 )
                 out.append(f"{pad}    (br {loop_lbl})")
                 out.append(f"{pad}  )")

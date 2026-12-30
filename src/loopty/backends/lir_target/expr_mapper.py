@@ -10,6 +10,7 @@ zero C string intermediate formatting and automatic type promotion so
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -24,6 +25,8 @@ from loopty.ir.lir import (
     F64,
     I32,
     I64,
+    U8,
+    U16,
     U32,
     U64,
     AddressSpace,
@@ -64,8 +67,8 @@ _NP_KIND_SIZE_TO_LIR: dict[tuple[str, int], LIRType] = {
     ("i", 2): I32,
     ("i", 4): I32,
     ("i", 8): I64,
-    ("u", 1): U32,
-    ("u", 2): U32,
+    ("u", 1): U8,
+    ("u", 2): U16,
     ("u", 4): U32,
     ("u", 8): U64,
     ("f", 2): F32,
@@ -77,14 +80,16 @@ _NP_KIND_SIZE_TO_LIR: dict[tuple[str, int], LIRType] = {
 
 _PROMOTION_RANK: dict[str, int] = {
     "bool": 0,
-    "i32": 1,
-    "u32": 2,
-    "i64": 3,
-    "u64": 4,
-    "f32": 5,
-    "f64": 6,
-    "complex64": 7,
-    "complex128": 8,
+    "u8": 1,
+    "u16": 2,
+    "i32": 3,
+    "u32": 4,
+    "i64": 5,
+    "u64": 6,
+    "f32": 7,
+    "f64": 8,
+    "complex64": 9,
+    "complex128": 10,
 }
 
 _CMATH_F32_TO_BASE: dict[str, str] = {
@@ -100,16 +105,26 @@ _CMATH_F32_TO_BASE: dict[str, str] = {
     "sinhf": "sinh",
     "coshf": "cosh",
     "tanhf": "tanh",
+    "asinhf": "asinh",
+    "acoshf": "acosh",
+    "atanhf": "atanh",
     "expf": "exp",
+    "exp2f": "exp2",
+    "expm1f": "expm1",
     "logf": "log",
+    "log2f": "log2",
     "log10f": "log10",
+    "log1pf": "log1p",
     "sqrtf": "sqrt",
+    "cbrtf": "cbrt",
     "ceilf": "ceil",
     "floorf": "floor",
     "erff": "erf",
     "erfcf": "erfc",
     "fminf": "fmin",
     "fmaxf": "fmax",
+    "hypotf": "hypot",
+    "fmaf": "fma",
     "powf": "pow",
     "copysignf": "copysign",
 }
@@ -458,8 +473,19 @@ class ExpressionToLIRExprMapper(Mapper[LIRExpr, [str | None]]):
         """Decompose a subscript into ``(buffer_name, indices, elem_dtype, aspace)``."""
         from loopy.kernel.array import get_access_info
         from loopy.kernel.data import ConstantArg, TemporaryVariable
-        from loopy.symbolic import LinearSubscript, simplify_using_aff
+        from loopy.symbolic import (
+            ExpressionToAffineConversionError,
+            LinearSubscript,
+            simplify_using_aff,
+        )
         from pymbolic import evaluate
+        from pymbolic.mapper import UnsupportedExpressionError
+
+        def _safe_simplify_aff(idx_expr: Any) -> Any:
+            try:
+                return simplify_using_aff(self.kernel, idx_expr)
+            except (UnsupportedExpressionError, ExpressionToAffineConversionError):
+                return idx_expr
 
         if isinstance(expr, LinearSubscript):
             name = expr.aggregate.name
@@ -492,9 +518,7 @@ class ExpressionToLIRExprMapper(Mapper[LIRExpr, [str | None]]):
         ):
             return name, (), dt, aspace
 
-        index_tuple = tuple(
-            simplify_using_aff(self.kernel, idx) for idx in expr.index_tuple
-        )
+        index_tuple = tuple(_safe_simplify_aff(idx) for idx in expr.index_tuple)
 
         if is_standard_c_contiguous(ary):
             lir_indices = tuple(
@@ -517,7 +541,7 @@ class ExpressionToLIRExprMapper(Mapper[LIRExpr, [str | None]]):
             return buf_name, (LIRConst(0, self.index_lir_type),), dt, aspace
 
         (lin_sub,) = access_info.subscripts
-        simplified = simplify_using_aff(self.kernel, lin_sub)
+        simplified = _safe_simplify_aff(lin_sub)
         lin_idx = self.rec(simplified, "i", self.index_lir_type)
         return buf_name, (lin_idx,), dt, aspace
 
@@ -693,6 +717,31 @@ class ExpressionToLIRExprMapper(Mapper[LIRExpr, [str | None]]):
     ) -> LIRExpr:
         child = self.rec(expr.child, "i")
         return LIRUnary("~", child, child.dtype)
+
+    def _map_bitwise_nary(
+        self, op: str, children: Sequence[Any], type_context: str | None = None
+    ) -> LIRExpr:
+        mapped = [self.rec(ch, "i") for ch in children]
+        acc = mapped[0]
+        for ch in mapped[1:]:
+            lhs, rhs, dt = promote_binary_exprs(acc, ch)
+            acc = LIRBinary(op, lhs, rhs, dt)
+        return acc
+
+    def map_bitwise_and(
+        self, expr: p.BitwiseAnd, type_context: str | None = None
+    ) -> LIRExpr:
+        return self._map_bitwise_nary("&", expr.children, type_context)
+
+    def map_bitwise_or(
+        self, expr: p.BitwiseOr, type_context: str | None = None
+    ) -> LIRExpr:
+        return self._map_bitwise_nary("|", expr.children, type_context)
+
+    def map_bitwise_xor(
+        self, expr: p.BitwiseXor, type_context: str | None = None
+    ) -> LIRExpr:
+        return self._map_bitwise_nary("^", expr.children, type_context)
 
     def map_left_shift(
         self, expr: p.LeftShift, type_context: str | None = None

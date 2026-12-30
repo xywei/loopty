@@ -312,6 +312,7 @@ class RuntimeBoundsChecker:
         supplied: Mapping[str, Any],
         sizes: Mapping[str, int],
     ) -> None:
+        from loopty.backends.compiled.types import Rows
         from loopty.verify.isl_reading import declining
         from loopty.verify.refusal.core import _executor_copy
         from loopty.verify.refusal.driver import _check_concrete_values
@@ -319,10 +320,12 @@ class RuntimeBoundsChecker:
 
         # Pass private copies for written arrays so an IndexError never mutates
         # caller buffers (neither inside nor past slice bounds).
-        isolated = {
-            name: _executor_copy(val) if name in self._written else val
-            for name, val in supplied.items()
-        }
+        isolated: dict[str, Any] = {}
+        for name, val in supplied.items():
+            host_val = val.numpy() if isinstance(val, Rows) else val
+            isolated[name] = (
+                _executor_copy(host_val) if name in self._written else host_val
+            )
         flags = {flag for flag, _msg in getattr(self._term, "checks", ())}
         with declining():
             wrapped = _wrapped_guards(self._term, sizes)

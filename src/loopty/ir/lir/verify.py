@@ -6,7 +6,11 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from loopty.ir.lir.affine import _is_expr_disjoint_in_var, _resolve_lets_in_expr
+from loopty.ir.lir.affine import (
+    _eval_const_int,
+    _is_expr_disjoint_in_var,
+    _resolve_lets_in_expr,
+)
 from loopty.ir.lir.nodes import (
     LIRAffineRegion,
     LIRAlloc,
@@ -37,6 +41,7 @@ from loopty.ir.lir.nodes import (
 )
 from loopty.ir.lir.types import (
     _ARITH_BINARY_OPS,
+    _BITWISE_BINARY_OPS,
     _CMP_BINARY_OPS,
     _COMPLEX_ARITH_BINARY_OPS,
     _COMPLEX_CMP_BINARY_OPS,
@@ -306,6 +311,22 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                     errors.append(
                         f"{ctx}: mismatched types ({lty.scalar} vs {rty.scalar}) "
                         f"in binary op {expr.op!r}"
+                    )
+            elif expr.op in _BITWISE_BINARY_OPS:
+                if not lty.is_int or not rty.is_int:
+                    errors.append(
+                        f"{ctx}: bitwise op {expr.op!r} requires integer operands, "
+                        f"got ({lty.scalar}, {rty.scalar})"
+                    )
+                elif lty.scalar != rty.scalar:
+                    errors.append(
+                        f"{ctx}: mismatched types ({lty.scalar} vs {rty.scalar}) "
+                        f"in binary op {expr.op!r}"
+                    )
+                elif expr.dtype.scalar != lty.scalar:
+                    errors.append(
+                        f"{ctx}: bitwise op {expr.op!r} must have result type "
+                        f"{lty.scalar}, got {expr.dtype.scalar}"
                     )
             return expr.dtype
 
@@ -696,12 +717,19 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                     errors.append(f"{ctx}: stop must be integer, got {ety.scalar}")
                 if not step_ty.is_int:
                     errors.append(f"{ctx}: step must be integer, got {step_ty.scalar}")
-                if isinstance(stmt.step, LIRConst):
-                    if isinstance(stmt.step.value, bool) or stmt.step.value <= 0:
-                        errors.append(
-                            f"{ctx}: loop step must be a positive non-zero integer, "
-                            f"got {stmt.step.value!r}"
-                        )
+                step_const = _eval_const_int(stmt.step)
+                if step_const is not None and step_const <= 0:
+                    errors.append(
+                        f"{ctx}: loop step must be a positive non-zero integer, "
+                        f"got {step_const!r}"
+                    )
+                elif isinstance(stmt.step, LIRConst) and isinstance(
+                    stmt.step.value, bool
+                ):
+                    errors.append(
+                        f"{ctx}: loop step must be a positive non-zero integer, "
+                        f"got {stmt.step.value!r}"
+                    )
                 if stmt.unroll is not None and stmt.unroll < 1:
                     errors.append(
                         f"{ctx}: unroll factor must be >= 1, got {stmt.unroll!r}"

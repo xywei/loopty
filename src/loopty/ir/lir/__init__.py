@@ -255,6 +255,9 @@ from loopty.ir.lir.types import (
     _ARITH_BINARY_OPS as _ARITH_BINARY_OPS,
 )
 from loopty.ir.lir.types import (
+    _BITWISE_BINARY_OPS as _BITWISE_BINARY_OPS,
+)
+from loopty.ir.lir.types import (
     _CMP_BINARY_OPS as _CMP_BINARY_OPS,
 )
 from loopty.ir.lir.types import (
@@ -336,6 +339,12 @@ from loopty.ir.lir.types import (
     I64 as I64,
 )
 from loopty.ir.lir.types import (
+    U8 as U8,
+)
+from loopty.ir.lir.types import (
+    U16 as U16,
+)
+from loopty.ir.lir.types import (
     U32 as U32,
 )
 from loopty.ir.lir.types import (
@@ -367,6 +376,8 @@ __all__ = [
     "F64",
     "I32",
     "I64",
+    "U8",
+    "U16",
     "U32",
     "U64",
     "AddressSpace",

@@ -62,8 +62,17 @@ def _promote_numeric(lhs: LIRExpr, rhs: LIRExpr) -> tuple[LIRExpr, LIRExpr, LIRT
         if rt.scalar != target.scalar:
             rhs = LIRCast(rhs, target)
         return lhs, rhs, target
-    # Prefer f64 > f32 > i64 > u64 > i32 > u32.
-    order = {"u32": 0, "i32": 1, "u64": 2, "i64": 3, "f32": 4, "f64": 5}
+    # Prefer f64 > f32 > i64 > u64 > i32 > u32 > u16 > u8.
+    order = {
+        "u8": 0,
+        "u16": 1,
+        "u32": 2,
+        "i32": 3,
+        "u64": 4,
+        "i64": 5,
+        "f32": 6,
+        "f64": 7,
+    }
     if lt.scalar in order and rt.scalar in order:
         target = lt if order[lt.scalar] >= order[rt.scalar] else rt
         if lt.scalar != target.scalar:

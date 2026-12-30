@@ -956,8 +956,16 @@ def build_entry_check_lir(
             )
         else:
             is_cpx = np_dt in ("complex64", "complex128")
-            if np_dt in ("int32", "int64", "uint32", "uint64"):
-                size_scalar_names.append(p.name)
+            t_typ = tparams.get(p.name)
+            if t_typ is not None:
+                from loopty.ir.contract import _base_sort
+
+                base = _base_sort(t_typ)
+                if (
+                    getattr(base, "name", None) in ("Nat", "Dim")
+                    or type(base).__name__ == "Dim"
+                ):
+                    size_scalar_names.append(p.name)
             specs.append(
                 EntryCheckParamSpec(
                     name=p.name,

@@ -31,6 +31,7 @@ from loopty.ir.lir import (
     LIRType,
     LIRVar,
     LIRWhile,
+    _eval_const_int,
     verify_lir,
 )
 
@@ -41,7 +42,12 @@ from .detect import (
     _resolve_closure_and_globals,
 )
 from .exprs import _ExprLoweringMixin
-from .types import _axis_expr_to_lir, _BufMeta, _sort_to_lir_type
+from .types import (
+    _axis_expr_to_lir,
+    _BufMeta,
+    _build_canonical_step_for,
+    _sort_to_lir_type,
+)
 
 
 class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
@@ -233,11 +239,7 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
                 if callee is not None:
                     # Any buffer passed to a mutable param of callee is written.
                     callee_written = self._callee_written_params(callee)
-                    if isinstance(callee, LIRKernel):
-                        param_names = [p.name for p in callee.params]
-                    else:
-                        callee_sig = inspect.signature(callee.fn)
-                        param_names = list(callee_sig.parameters.keys())
+                    param_names = self._callee_py_param_names(callee, len(node.args))
                     for pos, arg in enumerate(node.args):
                         if (
                             pos < len(param_names)
@@ -1001,6 +1003,9 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
             raise ValueError(
                 f"Loop bounds for {var!r} cannot require side-effecting calls"
             )
+        step_const = _eval_const_int(step)
+        if step_const == 0:
+            raise ValueError(f"range() arg 3 must not be zero (line {stmt.lineno})")
         saved_vars = dict(self.vars_scope)
         saved_allocs = set(self.scalar_allocs)
         saved_bufs = dict(self.bufs_scope)
@@ -1011,7 +1016,25 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
             self.vars_scope = saved_vars
             self.scalar_allocs = saved_allocs
             self.bufs_scope = saved_bufs
-        return [LIRFor(var=var, start=start, stop=stop, step=step, body=body)]
+        if step_const is None or step_const < 0:
+            return _build_canonical_step_for(
+                var=var,
+                start=start,
+                stop=stop,
+                step=step,
+                step_const=step_const,
+                body=body,
+                fresh=self._fresh,
+            )
+        return [
+            LIRFor(
+                var=var,
+                start=start,
+                stop=stop,
+                step=LIRConst(step_const, I64),
+                body=body,
+            )
+        ]
 
     def _parse_for_bounds(
         self, iter_expr: ast.AST, pre: list[LIRStmt]

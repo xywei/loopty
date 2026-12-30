@@ -16,6 +16,7 @@ from loopty.backends.lir_emitters.common import (
     _can_negate_const,
     _const_int_value,
     _format_float_literal,
+    _format_for_cond,
     _require_valid_lir,
     _SplitComplexMixin,
     _validate_gpu_private_alloc,
@@ -66,6 +67,8 @@ _OPENCL_SCALAR_TYPE: dict[str, str] = {
     "f64": "double",
     "i32": "int",
     "i64": "long",
+    "u8": "uchar",
+    "u16": "ushort",
     "u32": "uint",
     "u64": "ulong",
     "bool": "bool",
@@ -84,11 +87,14 @@ _OPENCL_GENERIC_MATH = frozenset(
     {
         "fabs",
         "sqrt",
+        "cbrt",
         "exp",
         "exp2",
+        "expm1",
         "log",
         "log2",
         "log10",
+        "log1p",
         "sin",
         "cos",
         "tan",
@@ -99,12 +105,18 @@ _OPENCL_GENERIC_MATH = frozenset(
         "sinh",
         "cosh",
         "tanh",
+        "asinh",
+        "acosh",
+        "atanh",
         "floor",
         "ceil",
         "erf",
         "erfc",
         "fmin",
         "fmax",
+        "hypot",
+        "copysign",
+        "fma",
         "pow",
     }
 )
@@ -168,7 +180,7 @@ class _OpenCLEmitter(_SplitComplexMixin):
             return f"{iv}"
         if sc == "u64":
             return f"{iv}UL"
-        if sc == "u32":
+        if sc in ("u8", "u16", "u32"):
             return f"{iv}U"
         return str(val)
 
@@ -527,10 +539,11 @@ class _OpenCLEmitter(_SplitComplexMixin):
                 s_c = self._emit_expr(stmt.start)
                 e_c = self._emit_expr(stmt.stop)
                 step_c = self._emit_expr(stmt.step)
+                step_const = _const_int_value(stmt.step)
+                cond_c = _format_for_cond(stmt.var, e_c, step_c, step_const)
                 if self.map_parallel and stmt.parallel and parallel_depth < 3:
                     dim = parallel_depth
                     s_const = _const_int_value(stmt.start)
-                    step_const = _const_int_value(stmt.step)
                     gid = f"({v_ty})get_global_id({dim})"
                     gsize = f"({v_ty})get_global_size({dim})"
                     if s_const == 0 and step_const == 1:
@@ -547,7 +560,7 @@ class _OpenCLEmitter(_SplitComplexMixin):
                         stride_expr = f"{gsize} * ({step_c})"
                     out.append(
                         f"{pad}for ({v_ty} {stmt.var} = {init_expr}; "
-                        f"{stmt.var} < {e_c}; {stmt.var} += {stride_expr}) {{"
+                        f"{cond_c}; {stmt.var} += {stride_expr}) {{"
                     )
                     self._emit_block(stmt.body, out, indent + 1, parallel_depth + 1)
                     out.append(f"{pad}}}")
@@ -556,7 +569,7 @@ class _OpenCLEmitter(_SplitComplexMixin):
                         out.append(f"{pad}/* lir.for: unroll={stmt.unroll} */")
                     out.append(
                         f"{pad}for ({v_ty} {stmt.var} = {s_c}; "
-                        f"{stmt.var} < {e_c}; {stmt.var} += {step_c}) {{"
+                        f"{cond_c}; {stmt.var} += {step_c}) {{"
                     )
                     self._emit_block(stmt.body, out, indent + 1, parallel_depth)
                     out.append(f"{pad}}}")

@@ -315,23 +315,27 @@ def _child_stmt_blocks(stmt: ast.stmt) -> list[list[ast.stmt]]:
     return blocks
 
 
-def extract_source_anchors(fn_or_source: Any) -> SourceAnchors:
+def extract_source_anchors(
+    fn_or_source: Any, *, start_lineno: int | None = None
+) -> SourceAnchors:
     """Extract all ``with region(...)`` and ``# @label:`` anchors from a kernel.
 
     Accepts a Python function, a ``Kernel`` object (via ``.fn``), or raw source
     text ``str``. Returns an empty :class:`SourceAnchors` when source is
     unavailable (e.g. dynamically synthesized functions).
     """
-    start_lineno = 1
+    resolved_start = 1 if start_lineno is None else start_lineno
     if isinstance(fn_or_source, str):
         dedented = textwrap.dedent(fn_or_source)
     else:
         target_fn = getattr(fn_or_source, "fn", fn_or_source)
         try:
-            lines, start_lineno = inspect.getsourcelines(target_fn)
+            lines, resolved_start = inspect.getsourcelines(target_fn)
         except (OSError, TypeError):
             return SourceAnchors()
         dedented = textwrap.dedent("".join(lines))
+
+    start_lineno = resolved_start
 
     try:
         tree = ast.parse(dedented)

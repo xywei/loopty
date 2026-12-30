@@ -6,6 +6,7 @@ from __future__ import annotations
 import ast
 import inspect
 import textwrap
+import weakref
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -30,24 +31,45 @@ class LIRLoweredKernel:
 # ---------------------------------------------------------------------------
 
 
+_FUNC_AST_CACHE: weakref.WeakKeyDictionary[
+    Any, tuple[ast.FunctionDef, SourceAnchors, str] | None
+] = weakref.WeakKeyDictionary()
+
+
 def _get_func_ast_and_anchors(
     kernel_obj: Any,
 ) -> tuple[ast.FunctionDef, SourceAnchors, str] | None:
     fn = getattr(kernel_obj, "fn", kernel_obj)
     try:
-        lines, _start = inspect.getsourcelines(fn)
+        if fn in _FUNC_AST_CACHE:
+            return _FUNC_AST_CACHE[fn]
+    except TypeError:
+        fn_cacheable = False
+    else:
+        fn_cacheable = True
+    try:
+        lines, start_lineno = inspect.getsourcelines(fn)
     except (OSError, TypeError):
+        if fn_cacheable:
+            _FUNC_AST_CACHE[fn] = None
         return None
     raw = "".join(lines)
     dedented = textwrap.dedent(raw)
     try:
         tree = ast.parse(dedented)
     except (SyntaxError, IndentationError):
+        if fn_cacheable:
+            _FUNC_AST_CACHE[fn] = None
         return None
     if not tree.body or not isinstance(tree.body[0], ast.FunctionDef):
+        if fn_cacheable:
+            _FUNC_AST_CACHE[fn] = None
         return None
-    anchors = extract_source_anchors(fn)
-    return tree.body[0], anchors, dedented
+    anchors = extract_source_anchors(dedented, start_lineno=start_lineno)
+    result = (tree.body[0], anchors, dedented)
+    if fn_cacheable:
+        _FUNC_AST_CACHE[fn] = result
+    return result
 
 
 def _format_non_polyhedral_error(

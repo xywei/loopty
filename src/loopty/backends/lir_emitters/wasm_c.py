@@ -18,6 +18,7 @@ from loopty.backends.lir_emitters.common import (
 from loopty.backends.lir_emitters.common import (
     _can_negate_const,
     _const_int_value,
+    _format_for_cond,
     _require_valid_lir,
     _SplitComplexMixin,
     _validate_wasm_c_buffer_alloc,
@@ -77,6 +78,78 @@ _WASM_SIMD_BINOPS: dict[str, str] = {
     "<=": "le",
     ">": "gt",
     ">=": "ge",
+}
+
+_WASM_MATH_BUILTIN_F32: dict[str, str] = {
+    "fabs": "__builtin_fabsf",
+    "sqrt": "__builtin_sqrtf",
+    "cbrt": "__builtin_cbrtf",
+    "exp": "__builtin_expf",
+    "exp2": "__builtin_exp2f",
+    "expm1": "__builtin_expm1f",
+    "log": "__builtin_logf",
+    "log2": "__builtin_log2f",
+    "log10": "__builtin_log10f",
+    "log1p": "__builtin_log1pf",
+    "sin": "__builtin_sinf",
+    "cos": "__builtin_cosf",
+    "tan": "__builtin_tanf",
+    "asin": "__builtin_asinf",
+    "acos": "__builtin_acosf",
+    "atan": "__builtin_atanf",
+    "atan2": "__builtin_atan2f",
+    "sinh": "__builtin_sinhf",
+    "cosh": "__builtin_coshf",
+    "tanh": "__builtin_tanhf",
+    "asinh": "__builtin_asinhf",
+    "acosh": "__builtin_acoshf",
+    "atanh": "__builtin_atanhf",
+    "floor": "__builtin_floorf",
+    "ceil": "__builtin_ceilf",
+    "erf": "__builtin_erff",
+    "erfc": "__builtin_erfcf",
+    "fmin": "__builtin_fminf",
+    "fmax": "__builtin_fmaxf",
+    "hypot": "__builtin_hypotf",
+    "copysign": "__builtin_copysignf",
+    "fma": "__builtin_fmaf",
+    "pow": "__builtin_powf",
+}
+
+_WASM_MATH_BUILTIN_F64: dict[str, str] = {
+    "fabs": "__builtin_fabs",
+    "sqrt": "__builtin_sqrt",
+    "cbrt": "__builtin_cbrt",
+    "exp": "__builtin_exp",
+    "exp2": "__builtin_exp2",
+    "expm1": "__builtin_expm1",
+    "log": "__builtin_log",
+    "log2": "__builtin_log2",
+    "log10": "__builtin_log10",
+    "log1p": "__builtin_log1p",
+    "sin": "__builtin_sin",
+    "cos": "__builtin_cos",
+    "tan": "__builtin_tan",
+    "asin": "__builtin_asin",
+    "acos": "__builtin_acos",
+    "atan": "__builtin_atan",
+    "atan2": "__builtin_atan2",
+    "sinh": "__builtin_sinh",
+    "cosh": "__builtin_cosh",
+    "tanh": "__builtin_tanh",
+    "asinh": "__builtin_asinh",
+    "acosh": "__builtin_acosh",
+    "atanh": "__builtin_atanh",
+    "floor": "__builtin_floor",
+    "ceil": "__builtin_ceil",
+    "erf": "__builtin_erf",
+    "erfc": "__builtin_erfc",
+    "fmin": "__builtin_fmin",
+    "fmax": "__builtin_fmax",
+    "hypot": "__builtin_hypot",
+    "copysign": "__builtin_copysign",
+    "fma": "__builtin_fma",
+    "pow": "__builtin_pow",
 }
 
 
@@ -195,7 +268,7 @@ class _WasmCEmitter(_SplitComplexMixin):
             return f"{iv}"
         if sc == "u64":
             return f"{iv}ULL"
-        if sc == "u32":
+        if sc in ("u8", "u16", "u32"):
             return f"{iv}U"
         return str(val)
 
@@ -340,26 +413,10 @@ class _WasmCEmitter(_SplitComplexMixin):
                     return f"loopty_abs_i64({args_c})"
                 self.helpers.add("abs_i32")
                 return f"loopty_abs_i32({args_c})"
-            builtin_f32 = {
-                "fabs": "__builtin_fabsf",
-                "sqrt": "__builtin_sqrtf",
-                "floor": "__builtin_floorf",
-                "ceil": "__builtin_ceilf",
-                "fmin": "__builtin_fminf",
-                "fmax": "__builtin_fmaxf",
-            }
-            builtin_f64 = {
-                "fabs": "__builtin_fabs",
-                "sqrt": "__builtin_sqrt",
-                "floor": "__builtin_floor",
-                "ceil": "__builtin_ceil",
-                "fmin": "__builtin_fmin",
-                "fmax": "__builtin_fmax",
-            }
-            if expr.dtype == F32 and expr.func in builtin_f32:
-                return f"{builtin_f32[expr.func]}({args_c})"
-            if expr.dtype == F64 and expr.func in builtin_f64:
-                return f"{builtin_f64[expr.func]}({args_c})"
+            if expr.dtype == F32 and expr.func in _WASM_MATH_BUILTIN_F32:
+                return f"{_WASM_MATH_BUILTIN_F32[expr.func]}({args_c})"
+            if expr.dtype == F64 and expr.func in _WASM_MATH_BUILTIN_F64:
+                return f"{_WASM_MATH_BUILTIN_F64[expr.func]}({args_c})"
             return f"__builtin_{expr.func}({args_c})"
         if isinstance(expr, LIRCast):
             if expr.expr.dtype.is_complex:
@@ -691,9 +748,11 @@ class _WasmCEmitter(_SplitComplexMixin):
                 s_c = self._emit_expr(stmt.start)
                 e_c = self._emit_expr(stmt.stop)
                 step_c = self._emit_expr(stmt.step)
+                step_const = _const_int_value(stmt.step)
+                cond_c = _format_for_cond(stmt.var, e_c, step_c, step_const)
                 out.append(
                     f"{pad}for ({v_ty} {stmt.var} = {s_c}; "
-                    f"{stmt.var} < {e_c}; {stmt.var} += {step_c}) {{"
+                    f"{cond_c}; {stmt.var} += {step_c}) {{"
                 )
                 self._emit_block(stmt.body, out, indent + 1)
                 out.append(f"{pad}}}")
