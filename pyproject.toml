@@ -65,11 +65,12 @@ dependencies = [
     # A plugin of lanky's, through the entry points below. Resolved from PyPI
     # (a development checkout may override with `uv pip install -e ../lanky` or
     # an uncommitted uv.toml).
-    # 0.17.0 adds piecewise cancellation synthesis (synthesize_safe_piecewise)
-    # on top of 0.16.0's expanded proof/IR surface and 0.14.0's native
-    # zero-pymbolic Term/ExprTerm/PropTerm + TermKey + plugin-extensible OpTrait
-    # + lazy lanky.interop.pymbolic + lanky.proof_ir.
-    "lanky>=0.17.0",
+    # 0.18.0 adds the absorbing-REFUTED ProofStatus lattice
+    # (lanky.proof_ir.lattice), sealed unforgeable LeanProofWitness capability
+    # tokens (lanky.backends.lean.witness), RankInvarianceObligation, and
+    # ScheduleOrderObligation on top of 0.17.0's piecewise cancellation
+    # synthesis and 0.14.0's native Term/ExprTerm/PropTerm + lanky.proof_ir.
+    "lanky>=0.18.0",
 ]
 
 [project.optional-dependencies]

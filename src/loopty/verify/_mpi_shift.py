@@ -34,8 +34,19 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from loopty.verify._mpi_rank_inv import (
+    _check_reduce_op_homomorphic,
+    _has_divided_reduction,
+    _is_integer_arr_type,
+    _reads_any_array,
+    _refute_two_rank_reduction,
+    _subst_cell_access,
+    build_rank_invariance_obligation,
+)
+
 __all__ = [
     "ShiftInvarianceViolation",
+    "build_rank_invariance_obligation",
     "check_mpi_shift_invariance",
 ]
 
@@ -479,519 +490,6 @@ def _window_shift_mismatch(
     return False, witness
 
 
-def _reduction_covered_axes(
-    isl: Any,
-    node: Any,
-    candidate_axes: Sequence[int],
-    divided_sizes_per_axis: Mapping[int, set[str]],
-    dist_arrays_per_axis: Mapping[int, set[str]],
-) -> dict[int, str]:
-    """Return ``{axis: binder}`` for divided axes reduced over by ``node``."""
-    from loopty.ir.description import fast_init_args, variables_in
-    from loopty.ir.expr import EXPR_NODE_TYPES
-    from loopty.ir.term import Reduction
-
-    if not candidate_axes or not node.inames:
-        return {}
-
-    dom = node.domain
-    n_set = dom.dim(isl.dim_type.set)
-    n_param = dom.dim(isl.dim_type.param)
-    param_names = [dom.get_dim_name(isl.dim_type.param, k) for k in range(n_param)]
-
-    # Determine which parameter names actually constrain each reduction binder.
-    binder_params: dict[str, set[str]] = {}
-    for v in node.inames:
-        v_idx = dom.find_dim_by_name(isl.dim_type.set, v)
-        if v_idx < 0:
-            binder_params[v] = set()
-            continue
-        dom_v = dom
-        if v_idx + 1 < n_set:
-            dom_v = dom_v.project_out(isl.dim_type.set, v_idx + 1, n_set - v_idx - 1)
-        if v_idx > 0:
-            dom_v = dom_v.project_out(isl.dim_type.set, 0, v_idx)
-        involved: set[str] = set()
-        for k, pname in enumerate(param_names):
-            if pname and dom_v.involves_dims(isl.dim_type.param, k, 1):
-                involved.add(pname)
-        binder_params[v] = involved
-
-    # Collect which divided axes each binder indexes in distributed array reads
-    # inside node.body (without descending into nested Reductions).
-    cand_set = set(candidate_axes)
-    binder_set = set(node.inames)
-    body_axis_hints: dict[str, list[int]] = {v: [] for v in node.inames}
-    stack: list[Any] = [node.body]
-    while stack:
-        cur = stack.pop()
-        if cur is None or isinstance(cur, (int, float, bool, str, Reduction)):
-            continue
-        acc = _extract_array_access(cur)
-        if acc is not None:
-            arr_name, acc_indices = acc
-            for d, idx_expr in enumerate(acc_indices):
-                if d in cand_set and arr_name in dist_arrays_per_axis[d]:
-                    for v in variables_in(idx_expr) & binder_set:
-                        if d not in body_axis_hints[v]:
-                            body_axis_hints[v].append(d)
-                stack.append(idx_expr)
-            continue
-        if isinstance(cur, EXPR_NODE_TYPES):
-            stack.extend(fast_init_args(cur))
-        elif isinstance(cur, (tuple, list)):
-            stack.extend(cur)
-
-    # Eligible (ax, v) pairs: binder v must be bounded by a divided size of ax.
-    eligible: dict[int, list[str]] = {}
-    for ax in candidate_axes:
-        sz = divided_sizes_per_axis[ax]
-        eligible[ax] = [v for v in node.inames if binder_params[v] & sz]
-
-    covered: dict[int, str] = {}
-    used_binders: set[str] = set()
-    # Pass 1: assign binders that directly index a distributed array along ax.
-    for ax in candidate_axes:
-        for v in eligible[ax]:
-            if v not in used_binders and ax in body_axis_hints[v]:
-                covered[ax] = v
-                used_binders.add(v)
-                break
-    # Pass 2: assign any remaining eligible binders in order.
-    for ax in candidate_axes:
-        if ax in covered:
-            continue
-        for v in eligible[ax]:
-            if v not in used_binders:
-                covered[ax] = v
-                used_binders.add(v)
-                break
-    return covered
-
-
-def _is_rank_invariant_expr(
-    isl: Any,
-    expr: Any,
-    *,
-    axes: Sequence[int],
-    dist_arrays_per_axis: Mapping[int, set[str]],
-    divided_sizes_per_axis: Mapping[int, set[str]],
-    div_inames: Mapping[str, int],
-    size_var_to_axis: Mapping[str, int],
-    reduced_outputs: set[str],
-) -> bool:
-    """Return True iff ``expr`` evaluates to the same scalar value on every rank."""
-    from loopty.ir.description import fast_init_args
-    from loopty.ir.expr import EXPR_NODE_TYPES, VAR_TYPES
-    from loopty.ir.term import Reduction
-
-    if expr is None or isinstance(expr, (int, float, bool, str)):
-        return True
-    if isinstance(expr, Reduction):
-        red_params = set(_isl_param_names(isl, expr.domain))
-        for ax in axes:
-            if red_params & divided_sizes_per_axis[ax]:
-                return False
-        if expr.clause is not None and not _is_rank_invariant_expr(
-            isl,
-            expr.clause,
-            axes=axes,
-            dist_arrays_per_axis=dist_arrays_per_axis,
-            divided_sizes_per_axis=divided_sizes_per_axis,
-            div_inames=div_inames,
-            size_var_to_axis=size_var_to_axis,
-            reduced_outputs=reduced_outputs,
-        ):
-            return False
-        return _is_rank_invariant_expr(
-            isl,
-            expr.body,
-            axes=axes,
-            dist_arrays_per_axis=dist_arrays_per_axis,
-            divided_sizes_per_axis=divided_sizes_per_axis,
-            div_inames=div_inames,
-            size_var_to_axis=size_var_to_axis,
-            reduced_outputs=reduced_outputs,
-        )
-    acc = _extract_array_access(expr)
-    if acc is not None:
-        arr_name, acc_indices = acc
-        if arr_name in reduced_outputs:
-            return False
-        if any(arr_name in dist_arrays_per_axis[ax] for ax in axes):
-            return False
-        return all(
-            _is_rank_invariant_expr(
-                isl,
-                idx_e,
-                axes=axes,
-                dist_arrays_per_axis=dist_arrays_per_axis,
-                divided_sizes_per_axis=divided_sizes_per_axis,
-                div_inames=div_inames,
-                size_var_to_axis=size_var_to_axis,
-                reduced_outputs=reduced_outputs,
-            )
-            for idx_e in acc_indices
-        )
-    if isinstance(expr, VAR_TYPES):
-        return expr.name not in div_inames and expr.name not in size_var_to_axis
-    if isinstance(expr, EXPR_NODE_TYPES):
-        return all(
-            _is_rank_invariant_expr(
-                isl,
-                arg,
-                axes=axes,
-                dist_arrays_per_axis=dist_arrays_per_axis,
-                divided_sizes_per_axis=divided_sizes_per_axis,
-                div_inames=div_inames,
-                size_var_to_axis=size_var_to_axis,
-                reduced_outputs=reduced_outputs,
-            )
-            for arg in fast_init_args(expr)
-        )
-    if isinstance(expr, (tuple, list)):
-        return all(
-            _is_rank_invariant_expr(
-                isl,
-                item,
-                axes=axes,
-                dist_arrays_per_axis=dist_arrays_per_axis,
-                divided_sizes_per_axis=divided_sizes_per_axis,
-                div_inames=div_inames,
-                size_var_to_axis=size_var_to_axis,
-                reduced_outputs=reduced_outputs,
-            )
-            for item in expr
-        )
-    return False
-
-
-def _has_divided_reduction(
-    isl: Any,
-    expr: Any,
-    *,
-    axes: Sequence[int],
-    divided_sizes_per_axis: Mapping[int, set[str]],
-    dist_arrays_per_axis: Mapping[int, set[str]],
-) -> bool:
-    """Return True if ``expr`` contains any ``Reduction`` over a divided axis."""
-    from loopty.ir.description import fast_init_args
-    from loopty.ir.expr import EXPR_NODE_TYPES
-    from loopty.ir.term import Reduction
-
-    stack: list[Any] = [expr]
-    while stack:
-        cur = stack.pop()
-        if cur is None or isinstance(cur, (int, float, bool, str)):
-            continue
-        if isinstance(cur, Reduction):
-            red_params = set(_isl_param_names(isl, cur.domain))
-            if any(red_params & divided_sizes_per_axis[ax] for ax in axes):
-                return True
-            if _reduction_covered_axes(
-                isl, cur, axes, divided_sizes_per_axis, dist_arrays_per_axis
-            ):
-                return True
-            stack.append(cur.body)
-            if cur.clause is not None:
-                stack.append(cur.clause)
-            continue
-        if isinstance(cur, EXPR_NODE_TYPES):
-            stack.extend(fast_init_args(cur))
-        elif isinstance(cur, (tuple, list)):
-            stack.extend(cur)
-    return False
-
-
-def _is_integer_arr_type(arr_type: Any) -> bool:
-    """Return True if ``arr_type`` (or scalar sort) has an exact integer dtype."""
-    if arr_type is None:
-        return False
-    dtype = getattr(arr_type, "dtype", arr_type)
-    if dtype is None:
-        return False
-    if hasattr(dtype, "bound"):  # FinType
-        return True
-    name = getattr(dtype, "name", None)
-    if isinstance(name, str):
-        return name in ("Int", "Nat", "Bool") or name.startswith(
-            ("Int", "UInt", "int", "uint")
-        )
-    kind = getattr(dtype, "kind", None)
-    return kind in ("i", "u", "b")
-
-
-def _expr_is_exact_integer(expr: Any, all_arrays: Mapping[str, Any]) -> bool:
-    """Return True iff ``expr`` produces an exact integer (no float truncation)."""
-    from loopty.ir.expr import (
-        ADD_TYPES,
-        FLOORDIV_TYPES,
-        IF_TYPES,
-        PRODUCT_TYPES,
-        QUOTIENT_TYPES,
-        REMAINDER_TYPES,
-        VAR_TYPES,
-    )
-    from loopty.ir.term import Reduction
-
-    if isinstance(expr, bool | int):
-        return True
-    if isinstance(expr, float | complex):
-        return False
-    if isinstance(expr, QUOTIENT_TYPES):
-        return False
-    if isinstance(expr, Reduction):
-        return _expr_is_exact_integer(expr.body, all_arrays)
-    acc = _extract_array_access(expr)
-    if acc is not None:
-        return _is_integer_arr_type(all_arrays.get(acc[0]))
-    if isinstance(expr, VAR_TYPES):
-        typ = all_arrays.get(expr.name)
-        if typ is None:
-            return True
-        return _is_integer_arr_type(typ)
-    if isinstance(expr, (ADD_TYPES, PRODUCT_TYPES)):
-        return all(_expr_is_exact_integer(c, all_arrays) for c in expr.children)
-    if isinstance(expr, (FLOORDIV_TYPES, REMAINDER_TYPES)):
-        return _expr_is_exact_integer(
-            getattr(expr, "numerator", None), all_arrays
-        ) and _expr_is_exact_integer(getattr(expr, "denominator", None), all_arrays)
-    if isinstance(expr, IF_TYPES):
-        return _expr_is_exact_integer(
-            getattr(expr, "then", None), all_arrays
-        ) and _expr_is_exact_integer(getattr(expr, "else_", None), all_arrays)
-    return False
-
-
-def _reads_any_array(expr: Any, target_arrays: set[str]) -> str | None:
-    """Return the first array name in ``target_arrays`` read anywhere in ``expr``."""
-    from loopty.ir.description import fast_init_args
-    from loopty.ir.expr import EXPR_NODE_TYPES
-    from loopty.ir.term import Reduction
-
-    if not target_arrays:
-        return None
-    stack: list[Any] = [expr]
-    while stack:
-        cur = stack.pop()
-        if cur is None or isinstance(cur, (int, float, bool, str)):
-            continue
-        acc = _extract_array_access(cur)
-        if acc is not None:
-            arr_name, acc_indices = acc
-            if arr_name in target_arrays:
-                return arr_name
-            stack.extend(acc_indices)
-            continue
-        if isinstance(cur, Reduction):
-            stack.append(cur.body)
-            if cur.clause is not None:
-                stack.append(cur.clause)
-            continue
-        if isinstance(cur, EXPR_NODE_TYPES):
-            stack.extend(fast_init_args(cur))
-        elif isinstance(cur, (tuple, list)):
-            stack.extend(cur)
-    return None
-
-
-def _check_reduce_op_homomorphic(
-    isl: Any,
-    expr: Any,
-    *,
-    op: str,
-    remaining_axes: tuple[int, ...],
-    axes: tuple[int, ...],
-    dist_arrays_per_axis: Mapping[int, set[str]],
-    divided_sizes_per_axis: Mapping[int, set[str]],
-    div_inames: Mapping[str, int],
-    size_var_to_axis: Mapping[str, int],
-    reduced_outputs: set[str],
-    output_is_int: bool = False,
-    all_arrays: Mapping[str, Any] = (),  # type: ignore[assignment]
-) -> tuple[bool, str]:
-    """Verify that ``expr`` is rank-homomorphic under MPI allreduce ``op``."""
-    from loopty.ir.expr import (
-        ADD_TYPES,
-        FLOORDIV_TYPES,
-        IF_TYPES,
-        PRODUCT_TYPES,
-        QUOTIENT_TYPES,
-        REMAINDER_TYPES,
-    )
-    from loopty.ir.term import Reduction
-
-    arrays_map: Mapping[str, Any] = (
-        all_arrays if isinstance(all_arrays, Mapping) else {}
-    )
-
-    def _is_inv(node: Any, cur_div: Mapping[str, int]) -> bool:
-        return _is_rank_invariant_expr(
-            isl,
-            node,
-            axes=axes,
-            dist_arrays_per_axis=dist_arrays_per_axis,
-            divided_sizes_per_axis=divided_sizes_per_axis,
-            div_inames=cur_div,
-            size_var_to_axis=size_var_to_axis,
-            reduced_outputs=reduced_outputs,
-        )
-
-    def _rec(
-        node: Any, rem_axes: tuple[int, ...], cur_div: Mapping[str, int]
-    ) -> tuple[bool, str]:
-        if isinstance(node, Reduction):
-            if node.op != op:
-                return (
-                    False,
-                    f"reduction operator `{node.op}` in `{_render(node)}` does not "
-                    f"match distribute_mpi reduce_op={op!r} (combining partial "
-                    f"`{node.op}` results with `{op}` depends on the number of ranks)",
-                )
-            covered = _reduction_covered_axes(
-                isl, node, rem_axes, divided_sizes_per_axis, dist_arrays_per_axis
-            )
-            if not covered:
-                return (
-                    False,
-                    f"reduction `{_render(node)}` does not reduce over divided "
-                    f"axis {rem_axes} (each rank would evaluate the full "
-                    f"reduction and combine duplicates across ranks)",
-                )
-            still_needed = tuple(ax for ax in rem_axes if ax not in covered)
-            if still_needed:
-                inner_div = {**cur_div, **{v: ax for ax, v in covered.items()}}
-                return _rec(node.body, still_needed, inner_div)
-            if _has_divided_reduction(
-                isl,
-                node.body,
-                axes=axes,
-                divided_sizes_per_axis=divided_sizes_per_axis,
-                dist_arrays_per_axis=dist_arrays_per_axis,
-            ) or (
-                node.clause is not None
-                and _has_divided_reduction(
-                    isl,
-                    node.clause,
-                    axes=axes,
-                    divided_sizes_per_axis=divided_sizes_per_axis,
-                    dist_arrays_per_axis=dist_arrays_per_axis,
-                )
-            ):
-                return (
-                    False,
-                    f"nested reduction over divided axis inside `{_render(node)}` "
-                    f"is not rank-invariant for reduce_op={op!r}",
-                )
-            hit = _reads_any_array(node.body, reduced_outputs) or (
-                _reads_any_array(node.clause, reduced_outputs)
-                if node.clause is not None
-                else None
-            )
-            if hit is not None:
-                return (
-                    False,
-                    f"reduction `{_render(node)}` reads reduced output `{hit}` "
-                    f"before the MPI allreduce({op!r}) barrier (each rank holds "
-                    f"only its local partial value of `{hit}`)",
-                )
-            if output_is_int and not _expr_is_exact_integer(node.body, arrays_map):
-                return (
-                    False,
-                    f"reduction `{_render(node)}` stores a non-integer value into "
-                    f"an integer reduced output (per-rank truncation before "
-                    f"allreduce({op!r}) depends on rank count)",
-                )
-            return True, ""
-
-        if isinstance(node, IF_TYPES):
-            cond = getattr(node, "condition", None)
-            if not _is_inv(cond, cur_div):
-                return (
-                    False,
-                    f"conditional `{_render(node)}` is not rank-invariant for "
-                    f"reduce_op={op!r}",
-                )
-            ok_t, msg_t = _rec(getattr(node, "then", None), rem_axes, cur_div)
-            if not ok_t:
-                return False, msg_t
-            return _rec(getattr(node, "else_", None), rem_axes, cur_div)
-
-        if op == "sum":
-            if isinstance(node, ADD_TYPES):
-                for child in node.children:
-                    ok_c, msg_c = _rec(child, rem_axes, cur_div)
-                    if not ok_c:
-                        return (
-                            False,
-                            f"additive term `{_render(child)}` in `{_render(node)}` "
-                            "is not a homomorphic sum reduction across ranks "
-                            f"({msg_c})",
-                        )
-                return True, ""
-
-            if isinstance(node, PRODUCT_TYPES):
-                inv_factors = [c for c in node.children if _is_inv(c, cur_div)]
-                non_inv = [c for c in node.children if not _is_inv(c, cur_div)]
-                if len(non_inv) != 1:
-                    return (
-                        False,
-                        f"product `{_render(node)}` is not linear/homomorphic for "
-                        "reduce_op='sum' (multiplying reductions or distributed "
-                        "values depends on the number of ranks)",
-                    )
-                if output_is_int and not all(
-                    _expr_is_exact_integer(c, arrays_map) for c in inv_factors
-                ):
-                    return (
-                        False,
-                        f"product `{_render(node)}` scales an integer reduced "
-                        "output by a non-integer factor (per-rank truncation "
-                        "before allreduce('sum') depends on rank count)",
-                    )
-                return _rec(non_inv[0], rem_axes, cur_div)
-
-            if isinstance(node, (FLOORDIV_TYPES, REMAINDER_TYPES)):
-                op_label = (
-                    "floor division (`//`)"
-                    if isinstance(node, FLOORDIV_TYPES)
-                    else "remainder (`%`)"
-                )
-                return (
-                    False,
-                    f"{op_label} `{_render(node)}` is not linear/homomorphic for "
-                    "reduce_op='sum' (applying integer floor division or modulo "
-                    "on each rank before allreduce('sum') depends on rank count)",
-                )
-
-            if isinstance(node, QUOTIENT_TYPES):
-                if output_is_int:
-                    return (
-                        False,
-                        f"division `{_render(node)}` into an integer reduced "
-                        "output truncates per-rank partial sums before "
-                        "allreduce('sum') and depends on rank count",
-                    )
-                num = getattr(node, "numerator", None)
-                den = getattr(node, "denominator", None)
-                if not _is_inv(den, cur_div):
-                    return (
-                        False,
-                        f"division `{_render(node)}` has rank-dependent "
-                        "denominator and is not homomorphic for reduce_op='sum'",
-                    )
-                return _rec(num, rem_axes, cur_div)
-
-        return (
-            False,
-            f"expression `{_render(node)}` is not a direct homomorphic `{op}` "
-            f"reduction over divided axis {rem_axes} (evaluating non-homomorphic "
-            f"wrappers on each rank before allreduce({op!r}) depends on rank count)",
-        )
-
-    return _rec(expr, remaining_axes, div_inames)
-
-
 def check_mpi_shift_invariance(
     term: Any,
     schedule: Any,
@@ -1034,11 +532,13 @@ def check_mpi_shift_invariance(
     out_size_vars_per_axis: dict[int, set[str]] = {ax: set() for ax in axes}
     in_size_vars_per_axis: dict[int, set[str]] = {ax: set() for ax in axes}
 
+    norm_reduce_op = (
+        reduce_op.strip().lower() if isinstance(reduce_op, str) else reduce_op
+    )
     for ax in axes:
         for nm in dist_in:
             typ = params_map.get(nm)
             if isinstance(typ, ArrType) and ax < typ.ndim:
-                dist_arrays_per_axis[ax].add(nm)
                 svars = variables_in(typ.axes[ax])
                 divided_sizes_per_axis[ax].update(svars)
                 in_size_vars_per_axis[ax].update(svars)
@@ -1055,7 +555,17 @@ def check_mpi_shift_invariance(
                 svars = variables_in(typ.axes[ax])
                 divided_sizes_per_axis[ax].update(svars)
                 out_size_vars_per_axis[ax].update(svars)
-        # Temporaries whose axis extent uses a divided size are window-local too.
+        has_sym_div = bool(divided_sizes_per_axis[ax])
+        for nm in dist_in:
+            typ = params_map.get(nm)
+            if isinstance(typ, ArrType) and ax < typ.ndim:
+                if (
+                    norm_reduce_op is not None
+                    and has_sym_div
+                    and isinstance(typ.axes[ax], int)
+                ):
+                    continue
+                dist_arrays_per_axis[ax].add(nm)
         for nm, typ in temp_map.items():
             if isinstance(typ, ArrType) and ax < typ.ndim:
                 if variables_in(typ.axes[ax]) & divided_sizes_per_axis[ax]:
@@ -1066,9 +576,6 @@ def check_mpi_shift_invariance(
         for sv in divided_sizes_per_axis[ax]:
             size_var_to_axis.setdefault(sv, ax)
 
-    norm_reduce_op = (
-        reduce_op.strip().lower() if isinstance(reduce_op, str) else reduce_op
-    )
     reduced_outputs: set[str] = {
         nm
         for nm in written_arrays
@@ -1080,14 +587,34 @@ def check_mpi_shift_invariance(
 
     # 2. Check each statement for value uses + domain/guard/reduction shift invariance.
     partial_arrays: set[str] = set(reduced_outputs)
+    reduced_cell_defs: dict[tuple[str, tuple[str, ...]], tuple[Any, str]] = {}
     for stmt in term.stmts:
         reported_non_hom = False
         out_arr = stmt.assignee.array
         out_is_int = _is_integer_arr_type(all_arrays.get(out_arr))
+        guard_key = "" if stmt.guard is None else _render(stmt.guard)
+        cell_key = (out_arr, tuple(_render(ix) for ix in stmt.assignee.indices))
+        sub_map = {
+            k: expr
+            for k, (expr, gk) in reduced_cell_defs.items()
+            if gk in ("", guard_key)
+        }
+        eff_red_expr = stmt.expr
         if norm_reduce_op is not None and out_arr in reduced_outputs:
+            eff_red_expr = _subst_cell_access(stmt.expr, sub_map)
+            red_cert = _refute_two_rank_reduction(
+                isl,
+                eff_red_expr,
+                op=norm_reduce_op,
+                axes=axes,
+                dist_arrays_per_axis=dist_arrays_per_axis,
+                divided_sizes_per_axis=divided_sizes_per_axis,
+                output_is_int=out_is_int,
+                obligation_id=f"mpi-reduce-inv:{term.name}:{stmt.id}",
+            )
             ok_red, red_reason = _check_reduce_op_homomorphic(
                 isl,
-                stmt.expr,
+                eff_red_expr,
                 op=norm_reduce_op,
                 remaining_axes=axes,
                 axes=axes,
@@ -1099,20 +626,28 @@ def check_mpi_shift_invariance(
                 output_is_int=out_is_int,
                 all_arrays=all_arrays,
             )
-            if not ok_red:
+            if red_cert is not None or not ok_red:
                 reported_non_hom = True
+                wit_msg = (
+                    str(red_cert.metadata.get("reason") or red_reason)
+                    if red_cert is not None
+                    else red_reason
+                )
                 violations.append(
                     ShiftInvarianceViolation(
                         axis=axes[0],
                         stmt_id=stmt.id,
                         kind="non_homomorphic_reduction",
                         expr_text=_render(stmt.expr),
-                        witness=red_reason,
+                        witness=wit_msg,
                     )
                 )
+            else:
+                reduced_cell_defs[cell_key] = (eff_red_expr, guard_key)
         if norm_reduce_op is not None and partial_arrays and not reported_non_hom:
+            expr_to_scan = eff_red_expr if out_arr in reduced_outputs else stmt.expr
             read_hit = (
-                _reads_any_array(stmt.expr, partial_arrays)
+                _reads_any_array(expr_to_scan, partial_arrays)
                 or _reads_any_array(stmt.guard, partial_arrays)
                 or _reads_any_array(getattr(stmt, "lets", ()), partial_arrays)
                 or _reads_any_array(stmt.assignee.indices, partial_arrays)
@@ -1146,6 +681,10 @@ def check_mpi_shift_invariance(
                 or _reads_any_array(stmt.expr, partial_arrays) is not None
             )
         ):
+            reduced_cell_defs[cell_key] = (
+                _subst_cell_access(stmt.expr, sub_map),
+                guard_key,
+            )
             partial_arrays.add(out_arr)
         stmt_div_inames: dict[str, int] = {}
         for ax in axes:
@@ -1264,6 +803,48 @@ def check_mpi_shift_invariance(
                 _scan_expr(
                     node.body, inner_div, red_inames_full, red_dom, stmt_id=stmt_id
                 )
+                if node.clause is None and halo_offset_arg is None:
+                    for ax_pos, ax in enumerate(axes):
+                        iv_r = red_axis_var.get(ax)
+                        szs = sorted(divided_sizes_per_axis[ax])
+                        if iv_r and szs and not any(
+                            v.axis == ax and v.stmt_id == stmt_id for v in violations
+                        ):
+                            ob = build_rank_invariance_obligation(
+                                f"mpi-rank-inv:{term.name}:{stmt_id}:red:ax{ax}",
+                                node.body,
+                                axis=ax,
+                                index_var=iv_r,
+                                size_var=szs[0],
+                                dist_arrays=dist_arrays_per_axis[ax],
+                                halo_width=max(halos[ax_pos]),
+                            )
+                            if ob is not None:
+                                cert = ob.refute_two_rank()
+                                if cert.is_refuted and (
+                                    halos[ax_pos][0] == halos[ax_pos][1]
+                                    or cert.metadata.get("violation")
+                                    != "out_of_local_slice_read"
+                                ):
+                                    meta = cert.metadata
+                                    v_kind = str(
+                                        meta.get("violation", "rank_invariance")
+                                    )
+                                    v_wit = str(
+                                        meta.get(
+                                            "reason",
+                                            "refuted by RankInvarianceObligation",
+                                        )
+                                    )
+                                    violations.append(
+                                        ShiftInvarianceViolation(
+                                            axis=ax,
+                                            stmt_id=stmt_id,
+                                            kind=v_kind,
+                                            expr_text=_render(node.body),
+                                            witness=v_wit,
+                                        )
+                                    )
                 return
             if isinstance(node, IF_TYPES):
                 cond = getattr(node, "condition", None)
@@ -1350,6 +931,49 @@ def check_mpi_shift_invariance(
 
         # 2a. Scan RHS value expression, lets, and non-distributed assignee subscripts.
         _scan_expr(stmt.expr, stmt_div_inames, stmt.inames, eff_dom)
+        if stmt.guard is None and halo_offset_arg is None:
+            for ax_pos, ax in enumerate(axes):
+                if periodics[ax_pos] or any(
+                    v.axis == ax and v.stmt_id == stmt.id for v in violations
+                ):
+                    continue
+                ivar_ax = next((v for v, a in stmt_div_inames.items() if a == ax), None)
+                szs = sorted(divided_sizes_per_axis[ax])
+                if ivar_ax and szs:
+                    ob = build_rank_invariance_obligation(
+                        f"mpi-rank-inv:{term.name}:{stmt.id}:ax{ax}",
+                        stmt.expr,
+                        axis=ax,
+                        index_var=ivar_ax,
+                        size_var=szs[0],
+                        dist_arrays=dist_arrays_per_axis[ax],
+                        halo_width=max(halos[ax_pos]),
+                    )
+                    if ob is not None:
+                        cert = ob.refute_two_rank()
+                        if cert.is_refuted and (
+                            halos[ax_pos][0] == halos[ax_pos][1]
+                            or cert.metadata.get("violation")
+                            != "out_of_local_slice_read"
+                        ):
+                            v_kind = str(
+                                cert.metadata.get("violation", "rank_invariance")
+                            )
+                            v_wit = str(
+                                cert.metadata.get(
+                                    "reason",
+                                    "refuted by RankInvarianceObligation",
+                                )
+                            )
+                            violations.append(
+                                ShiftInvarianceViolation(
+                                    axis=ax,
+                                    stmt_id=stmt.id,
+                                    kind=v_kind,
+                                    expr_text=_render(stmt.expr),
+                                    witness=v_wit,
+                                )
+                            )
         for let_e in getattr(stmt, "lets", ()):
             _scan_expr(let_e, stmt_div_inames, stmt.inames, eff_dom)
         w_arr = stmt.assignee.array

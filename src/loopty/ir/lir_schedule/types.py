@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast as _ast
 import ctypes
 import re
 import tempfile
@@ -15,6 +16,9 @@ from loopty.ir.lir import (
     AddressSpace,
     LIRAffineRegion,
     LIRAtomic,
+    LIRBinary,
+    LIRCast,
+    LIRConst,
     LIRExpr,
     LIRForeignCall,
     LIRKernel,
@@ -23,6 +27,7 @@ from loopty.ir.lir import (
     LIRStmt,
     LIRStore,
     LIRType,
+    LIRUnary,
     LIRVar,
 )
 from loopty.ir.region_lineage import (
@@ -177,48 +182,38 @@ def _split_sequent_parts(stmt: str) -> tuple[str, str, str]:
     for sep in ("|-", "⊢"):
         if sep in stmt:
             ctx, goal = stmt.split(sep, 1)
-            ctx_parts = _split_top_level(ctx, "|")
-            if len(ctx_parts) > 1:
-                vars_part = ctx_parts[0].strip()
-                hyps_part = " | ".join(p for p in ctx_parts[1:] if p).strip()
-            else:
-                vars_part = ctx.strip()
-                hyps_part = ""
-            return vars_part, hyps_part, goal.strip()
+            parts = _split_top_level(ctx, "|")
+            hyps = " | ".join(p for p in parts[1:] if p).strip()
+            return parts[0].strip(), hyps, goal.strip()
     return "", "", stmt.strip()
 
 
 def _witness_has_unverified_hypotheses(witness: Any) -> bool:
     """Return True if ``witness`` relies on unverified hypotheses or is vacuous."""
-    if getattr(witness, "is_vacuous", False):
-        return True
-    if getattr(witness, "is_cited", False):
-        return True
-    if getattr(witness, "is_heuristic", False):
+    if any(
+        getattr(witness, attr, False)
+        for attr in ("is_vacuous", "is_cited", "is_heuristic")
+    ):
         return True
     prov = getattr(witness, "provenance", None)
     if isinstance(prov, Mapping):
-        if prov.get("vacuous"):
-            return True
-        if prov.get("hypothesis_names"):
-            return True
         seq = prov.get("sequent")
-        if isinstance(seq, Mapping) and seq.get("hypotheses"):
+        if (
+            prov.get("vacuous")
+            or prov.get("hypothesis_names")
+            or (isinstance(seq, Mapping) and seq.get("hypotheses"))
+        ):
             return True
     stmt = str(getattr(witness, "statement", "") or "").strip()
-    if stmt:
-        _vars, hyps, _goal = _split_sequent_parts(stmt)
-        if hyps:
-            return True
-    return False
+    return bool(stmt and _split_sequent_parts(stmt)[1])
 
 
 def _is_degenerate_index_sort(sort: Any) -> bool:
     """Return True if ``sort`` is a vacuous finite index sort (Fin(0)/Fin(1))."""
     bound = getattr(sort, "bound", None)
-    if isinstance(bound, int) and bound <= 1:
-        return True
-    return bool(_DEGENERATE_FIN_RE.search(str(sort)))
+    return (isinstance(bound, int) and bound <= 1) or bool(
+        _DEGENERATE_FIN_RE.search(str(sort))
+    )
 
 
 def _term_disjoint_write_targets(term: Any) -> set[str] | None:
@@ -246,56 +241,21 @@ def _term_disjoint_write_targets(term: Any) -> set[str] | None:
     if not isinstance(term, Forall):
         return None
 
-    def _flatten_and(node: Any) -> list[Any]:
-        if isinstance(node, LogicalAnd):
-            out: list[Any] = []
-            for c in node.children:
-                out.extend(_flatten_and(c))
-            return out
+    def _flatten(node: Any, cls: type) -> list[Any]:
+        if isinstance(node, cls):
+            return [item for c in node.children for item in _flatten(c, cls)]
         return [node]
 
-    def _flatten_or(node: Any) -> list[Any]:
-        if isinstance(node, LogicalOr):
-            out: list[Any] = []
-            for c in node.children:
-                out.extend(_flatten_or(c))
-            return out
-        return [node]
-
-    def _unwrap_neg_eq(node: Any) -> tuple[Any, Any] | None:
-        if isinstance(node, Comparison) and node.operator == "!=":
+    def _unwrap_cmp(node: Any, op: str, neg_op: str) -> tuple[Any, Any] | None:
+        if isinstance(node, Comparison) and node.operator == op:
             return node.left, node.right
         if (
             isinstance(node, LogicalNot)
             and isinstance(node.child, Comparison)
-            and node.child.operator == "=="
+            and node.child.operator == neg_op
         ):
             return node.child.left, node.child.right
         return None
-
-    def _unwrap_eq(node: Any) -> tuple[Any, Any] | None:
-        if isinstance(node, Comparison) and node.operator == "==":
-            return node.left, node.right
-        if (
-            isinstance(node, LogicalNot)
-            and isinstance(node.child, Comparison)
-            and node.child.operator == "!="
-        ):
-            return node.child.left, node.child.right
-        return None
-
-    def _subst_var(node: Any, old_name: str, new_var: Any) -> Any:
-        if isinstance(node, Var):
-            return new_var if node.name == old_name else node
-        if isinstance(node, Term):
-            kids = node.children()
-            new_kids = tuple(_subst_var(k, old_name, new_var) for k in kids)
-            if all(a is b for a, b in zip(kids, new_kids, strict=True)):
-                return node
-            return node.with_children(new_kids)
-        if isinstance(node, tuple):
-            return tuple(_subst_var(k, old_name, new_var) for k in node)
-        return node
 
     def _contains_app_or_quantifier(node: Any) -> bool:
         stack = [node]
@@ -315,14 +275,20 @@ def _term_disjoint_write_targets(term: Any) -> set[str] | None:
         while stack:
             cur = stack.pop()
             if isinstance(cur, Call):
-                if isinstance(cur.function, Var) and cur.function.name != idx_var:
-                    if any(idx_var in free_names(p) for p in cur.parameters):
-                        targets.add(cur.function.name)
+                if (
+                    isinstance(cur.function, Var)
+                    and cur.function.name != idx_var
+                    and any(idx_var in free_names(p) for p in cur.parameters)
+                ):
+                    targets.add(cur.function.name)
                 stack.extend(cur.parameters)
             elif isinstance(cur, Subscript):
-                if isinstance(cur.aggregate, Var) and cur.aggregate.name != idx_var:
-                    if idx_var in free_names(cur.index):
-                        targets.add(cur.aggregate.name)
+                if (
+                    isinstance(cur.aggregate, Var)
+                    and cur.aggregate.name != idx_var
+                    and idx_var in free_names(cur.index)
+                ):
+                    targets.add(cur.aggregate.name)
                 stack.append(cur.index)
             elif isinstance(cur, OpaqueCall):
                 sym_name = getattr(cur.symbol, "name", str(cur.symbol))
@@ -338,16 +304,12 @@ def _term_disjoint_write_targets(term: Any) -> set[str] | None:
         return targets
 
     def _match_injective_pair(lhs: Any, rhs: Any, a: str, b: str) -> set[str] | None:
-        l_free = free_names(lhs)
-        r_free = free_names(rhs)
-        if a in l_free and b not in l_free and b in r_free and a not in r_free:
-            if structurally_equal(_subst_var(lhs, a, Var(b)), rhs):
-                syms = _extract_target_symbols(lhs, a)
-                return syms if syms else None
-        if b in l_free and a not in l_free and a in r_free and b not in r_free:
-            if structurally_equal(_subst_var(rhs, a, Var(b)), lhs):
-                syms = _extract_target_symbols(rhs, a)
-                return syms if syms else None
+        l_free, r_free = free_names(lhs), free_names(rhs)
+        for src, dst, va, vb in ((lhs, rhs, a, b), (rhs, lhs, a, b)):
+            sf, df = (l_free, r_free) if src is lhs else (r_free, l_free)
+            if va in sf and vb not in sf and vb in df and va not in df:
+                if structurally_equal(_subst_lanky_var(src, va, Var(vb)), dst):
+                    return _extract_target_symbols(src, va) or None
         return None
 
     # Unwrap nested Forall quantifiers and collect all binders and guards.
@@ -356,10 +318,9 @@ def _term_disjoint_write_targets(term: Any) -> set[str] | None:
     cur: Any = term
     while isinstance(cur, Forall):
         for v, s in cur.binders:
-            v_name = v.name if isinstance(v, Var) else str(v)
-            binders[v_name] = s
+            binders[v.name if isinstance(v, Var) else str(v)] = s
         if cur.guard is not None:
-            raw_guards.extend(_flatten_and(cur.guard))
+            raw_guards.extend(_flatten(cur.guard, LogicalAnd))
         cur = cur.body
     body = cur
 
@@ -367,24 +328,22 @@ def _term_disjoint_write_targets(term: Any) -> set[str] | None:
         if a == b or a not in binders or b not in binders:
             return False
         sa, sb = binders[a], binders[b]
-        if _is_degenerate_index_sort(sa) or _is_degenerate_index_sort(sb):
-            return False
-        return repr(sa) == repr(sb)
+        return not (
+            _is_degenerate_index_sort(sa) or _is_degenerate_index_sort(sb)
+        ) and repr(sa) == repr(sb)
 
     def _is_simple_domain_bound(g: Any) -> bool:
-        if not isinstance(g, Comparison) or g.operator not in ("<", "<=", ">", ">="):
-            return False
-        if _contains_app_or_quantifier(g):
-            return False
-        g_free = free_names(g)
-        if not (g_free & set(binders)):
-            return False
-        return True
+        return (
+            isinstance(g, Comparison)
+            and g.operator in ("<", "<=", ">", ">=")
+            and not _contains_app_or_quantifier(g)
+            and bool(free_names(g) & set(binders))
+        )
 
     distinct_pairs: list[tuple[str, str, str]] = []
     eq_guards: list[tuple[Any, Any]] = []
     for g in raw_guards:
-        neg_eq = _unwrap_neg_eq(g)
+        neg_eq = _unwrap_cmp(g, "!=", "==")
         if (
             neg_eq is not None
             and isinstance(neg_eq[0], Var)
@@ -402,13 +361,12 @@ def _term_disjoint_write_targets(term: Any) -> set[str] | None:
         ):
             distinct_pairs.append((g.left.name, g.right.name, g.operator))
             continue
-        eq_g = _unwrap_eq(g)
+        eq_g = _unwrap_cmp(g, "==", "!=")
         if eq_g is not None and _contains_app_or_quantifier(g):
             eq_guards.append(eq_g)
             continue
         if _is_simple_domain_bound(g):
             continue
-        # Any other guard (e.g. unverified hypothesis, False, i + 1 == j) -> reject!
         return None
 
     # Form 1: Guarded injectivity (i != j -> E(i) != E(j), or i < j -> E(i) </>/!= E(j))
@@ -416,25 +374,24 @@ def _term_disjoint_write_targets(term: Any) -> set[str] | None:
         a, b, op = distinct_pairs[0]
         if isinstance(body, LogicalOr):
             return None
-        for conj in _flatten_and(body):
-            neg_c = _unwrap_neg_eq(conj)
-            if neg_c is not None:
-                syms = _match_injective_pair(neg_c[0], neg_c[1], a, b)
-                if syms:
-                    return syms
+        for conj in _flatten(body, LogicalAnd):
+            neg_c = _unwrap_cmp(conj, "!=", "==")
+            if neg_c is not None and (
+                syms := _match_injective_pair(neg_c[0], neg_c[1], a, b)
+            ):
+                return syms
             if (
                 op in ("<", ">")
                 and isinstance(conj, Comparison)
                 and conj.operator in ("<", ">")
+                and (syms := _match_injective_pair(conj.left, conj.right, a, b))
             ):
-                syms = _match_injective_pair(conj.left, conj.right, a, b)
-                if syms:
-                    return syms
+                return syms
         return None
 
     # Form 2: Contrapositive (E(i) == E(j) -> i == j)
     if not distinct_pairs and len(eq_guards) == 1:
-        body_eq = _unwrap_eq(body)
+        body_eq = _unwrap_cmp(body, "==", "!=")
         if (
             body_eq is not None
             and isinstance(body_eq[0], Var)
@@ -448,24 +405,24 @@ def _term_disjoint_write_targets(term: Any) -> set[str] | None:
 
     # Form 3: Exact 2-branch disjunctive implication (i == j or E(i) != E(j))
     if not distinct_pairs and not eq_guards and isinstance(body, LogicalOr):
-        disjuncts = _flatten_or(body)
+        disjuncts = _flatten(body, LogicalOr)
         if len(disjuncts) != 2:
             return None
         for d_eq, d_neq in ((disjuncts[0], disjuncts[1]), (disjuncts[1], disjuncts[0])):
-            eq_ab = _unwrap_eq(d_eq)
-            neq_e = _unwrap_neg_eq(d_neq)
+            eq_ab, neq_e = _unwrap_cmp(d_eq, "==", "!="), _unwrap_cmp(d_neq, "!=", "==")
             if (
                 eq_ab is not None
                 and neq_e is not None
                 and isinstance(eq_ab[0], Var)
                 and isinstance(eq_ab[1], Var)
                 and _valid_index_pair(eq_ab[0].name, eq_ab[1].name)
-            ):
-                syms = _match_injective_pair(
-                    neq_e[0], neq_e[1], eq_ab[0].name, eq_ab[1].name
+                and (
+                    syms := _match_injective_pair(
+                        neq_e[0], neq_e[1], eq_ab[0].name, eq_ab[1].name
+                    )
                 )
-                if syms:
-                    return syms
+            ):
+                return syms
         return None
 
     return None
@@ -562,79 +519,60 @@ def _text_disjoint_write_targets(witness: Any) -> set[str] | None:
     ante: str | None = None
     cons: str | None = None
 
-    m_where = _TEXT_FORALL_WHERE_RE.match(goal_s)
-    if m_where:
+    if m_where := _TEXT_FORALL_WHERE_RE.match(goal_s):
         ante, cons = m_where.group(1).strip(), m_where.group(2).strip()
+    elif m_cond := _TEXT_FORALL_COND_RE.match(goal_s):
+        ante = f"{m_cond.group(1)} {m_cond.group(2)} {m_cond.group(3)}"
+        cons = m_cond.group(4).strip()
     else:
-        m_cond = _TEXT_FORALL_COND_RE.match(goal_s)
-        if m_cond:
-            ante = f"{m_cond.group(1)} {m_cond.group(2)} {m_cond.group(3)}"
-            cons = m_cond.group(4).strip()
-        else:
-            stripped = goal_s
-            m_strip = _TEXT_FORALL_STRIP_RE.match(stripped)
-            if m_strip:
-                stripped = _strip_outer_parens(m_strip.group(1))
-            for arrow in ("->", "→", "=>"):
-                parts = _split_top_level(stripped, arrow)
-                if len(parts) == 2:
-                    ante, cons = parts[0], parts[1]
-                    break
-                if len(parts) > 2:
-                    return None
-            if ante is None:
-                # Exact 2-branch disjunctive implication ``i == j or f(i) != f(j)``.
-                for or_sep in ("or", "|", "∨"):
-                    or_parts = _split_top_level(stripped, or_sep)
-                    if len(or_parts) == 2:
-                        # Reject nested disjunctions inside either branch.
-                        if any(
-                            len(_split_top_level(_strip_outer_parens(p), s)) > 1
-                            for p in or_parts
-                            for s in ("or", "|", "∨")
-                        ):
-                            return None
-                        for p_eq, p_neq in (
-                            (or_parts[0], or_parts[1]),
-                            (or_parts[1], or_parts[0]),
-                        ):
-                            vc = _match_text_var_cmp(p_eq, ("==",))
-                            if vc is not None:
-                                fn = _match_text_app_cmp(
-                                    p_neq, vc[0], vc[1], ("!=", "≠")
-                                )
-                                if fn is not None:
-                                    return {fn}
-                        return None
-                    if len(or_parts) > 2:
-                        return None
+        m_strip = _TEXT_FORALL_STRIP_RE.match(goal_s)
+        stripped = _strip_outer_parens(m_strip.group(1)) if m_strip else goal_s
+        for arrow in ("->", "→", "=>"):
+            parts = _split_top_level(stripped, arrow)
+            if len(parts) == 2:
+                ante, cons = parts
+                break
+            if len(parts) > 2:
                 return None
+        if ante is None:
+            for or_sep in ("or", "|", "∨"):
+                or_parts = _split_top_level(stripped, or_sep)
+                if len(or_parts) == 2:
+                    if any(
+                        len(_split_top_level(_strip_outer_parens(p), s)) > 1
+                        for p in or_parts
+                        for s in ("or", "|", "∨")
+                    ):
+                        return None
+                    for p_eq, p_neq in (
+                        (or_parts[0], or_parts[1]),
+                        (or_parts[1], or_parts[0]),
+                    ):
+                        vc = _match_text_var_cmp(p_eq, ("==",))
+                        if vc and (
+                            fn := _match_text_app_cmp(p_neq, vc[0], vc[1], ("!=", "≠"))
+                        ):
+                            return {fn}
+                    return None
+                if len(or_parts) > 2:
+                    return None
+            return None
 
     assert ante is not None and cons is not None
-    # Never allow top-level disjunctions in antecedent or consequent.
     for s in ("or", "|", "∨"):
-        if len(_split_top_level(_strip_outer_parens(ante), s)) > 1:
+        if (
+            len(_split_top_level(_strip_outer_parens(ante), s)) > 1
+            or len(_split_top_level(_strip_outer_parens(cons), s)) > 1
+        ):
             return None
-        if len(_split_top_level(_strip_outer_parens(cons), s)) > 1:
-            return None
-
-    # Direct form: ``a != b -> f(a) != f(b)`` or ``a < b -> f(a) </>/!= f(b)``
-    vc = _match_text_var_cmp(ante, ("!=", "≠", "<", ">"))
-    if vc is not None:
+    if vc := _match_text_var_cmp(ante, ("!=", "≠", "<", ">")):
         a, b, op = vc
         allowed = ("!=", "≠") if op in ("!=", "≠") else ("!=", "≠", "<", ">")
         fn = _match_text_app_cmp(cons, a, b, allowed)
-        if fn is not None:
-            return {fn}
-        return None
-
-    # Contrapositive form: ``f(a) == f(b) -> a == b``
-    vc_cons = _match_text_var_cmp(cons, ("==",))
-    if vc_cons is not None:
-        a, b, _op = vc_cons
-        fn = _match_text_app_cmp(ante, a, b, ("==",))
-        if fn is not None:
-            return {fn}
+        return {fn} if fn is not None else None
+    if vc_cons := _match_text_var_cmp(cons, ("==",)) :
+        fn = _match_text_app_cmp(ante, vc_cons[0], vc_cons[1], ("==",))
+        return {fn} if fn is not None else None
     return None
 
 
@@ -657,6 +595,292 @@ def _statement_expresses_disjoint_writes(witness: Any) -> bool:
     ``"Lean-proved"`` or ``"ISL-decided"``.
     """
     return bool(_disjoint_write_targets(witness))
+
+
+_SHA256_HEX_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+
+
+def _lanky_binop(op: str, lt: Any, rt: Any) -> Any:
+    from lanky.ir import Add, FloorDiv, Product, Quotient, Remainder
+
+    if op == "+":
+        return Add((lt, rt))
+    if op == "-":
+        return Add((lt, Product((-1, rt))))
+    if op == "*":
+        return Product((lt, rt))
+    if op == "//":
+        return FloorDiv(lt, rt)
+    if op == "%":
+        return Remainder(lt, rt)
+    if op == "/":
+        return Quotient(lt, rt)
+    raise LIRTransformError(f"Unsupported binary op {op!r} in disjoint-write expr")
+
+
+_AST_BINOPS: dict[type[_ast.operator], str] = {
+    _ast.Add: "+",
+    _ast.Sub: "-",
+    _ast.Mult: "*",
+    _ast.FloorDiv: "//",
+    _ast.Mod: "%",
+    _ast.Div: "/",
+}
+
+
+def _ast_to_lanky_term(node: _ast.AST) -> Any:
+    """Convert a Python expression AST into a ``lanky.ir.Term``."""
+    from lanky.ir import Call, Product, Subscript, Var
+
+    if isinstance(node, _ast.Expression):
+        return _ast_to_lanky_term(node.body)
+    if isinstance(node, _ast.Constant) and type(node.value) is int:
+        return int(node.value)
+    if isinstance(node, _ast.Name):
+        return Var(node.id)
+    if isinstance(node, _ast.Subscript):
+        agg = _ast_to_lanky_term(node.value)
+        idx: Any = (
+            tuple(_ast_to_lanky_term(e) for e in node.slice.elts)
+            if isinstance(node.slice, _ast.Tuple)
+            else _ast_to_lanky_term(node.slice)
+        )
+        return Subscript(agg, idx)
+    if isinstance(node, _ast.Call) and isinstance(node.func, _ast.Name):
+        args = tuple(_ast_to_lanky_term(a) for a in node.args)
+        fn = Var(node.func.id)
+        return Subscript(fn, args[0]) if len(args) == 1 else Call(fn, args)
+    if isinstance(node, _ast.UnaryOp) and isinstance(node.op, (_ast.UAdd, _ast.USub)):
+        op_t = _ast_to_lanky_term(node.operand)
+        return op_t if isinstance(node.op, _ast.UAdd) else Product((-1, op_t))
+    if isinstance(node, _ast.BinOp) and type(node.op) in _AST_BINOPS:
+        return _lanky_binop(
+            _AST_BINOPS[type(node.op)],
+            _ast_to_lanky_term(node.left),
+            _ast_to_lanky_term(node.right),
+        )
+    raise LIRTransformError(
+        f"Unsupported index expression in disjoint-write obligation: {_ast.dump(node)}"
+    )
+
+
+def _lir_or_obj_to_lanky_term(
+    expr: Any, *, loop_var: str | None = None, bare_ident_is_array: bool = False
+) -> Any:
+    """Convert a ``LIRExpr``, ``lanky.ir.Term``, ``int``, or ``str`` to ``lanky.ir``."""
+    from lanky.ir import Product, Subscript, Term, Var
+
+    if isinstance(expr, Term) or type(expr) is int:
+        return expr
+    if isinstance(expr, str):
+        text = expr.strip()
+        if not text:
+            raise LIRTransformError("Index/domain expression string must be non-empty")
+        if re.fullmatch(_IDENT_RE_STR, text):
+            if bare_ident_is_array and loop_var is not None and text != loop_var:
+                return Subscript(Var(text), Var(loop_var))
+            return Var(text)
+        try:
+            return _ast_to_lanky_term(_ast.parse(text, mode="eval"))
+        except SyntaxError as exc:
+            raise LIRTransformError(f"Invalid expression {expr!r}") from exc
+    if isinstance(expr, LIRConst):
+        return int(expr.value) if type(expr.value) is int else expr.value
+    if isinstance(expr, LIRVar):
+        return Var(expr.name)
+    if isinstance(expr, LIRCast):
+        return _lir_or_obj_to_lanky_term(expr.expr, loop_var=loop_var)
+    if isinstance(expr, LIRLoad):
+        if not expr.indices:
+            return Var(expr.buffer)
+        conv = tuple(
+            _lir_or_obj_to_lanky_term(ix, loop_var=loop_var) for ix in expr.indices
+        )
+        return Subscript(Var(expr.buffer), conv[0] if len(conv) == 1 else conv)
+    if isinstance(expr, LIRUnary) and expr.op in ("+", "-"):
+        op_t = _lir_or_obj_to_lanky_term(expr.operand, loop_var=loop_var)
+        return op_t if expr.op == "+" else Product((-1, op_t))
+    if isinstance(expr, LIRBinary):
+        return _lanky_binop(
+            expr.op,
+            _lir_or_obj_to_lanky_term(expr.left, loop_var=loop_var),
+            _lir_or_obj_to_lanky_term(expr.right, loop_var=loop_var),
+        )
+    raise LIRTransformError(f"Unsupported index/domain type {type(expr).__name__}")
+
+
+def _subst_lanky_var(node: Any, old_name: str, new_var: Any) -> Any:
+    from lanky.ir import Term, Var
+
+    if isinstance(node, Var):
+        return new_var if node.name == old_name else node
+    if isinstance(node, Term):
+        kids = node.children()
+        new_kids = tuple(_subst_lanky_var(k, old_name, new_var) for k in kids)
+        return (
+            node
+            if all(a is b for a, b in zip(kids, new_kids, strict=True))
+            else node.with_children(new_kids)
+        )
+    if isinstance(node, tuple):
+        return tuple(_subst_lanky_var(k, old_name, new_var) for k in node)
+    return node
+
+
+def _collect_lanky_arrays_and_scalars(
+    node: Any, arrays: set[str], scalars: set[str]
+) -> None:
+    from lanky.ir import Call, Subscript, Term, Var
+
+    stack = [node]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, Subscript):
+            if isinstance(cur.aggregate, Var):
+                arrays.add(cur.aggregate.name)
+            else:
+                stack.append(cur.aggregate)
+            stack.extend(cur.index if isinstance(cur.index, tuple) else (cur.index,))
+        elif isinstance(cur, Call):
+            if isinstance(cur.function, Var):
+                arrays.add(cur.function.name)
+            stack.extend(cur.parameters)
+        elif isinstance(cur, Var):
+            scalars.add(cur.name)
+        elif isinstance(cur, Term):
+            stack.extend(cur.children())
+        elif isinstance(cur, tuple):
+            stack.extend(cur)
+
+
+def build_disjoint_write_obligation(
+    loop_var: str,
+    array_name: str,
+    index_expr: Any,
+    domain_size: Any = None,
+) -> Any:
+    """Build a compiler-generated ``lanky.proof_ir.Obligation`` for disjoint writes."""
+    from lanky.ir import Comparison, LogicalOr, Var, free_names
+    from lanky.prelude import Fn, Int, Nat
+    from lanky.proof_ir import Obligation, Origin
+
+    if not isinstance(loop_var, str) or not loop_var.strip():
+        raise LIRTransformError(f"loop_var must be non-empty str, got {loop_var!r}")
+    if not isinstance(array_name, str) or not array_name.strip():
+        raise LIRTransformError(f"array_name must be non-empty str, got {array_name!r}")
+
+    raw_list = (
+        list(index_expr) if isinstance(index_expr, (tuple, list)) else [index_expr]
+    )
+    if not raw_list:
+        raise LIRTransformError("index_expr sequence cannot be empty")
+    idx_terms = tuple(
+        _lir_or_obj_to_lanky_term(e, loop_var=loop_var, bare_ident_is_array=True)
+        for e in raw_list
+    )
+    dom_term = (
+        None
+        if domain_size is None
+        else _lir_or_obj_to_lanky_term(domain_size, loop_var=loop_var)
+    )
+    size_vars = (
+        set(free_names(dom_term)) - {loop_var} if dom_term is not None else set()
+    )
+    arr_vars: set[str] = set()
+    scalar_vars: set[str] = set()
+    for t in idx_terms:
+        _collect_lanky_arrays_and_scalars(t, arr_vars, scalar_vars)
+    arr_vars.discard(loop_var)
+    scalar_vars -= {loop_var} | size_vars | arr_vars
+
+    v1_n, v2_n = f"{loop_var}_1", f"{loop_var}_2"
+    v1, v2 = Var(v1_n), Var(v2_n)
+    params = (
+        *((nm, Nat) for nm in sorted(size_vars)),
+        *((nm, Fn[Int, Int]) for nm in sorted(arr_vars)),
+        *((nm, Int) for nm in sorted(scalar_vars)),
+        (v1_n, Int),
+        (v2_n, Int),
+    )
+    hyps: list[Any] = [Comparison(0, "<=", v1)]
+    if dom_term is not None:
+        hyps.append(Comparison(v1, "<", dom_term))
+    hyps.append(Comparison(0, "<=", v2))
+    if dom_term is not None:
+        hyps.append(Comparison(v2, "<", dom_term))
+    hyps.append(Comparison(v1, "!=", v2))
+    ineqs = tuple(
+        Comparison(
+            _subst_lanky_var(t, loop_var, v1), "!=", _subst_lanky_var(t, loop_var, v2)
+        )
+        for t in idx_terms
+    )
+    return Obligation(
+        id=f"disjoint-write:{array_name}:{loop_var}",
+        params=params,
+        hypotheses=tuple(hyps),
+        goal=ineqs[0] if len(ineqs) == 1 else LogicalOr(ineqs),
+        origin=Origin(
+            kind="loopty.disjoint_write",
+            detail={"loop_var": loop_var, "array_name": array_name},
+        ),
+        tags=("disjoint-write", "loopty"),
+    )
+
+
+def _extract_live_lean_witness(witness: Any) -> tuple[Any | None, str | None]:
+    """Return ``(live_lean_witness, obligation_digest)`` for genuine live tokens."""
+    from lanky.proof_ir.lattice import is_valid_lean_witness
+    from lanky.proof_ir.types import Certificate
+
+    if is_valid_lean_witness(witness):
+        d = getattr(witness, "obligation_digest", None)
+        return witness, str(d) if isinstance(d, str) else None
+    if isinstance(witness, Certificate) and witness.has_live_lean_witness:
+        lw = witness.lean_witness
+        d = getattr(lw, "obligation_digest", None) or witness.metadata.get(
+            "obligation_digest"
+        )
+        return lw, str(d) if isinstance(d, str) else None
+    return None, None
+
+
+def _verify_lean_witness_binding(
+    live_witness: Any,
+    witness_digest: str | None,
+    expected_obligation: Any,
+    *,
+    context: str,
+) -> Any:
+    """Bind a genuine ``LeanProofWitness`` to ``expected_obligation`` via Lanky TCB."""
+    from lanky.proof_ir.lattice import SoundnessError, upgrade_to_lean_proved
+    from lanky.proof_ir.types import Certificate
+
+    expected_digest = expected_obligation.digest()
+    if not witness_digest or _SHA256_HEX_RE.match(witness_digest) is None:
+        raise LIRTransformError(
+            f"{context}: LeanProofWitness must carry a 64-char SHA-256 "
+            f"obligation_digest tied to {expected_obligation.id!r} "
+            f"(expected {expected_digest!r}, got {witness_digest!r})"
+        )
+    if witness_digest != expected_digest:
+        raise LIRTransformError(
+            f"{context}: LeanProofWitness obligation_digest {witness_digest!r} "
+            f"does not match compiler-generated disjoint-write obligation "
+            f"{expected_obligation.id!r} (expected {expected_digest!r})"
+        )
+    base_cert = Certificate(
+        obligation_id=expected_obligation.id,
+        status="unproved",
+        evidence_tier=None,
+        metadata={"obligation_digest": expected_digest},
+    )
+    try:
+        return upgrade_to_lean_proved(base_cert, live_witness)
+    except SoundnessError as exc:
+        raise LIRTransformError(
+            f"{context}: LeanProofWitness rejected by lanky TCB: {exc}"
+        ) from exc
 
 
 def collect_index_symbols(expr: LIRExpr, loop_var: str) -> set[str]:
@@ -690,16 +914,37 @@ def verify_contract_witness_for_loop(
     unproved_index_symbols: Mapping[str, set[str]],
     *,
     context: str,
+    expected_obligations: Mapping[str, Any] | None = None,
 ) -> None:
-    """Verify that a certified contract witness actually matches the loop's writes.
-
-    For ``"Lean-proved"`` / ``"ISL-decided"`` contracts, refuses any witness
-    whose proved statement does not express a sound, hypothesis-free
-    disjoint-write obligation or whose proved target symbols do not match every
-    unproved buffer (or one of its indirect index symbols).
-    """
+    """Verify that a certified contract witness matches the loop's writes."""
     if contract.evidence not in ("Lean-proved", "ISL-decided"):
         return
+
+    live_witness, witness_digest = _extract_live_lean_witness(contract.witness)
+    if live_witness is not None:
+        if not witness_digest or _SHA256_HEX_RE.match(witness_digest) is None:
+            raise LIRTransformError(
+                f"{context}: LeanProofWitness is missing a valid SHA-256 "
+                "obligation_digest"
+            )
+        if contract.obligation is not None:
+            _verify_lean_witness_binding(
+                live_witness, witness_digest, contract.obligation, context=context
+            )
+        if expected_obligations is not None:
+            for buf in sorted(unproved_buffers):
+                expected_ob = expected_obligations.get(buf)
+                if expected_ob is None:
+                    raise LIRTransformError(
+                        f"{context}: cannot bind LeanProofWitness digest for "
+                        f"buffer {buf!r} across loop {loop_var!r} without a "
+                        "compiler-generated disjoint-write index obligation"
+                    )
+                _verify_lean_witness_binding(
+                    live_witness, witness_digest, expected_ob, context=context
+                )
+        return
+
     proved_targets = (
         _disjoint_write_targets(contract.witness)
         if contract.witness is not None
@@ -723,42 +968,78 @@ def verify_contract_witness_for_loop(
             )
 
 
-def _infer_witness_evidence(witness: Any) -> str:
-    """Validate an optional witness (e.g. lanky Fact/Claim/Theorem) and classify it."""
+def _infer_witness_evidence(witness: Any, *, obligation: Any = None) -> str:
+    """Validate an optional witness (LeanProofWitness, Certificate, Fact, Claim)."""
     if witness is None:
         return "Lanky-contract"
 
-    status = getattr(witness, "status", None)
-    status_name = getattr(status, "name", None)
-    status_val = getattr(status, "value", None)
-    if status_name == "REFUTED" or status_val == "refuted":
-        stmt = getattr(witness, "statement", repr(witness))
+    from lanky.proof_ir.lattice import SoundnessError, assert_not_refuted
+    from lanky.proof_ir.types import Certificate
+
+    live_witness, witness_digest = _extract_live_lean_witness(witness)
+    if live_witness is not None:
+        if not witness_digest or _SHA256_HEX_RE.match(witness_digest) is None:
+            raise LIRTransformError(
+                "Refused DisjointWriteContract: LeanProofWitness must be bound "
+                "to a 64-char SHA-256 obligation_digest"
+            )
+        if obligation is not None:
+            ctx = "DisjointWriteContract"
+            _verify_lean_witness_binding(
+                live_witness, witness_digest, obligation, context=ctx
+            )
+        return "Lean-proved"
+
+    if type(witness).__name__ == "LeanProofWitness":
         raise LIRTransformError(
-            f"Refused DisjointWriteContract: witness has status REFUTED ({stmt})"
+            "Refused DisjointWriteContract: forged or unsealed LeanProofWitness "
+            "rejected by lanky.proof_ir.lattice.is_valid_lean_witness"
         )
-    if status_name in ("CERTIFIED", "PROVED") or status_val in ("certified", "proved"):
-        decided_by = str(getattr(witness, "decided_by", "") or "").lower()
-        if ("lean" in decided_by or status_name == "CERTIFIED") and (
+
+    if isinstance(witness, Certificate):
+        try:
+            assert_not_refuted(witness, action="accept in DisjointWriteContract")
+        except SoundnessError as exc:
+            raise LIRTransformError(
+                f"Refused DisjointWriteContract: certificate {witness.obligation_id!r} "
+                "has status REFUTED"
+            ) from exc
+        if witness.evidence_tier == "isl-decided" and (
+            obligation is not None
+            and witness.metadata.get("obligation_digest") == obligation.digest()
+        ):
+            return "ISL-decided"
+        return "Lanky-contract"
+
+    status = getattr(witness, "status", None)
+    sname, sval = getattr(status, "name", None), getattr(status, "value", None)
+    if sname == "REFUTED" or sval == "refuted":
+        try:
+            assert_not_refuted("refuted", action="accept in DisjointWriteContract")
+        except SoundnessError as exc:
+            stmt = getattr(witness, "statement", repr(witness))
+            raise LIRTransformError(
+                f"Refused DisjointWriteContract: witness has status REFUTED ({stmt})"
+            ) from exc
+    decided_by = str(getattr(witness, "decided_by", "") or "").lower()
+    if sname in ("CERTIFIED", "PROVED") or sval in ("certified", "proved"):
+        if ("lean" in decided_by or sname == "CERTIFIED") and (
             _statement_expresses_disjoint_writes(witness)
         ):
             return "Lean-proved"
         return "Lanky-contract"
-    if status_name == "DECIDED" or status_val == "decided":
-        decided_by = str(getattr(witness, "decided_by", "") or "").lower()
-        if "isl" in decided_by and _statement_expresses_disjoint_writes(witness):
-            return "ISL-decided"
-        return "Lanky-contract"
+    if (
+        (sname == "DECIDED" or sval == "decided")
+        and "isl" in decided_by
+        and _statement_expresses_disjoint_writes(witness)
+    ):
+        return "ISL-decided"
     return "Lanky-contract"
 
 
 @dataclass(frozen=True)
 class DisjointWriteContract:
-    """Explicit disjoint-write contract justifying non-affine loop parallelization.
-
-    Integrates cleanly with ``lanky`` ``Fact``, ``Claim``, ``Theorem``, or
-    ``Axiom`` witnesses (without requiring proof execution at schedule time)
-    as well as structured injectivity/partition specifications.
-    """
+    """Explicit disjoint-write contract justifying non-affine loop parallelization."""
 
     loop_var: str
     buffers: tuple[str, ...] = ()
@@ -766,6 +1047,7 @@ class DisjointWriteContract:
     kind: str = "injective"
     witness: Any = None
     evidence: str = "Lanky-contract"
+    obligation: Any = None
 
     def __post_init__(self) -> None:
         if not self.loop_var or not isinstance(self.loop_var, str):
@@ -779,55 +1061,87 @@ class DisjointWriteContract:
                 f"Invalid evidence label {self.evidence!r}; expected one of "
                 f"{sorted(EVIDENCE_LABELS)}"
             )
-        inferred: str | None = None
-        if self.witness is not None:
-            inferred = _infer_witness_evidence(self.witness)
-            if self.evidence == "Lanky-contract":
-                object.__setattr__(self, "evidence", inferred)
-        if self.evidence == "Lean-proved" and inferred != "Lean-proved":
-            if self.witness is not None and not _statement_expresses_disjoint_writes(
-                self.witness
+        inferred = (
+            _infer_witness_evidence(self.witness, obligation=self.obligation)
+            if self.witness is not None
+            else None
+        )
+        if inferred is not None and self.evidence == "Lanky-contract":
+            object.__setattr__(self, "evidence", inferred)
+        need_ok = (
+            ("Lean-proved",)
+            if self.evidence == "Lean-proved"
+            else ("ISL-decided", "Lean-proved")
+            if self.evidence == "ISL-decided"
+            else None
+        )
+        if need_ok is not None and inferred not in need_ok:
+            live_w, _ = _extract_live_lean_witness(self.witness)
+            if (
+                self.witness is not None
+                and live_w is None
+                and not _statement_expresses_disjoint_writes(self.witness)
             ):
                 w_stmt = getattr(self.witness, "statement", repr(self.witness))
                 raise LIRTransformError(
-                    "DisjointWriteContract cannot claim evidence='Lean-proved': "
+                    f"DisjointWriteContract cannot claim evidence={self.evidence!r}: "
                     f"witness statement ({w_stmt!r}) does not express a "
                     "disjoint-write/injectivity obligation"
                 )
-            raise LIRTransformError(
-                "DisjointWriteContract cannot claim evidence='Lean-proved' "
-                "without a certified Lean witness (pass a certified lanky.Fact "
-                "or use evidence='Lanky-contract')"
+            req = (
+                "a genuine LeanProofWitness or certified Lean Fact"
+                if self.evidence == "Lean-proved"
+                else "an ISL-decided witness"
             )
-        if self.evidence == "ISL-decided" and inferred not in (
-            "ISL-decided",
-            "Lean-proved",
-        ):
-            if self.witness is not None and not _statement_expresses_disjoint_writes(
-                self.witness
-            ):
-                w_stmt = getattr(self.witness, "statement", repr(self.witness))
-                raise LIRTransformError(
-                    "DisjointWriteContract cannot claim evidence='ISL-decided': "
-                    f"witness statement ({w_stmt!r}) does not express a "
-                    "disjoint-write/injectivity obligation"
-                )
             raise LIRTransformError(
-                "DisjointWriteContract cannot claim evidence='ISL-decided' "
-                "without an ISL-decided witness (use evidence='Lanky-contract')"
+                f"DisjointWriteContract cannot claim evidence={self.evidence!r} "
+                f"without {req} (use evidence='Lanky-contract')"
             )
         if not self.statement:
-            if self.witness is not None and hasattr(self.witness, "statement"):
-                object.__setattr__(self, "statement", str(self.witness.statement))
-            elif self.witness is not None and hasattr(self.witness, "__name__"):
-                object.__setattr__(self, "statement", str(self.witness.__name__))
-            else:
-                bufs = ", ".join(self.buffers) if self.buffers else "*"
-                object.__setattr__(
-                    self,
-                    "statement",
-                    f"disjoint writes across {self.loop_var} on ({bufs})",
-                )
+            default_stmt = (
+                str(self.witness.statement)
+                if self.witness is not None and hasattr(self.witness, "statement")
+                else str(self.obligation.id)
+                if self.obligation is not None and hasattr(self.obligation, "id")
+                else str(self.witness.theorem_name)
+                if self.witness is not None
+                and getattr(self.witness, "theorem_name", "")
+                else str(self.witness.__name__)
+                if self.witness is not None and hasattr(self.witness, "__name__")
+                else f"disjoint writes across {self.loop_var} on "
+                f"({', '.join(self.buffers) if self.buffers else '*'})"
+            )
+            object.__setattr__(self, "statement", default_stmt)
+
+    @classmethod
+    def from_lean_witness(
+        cls,
+        witness: Any,
+        *,
+        obligation: Any,
+        loop_var: str,
+        buffers: Sequence[str] = (),
+        statement: str | None = None,
+    ) -> DisjointWriteContract:
+        """Build a ``Lean-proved`` contract bound to a live ``LeanProofWitness``."""
+        if witness is None:
+            raise LIRTransformError(
+                "DisjointWriteContract.from_lean_witness requires a non-None witness"
+            )
+        if obligation is None or not callable(getattr(obligation, "digest", None)):
+            raise LIRTransformError(
+                "DisjointWriteContract.from_lean_witness requires a "
+                "lanky.proof_ir.Obligation"
+            )
+        return cls(
+            loop_var=loop_var,
+            buffers=tuple(buffers),
+            statement=statement or str(getattr(obligation, "id", "")),
+            kind="lean-witness",
+            witness=witness,
+            evidence="Lean-proved",
+            obligation=obligation,
+        )
 
     @classmethod
     def from_lanky(
@@ -838,22 +1152,28 @@ class DisjointWriteContract:
         buffers: Sequence[str] = (),
         kind: str = "lanky-fact",
         statement: str | None = None,
+        obligation: Any = None,
     ) -> DisjointWriteContract:
         """Build a :class:`DisjointWriteContract` backed by a ``lanky`` object."""
         if witness is None:
             raise LIRTransformError(
                 "DisjointWriteContract.from_lanky requires a non-None witness"
             )
-        evidence = _infer_witness_evidence(witness)
+        evidence = _infer_witness_evidence(witness, obligation=obligation)
         if statement is None:
-            if hasattr(witness, "statement") and witness.statement:
-                statement = str(witness.statement)
-            elif hasattr(witness, "fn") and hasattr(witness.fn, "__name__"):
-                statement = f"lanky claim {witness.fn.__name__}"
-            elif hasattr(witness, "__name__"):
-                statement = str(witness.__name__)
-            else:
-                statement = repr(witness)
+            statement = (
+                str(witness.statement)
+                if getattr(witness, "statement", None)
+                else str(obligation.id)
+                if obligation is not None and hasattr(obligation, "id")
+                else str(witness.theorem_name)
+                if getattr(witness, "theorem_name", None)
+                else f"lanky claim {witness.fn.__name__}"
+                if hasattr(witness, "fn") and hasattr(witness.fn, "__name__")
+                else str(witness.__name__)
+                if hasattr(witness, "__name__")
+                else repr(witness)
+            )
         return cls(
             loop_var=loop_var,
             buffers=tuple(buffers),
@@ -861,6 +1181,7 @@ class DisjointWriteContract:
             kind=kind,
             witness=witness,
             evidence=evidence,
+            obligation=obligation,
         )
 
     @classmethod
@@ -878,11 +1199,8 @@ class DisjointWriteContract:
             f"{index_array}[{loop_var}_1] != {index_array}[{loop_var}_2]"
         )
         return cls(
-            loop_var=loop_var,
-            buffers=tuple(buffers),
-            statement=stmt,
-            kind="injective",
-            witness=witness,
+            loop_var=loop_var, buffers=tuple(buffers), statement=stmt,
+            kind="injective", witness=witness,
         )
 
     @classmethod
@@ -895,13 +1213,10 @@ class DisjointWriteContract:
         witness: Any = None,
     ) -> DisjointWriteContract:
         """Declare that iterations of ``loop_var`` partition ``partition_name``."""
-        stmt = f"iterations of {loop_var} partition writes via {partition_name}"
         return cls(
-            loop_var=loop_var,
-            buffers=tuple(buffers),
-            statement=stmt,
-            kind="partition",
-            witness=witness,
+            loop_var=loop_var, buffers=tuple(buffers),
+            statement=f"iterations of {loop_var} partition writes via {partition_name}",
+            kind="partition", witness=witness,
         )
 
 
@@ -1091,32 +1406,21 @@ class CompiledLIRKernel:
             ct = _LIR_SCALAR_TO_CTYPES[p.dtype.scalar]
             if p.is_buffer:
                 expected_dtype = np.dtype(_LIR_SCALAR_TO_NUMPY_NAME[p.dtype.scalar])
-                if p.layout == "F":
-                    arr = np.asfortranarray(val, dtype=expected_dtype)
-                    if (
-                        arr is not val
-                        and isinstance(val, np.ndarray)
-                        and not p.readonly
-                    ):
-                        f_ok = val.flags["F_CONTIGUOUS"]
-                        raise TypeError(
-                            f"Mutable Fortran-layout buffer argument {p.name!r} must "
-                            f"be F-contiguous with dtype {expected_dtype}, got "
-                            f"dtype={val.dtype} f_contiguous={f_ok}"
-                        )
-                else:
-                    arr = np.ascontiguousarray(val, dtype=expected_dtype)
-                    if (
-                        arr is not val
-                        and isinstance(val, np.ndarray)
-                        and not p.readonly
-                    ):
-                        c_ok = val.flags["C_CONTIGUOUS"]
-                        raise TypeError(
-                            f"Mutable buffer argument {p.name!r} must be C-contiguous "
-                            f"with dtype {expected_dtype}, got dtype={val.dtype} "
-                            f"c_contiguous={c_ok}"
-                        )
+                is_f = p.layout == "F"
+                arr = (
+                    np.asfortranarray(val, dtype=expected_dtype)
+                    if is_f
+                    else np.ascontiguousarray(val, dtype=expected_dtype)
+                )
+                if arr is not val and isinstance(val, np.ndarray) and not p.readonly:
+                    flag_k = "F_CONTIGUOUS" if is_f else "C_CONTIGUOUS"
+                    order_s = "F" if is_f else "C"
+                    raise TypeError(
+                        f"Mutable {'Fortran-layout ' if is_f else ''}buffer argument "
+                        f"{p.name!r} must be {order_s}-contiguous with dtype "
+                        f"{expected_dtype}, got dtype={val.dtype} "
+                        f"{flag_k.lower()}={val.flags[flag_k]}"
+                    )
                 keepalive.append(arr)
                 call_vals.append(arr.ctypes.data_as(ctypes.POINTER(ct)))
                 if not p.readonly:
