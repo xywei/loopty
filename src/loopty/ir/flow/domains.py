@@ -417,6 +417,71 @@ def _reductions_in(expr: Any) -> tuple[Any, ...]:
     return reductions_in(expr)
 
 
+def extent_constraints(term: Term) -> tuple[tuple[Any, str, frozenset[str]], ...]:
+    """Non-negativity constraints for declared parameter array extents.
+
+    Returns ``(expr, isl_text, free_names)`` tuples. Every non-ragged parameter
+    array axis ``Fin[e]`` must have ``e >= 0`` on every valid invocation (e.g.
+    ``Fin[n - K]`` constrains ``n - K >= 0`` so ISL counterexamples never
+    exhibit negative-length arrays).
+    """
+    cached = term.__dict__.get("_flow_extent_constraints")
+    if cached is not None:
+        return cached
+    sizes = size_names(term)
+    reflected_names = frozenset(name for name, _expr in term.reflected)
+    seen: set[str] = set()
+    out: list[tuple[Any, str, frozenset[str]]] = []
+    for _name, typ in term.params:
+        if not isinstance(typ, ArrType):
+            continue
+        for size, ragged in zip(typ.axes, typ.ragged, strict=True):
+            if ragged or isinstance(size, int):
+                continue
+            if isinstance(size, VAR_TYPES) and size.name in sizes:
+                continue
+            try:
+                text = expr_text(size, None, None)
+            except (NonAffine, ValueError):
+                continue
+            if text in seen:
+                continue
+            fnames = _free_names_frozen(text)
+            if not fnames or (fnames & reflected_names):
+                continue
+            if any(is_isl_keyword(nm) for nm in fnames):
+                continue
+            seen.add(text)
+            out.append((size, text, fnames))
+    result = tuple(out)
+    term.__dict__["_flow_extent_constraints"] = result
+    return result
+
+
+def assume_extents(obj: Any, term: Term) -> Any:
+    """Constrain ``obj``'s parameters so every declared array extent is ``>= 0``."""
+    constraints = extent_constraints(term)
+    if not constraints:
+        return obj
+    present = tuple(obj.get_var_names(isl.dim_type.param))
+    if not present:
+        return obj
+    present_set = frozenset(present)
+    texts = [
+        text
+        for _expr, text, fnames in constraints
+        if fnames <= present_set
+    ]
+    if not texts:
+        return obj
+    ctx = obj.get_ctx()
+    cond = " and ".join(f"({t}) >= 0" for t in texts)
+    param_set = isl.Set.read_from_str(
+        ctx, f"[{', '.join(present)}] -> {{ : {cond} }}"
+    )
+    return obj.intersect_params(param_set)
+
+
 def assume_sizes(obj: Any, names: Collection[str] | None = None) -> Any:
     """Constrain the size parameters of ``obj`` to be non-negative."""
     present = tuple(obj.get_var_names(isl.dim_type.param))

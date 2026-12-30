@@ -104,8 +104,12 @@ def checked_reads(term: Term, claim: Any) -> tuple[CheckedRead, ...] | str:
             domain, _, _ = stated
             relation = flow.access_relation(names, domain, indices)
             cells = flow.cell_set(types[array], indices, reflections=term.reflections)
-            reached = flow.assume_sizes(relation.range(), flow.size_names(term))
-            valid = flow.assume_sizes(cells, flow.size_names(term))
+            reached = flow.assume_extents(
+                flow.assume_sizes(relation.range(), flow.size_names(term)), term
+            )
+            valid = flow.assume_extents(
+                flow.assume_sizes(cells, flow.size_names(term)), term
+            )
             result = decide(Subset(reached, valid, f"{text} is in bounds"))
             if not result.ok:
                 if not relation.is_single_valued():
