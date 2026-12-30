@@ -29,8 +29,11 @@ from dataclasses import dataclass
 from loopty.ir.lir._c_helpers import (
     _C_MATH_F32,
     _C_MATH_F64,
+    emit_c_abs_call,
+    emit_c_binary_op,
     emit_c_helper_defs,
     format_c_for_cond,
+    wrap_c_narrow_int,
 )
 from loopty.ir.lir._c_ident import build_lir_c_ident_map
 from loopty.ir.lir.affine import _eval_const_int
@@ -488,40 +491,10 @@ class _BoundsCheckCEmitter(_CEmitter):
             lhs = self._emit_checked_val(expr.left, out, pad)
             rhs = self._emit_checked_val(expr.right, out, pad)
             op = expr.op
-            if op == "//":
-                if expr.dtype.is_float:
-                    fn = "floorf" if expr.dtype.scalar == "f32" else "floor"
-                    return f"{fn}(({lhs}) / ({rhs}))"
-                self.helpers.add("floordiv_i64")
-                return f"loopty_floordiv_i64((int64_t)({lhs}), (int64_t)({rhs}))"
-            if op == "%":
-                if expr.dtype.is_float:
-                    fn = "fmodf" if expr.dtype.scalar == "f32" else "fmod"
-                    return f"{fn}({lhs}, {rhs})"
-                self.helpers.add("mod_i64")
-                return f"loopty_mod_i64((int64_t)({lhs}), (int64_t)({rhs}))"
-            if op == "min":
-                if expr.dtype.scalar == "f32":
-                    return f"fminf({lhs}, {rhs})"
-                if expr.dtype.scalar == "f64":
-                    return f"fmin({lhs}, {rhs})"
-                self.helpers.add("min_i64")
-                return f"loopty_min_i64((int64_t)({lhs}), (int64_t)({rhs}))"
-            if op == "max":
-                if expr.dtype.scalar == "f32":
-                    return f"fmaxf({lhs}, {rhs})"
-                if expr.dtype.scalar == "f64":
-                    return f"fmax({lhs}, {rhs})"
-                self.helpers.add("max_i64")
-                return f"loopty_max_i64((int64_t)({lhs}), (int64_t)({rhs}))"
-            if op == "pow":
-                fn = "powf" if expr.dtype.scalar == "f32" else "pow"
-                return (
-                    f"{fn}((double)({lhs}), (double)({rhs}))"
-                    if fn == "pow"
-                    else f"{fn}({lhs}, {rhs})"
-                )
-            return f"({lhs} {op} {rhs})"
+            special = emit_c_binary_op(op, expr.dtype, lhs, rhs, self.helpers)
+            if special is not None:
+                return special
+            return wrap_c_narrow_int(expr.dtype, f"({lhs} {op} {rhs})")
         if isinstance(expr, LIRCall):
             if any(a.dtype.is_complex for a in expr.args):
                 self._complex_tainted = True
@@ -529,13 +502,7 @@ class _BoundsCheckCEmitter(_CEmitter):
             eval_args = [self._emit_checked_val(a, out, pad) for a in expr.args]
             args_c = ", ".join(eval_args)
             if expr.func == "abs":
-                if expr.dtype.scalar == "f32":
-                    return f"fabsf({args_c})"
-                if expr.dtype.scalar == "f64":
-                    return f"fabs({args_c})"
-                if expr.dtype.scalar == "i64":
-                    return f"llabs({args_c})"
-                return f"abs({args_c})"
+                return emit_c_abs_call(expr.dtype, args_c, self.helpers)
             if expr.dtype.scalar == "f32" and expr.func in _C_MATH_F32:
                 return f"{_C_MATH_F32[expr.func]}({args_c})"
             if expr.func in _C_MATH_F64:

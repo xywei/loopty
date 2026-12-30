@@ -87,6 +87,8 @@ __all__ = [
 _LIR_SCALAR_TO_NP: dict[str, Any] = {
     "f32": np.float32,
     "f64": np.float64,
+    "i8": np.int8,
+    "i16": np.int16,
     "i32": np.int32,
     "i64": np.int64,
     "u8": np.uint8,
@@ -1209,7 +1211,10 @@ def lower_loopy_to_lir_unit(
     t_unit = t_unit.copy(target=lir_target)
 
     # Run loopy's full polyhedral pipeline -> LIRASTBuilder!
-    cgr = lp.generate_code_v2(t_unit)
+    from loopty.verify.isl_reading import declining
+
+    with declining():
+        cgr = lp.generate_code_v2(t_unit)
 
     entry_name = next(iter(t_unit.entrypoints))
     entry_def: LIRFunctionDef | None = None

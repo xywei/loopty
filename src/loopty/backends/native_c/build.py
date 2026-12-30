@@ -8,11 +8,13 @@ import ctypes
 import hashlib
 import inspect
 import json
+import os
 import pickle
 import re
 import shutil
 import subprocess
 import tempfile
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass
 from pathlib import Path
@@ -491,8 +493,15 @@ def _stored(
             # A small cache may have dropped it again, and another process may.
             with contextlib.suppress(OSError):
                 return ctypes.CDLL(str(kept)), kept
-    path = _ephemeral_build_dir() / f"{name}_{key[:16]}{_SHARED_LIB_SUFFIX}"
-    shutil.copy2(built, path)
+    ephemeral_dir = _ephemeral_build_dir()
+    path = ephemeral_dir / f"{name}_{key[:16]}{_SHARED_LIB_SUFFIX}"
+    if not path.exists():
+        tmp = ephemeral_dir / (
+            f".{name}_{key[:16]}_{os.getpid()}_{threading.get_ident()}"
+            f"{_SHARED_LIB_SUFFIX}"
+        )
+        shutil.copy2(built, tmp)
+        os.replace(tmp, path)
     return ctypes.CDLL(str(path)), path
 
 

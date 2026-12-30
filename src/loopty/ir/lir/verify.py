@@ -318,7 +318,7 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                         f"{ctx}: bitwise op {expr.op!r} requires integer operands, "
                         f"got ({lty.scalar}, {rty.scalar})"
                     )
-                elif lty.scalar != rty.scalar:
+                elif expr.op not in ("<<", ">>") and lty.scalar != rty.scalar:
                     errors.append(
                         f"{ctx}: mismatched types ({lty.scalar} vs {rty.scalar}) "
                         f"in binary op {expr.op!r}"

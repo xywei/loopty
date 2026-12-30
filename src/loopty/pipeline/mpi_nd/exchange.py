@@ -527,16 +527,21 @@ class HaloExchangeND:
             for oname, oarr in out_dict.items():
                 if oname in dist_out_names:
                     tail = oarr.shape[ndim:]
+                    view = oarr[dst_slices]
                     if no_pad:
-                        view = oarr[dst_slices]
                         if view.flags.c_contiguous:
                             call_kw[oname] = view
                         else:
-                            tmp = np.empty_like(view, order="C")
+                            tmp = np.ascontiguousarray(view).copy()
                             call_kw[oname] = tmp
                             scratch_outs.append((oname, tmp))
                     else:
-                        tmp = np.empty(win_shape + tail, dtype=oarr.dtype)
+                        tmp = np.zeros(win_shape + tail, dtype=oarr.dtype)
+                        core_slices = tuple(
+                            slice(plo, plo + s)
+                            for plo, s in zip(pad_lo, sub_shape, strict=True)
+                        )
+                        tmp[core_slices] = view
                         call_kw[oname] = tmp
                         scratch_outs.append((oname, tmp))
                 else:
@@ -695,10 +700,11 @@ class HaloExchangeND:
                 local_outputs = {}
                 for oname, oarr in outputs.items():
                     if reduce_op is not None:
-                        local_outputs[oname] = np.empty_like(oarr)
+                        local_outputs[oname] = oarr.copy()
                     else:
-                        local_shape = sub.owned_shape + oarr.shape[ndim:]
-                        local_outputs[oname] = np.empty(local_shape, dtype=oarr.dtype)
+                        local_outputs[oname] = np.ascontiguousarray(
+                            oarr[sub.owned.slices]
+                        ).copy()
 
             return self.overlap_nd_halo(
                 comm,

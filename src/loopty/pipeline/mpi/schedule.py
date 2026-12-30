@@ -94,6 +94,186 @@ def _reduction_identity(op: str, dtype: Any) -> Any:
     return dt.type(np.iinfo(dt).max)
 
 
+def _eval_const_index(expr: Any, sizes: Mapping[str, int]) -> int | None:
+    """Evaluate a constant/size-only subscript expression to an int, or ``None``."""
+    from loopty.ir.expr import ADD_TYPES, PRODUCT_TYPES, VAR_TYPES
+
+    if isinstance(expr, bool):
+        return None
+    if isinstance(expr, int):
+        return int(expr)
+    if isinstance(expr, VAR_TYPES):
+        val = sizes.get(expr.name)
+        return int(val) if val is not None else None
+    if isinstance(expr, ADD_TYPES):
+        total = 0
+        for ch in expr.children:
+            v = _eval_const_index(ch, sizes)
+            if v is None:
+                return None
+            total += v
+        return total
+    if isinstance(expr, PRODUCT_TYPES):
+        prod = 1
+        for ch in expr.children:
+            v = _eval_const_index(ch, sizes)
+            if v is None:
+                return None
+            prod *= v
+        return prod
+    return None
+
+
+def _static_reduced_write_mask(
+    schedule: Any,
+    oname: str,
+    shape: tuple[int, ...],
+    sizes: Mapping[str, int],
+) -> Any:
+    """Return ``'ALL'``, a boolean mask of written cells, or ``None`` (dynamic).
+
+    Determines the exact elements of reduced output ``oname`` written by
+    unguarded statements in ``schedule._term`` so untouched elements keep
+    their caller-supplied initial values across ``allreduce_mpi``.
+    """
+    import numpy as np
+
+    term = getattr(schedule, "_term", None)
+    if term is None or not hasattr(term, "stmts"):
+        return None
+    stmts = [s for s in term.stmts if s.assignee.array == oname]
+    if not stmts:
+        return np.zeros(shape, dtype=bool)
+    mask = np.zeros(shape, dtype=bool)
+    from loopty.ir.expr import VAR_TYPES
+
+    for s in stmts:
+        if s.guard is not None or getattr(s, "path", ()):
+            return None
+        idxs = tuple(s.assignee.indices)
+        if len(idxs) != len(shape):
+            return None
+        if not s.inames:
+            coords: list[int] = []
+            for ax_i, ix in enumerate(idxs):
+                c = _eval_const_index(ix, sizes)
+                if c is None or c < 0 or c >= shape[ax_i]:
+                    return None
+                coords.append(c)
+            mask[tuple(coords)] = True
+            continue
+        # Simple full-box write over s.inames matching oarr.shape.
+        if (
+            len(s.inames) == len(shape)
+            and all(isinstance(ix, VAR_TYPES) for ix in idxs)
+            and tuple(ix.name for ix in idxs) == tuple(s.inames)
+        ):
+            try:
+                import islpy as isl
+
+                dom = s.domain
+                if hasattr(dom, "as_isl"):
+                    dom = dom.as_isl()
+                p_names = [
+                    dom.get_dim_name(isl.dim_type.param, k)
+                    for k in range(dom.dim(isl.dim_type.param))
+                ]
+                eqs = [
+                    f"{pn} = {int(sizes[pn])}"
+                    for pn in p_names
+                    if pn and pn in sizes
+                ]
+                if eqs:
+                    p_hdr = f"[{', '.join(p for p in p_names if p)}] -> "
+                    d_hdr = f"[{', '.join(s.inames)}]"
+                    dom = dom.intersect(
+                        isl.Set(f"{p_hdr}{{ {d_hdr} : {' and '.join(eqs)} }}")
+                    )
+                dom = dom.project_out(
+                    isl.dim_type.param, 0, dom.dim(isl.dim_type.param)
+                )
+                d_hdr = f"[{', '.join(s.inames)}]"
+                box_c = " and ".join(
+                    f"0 <= {v} < {int(sz)}"
+                    for v, sz in zip(s.inames, shape, strict=True)
+                )
+                box = isl.Set(f"{{ {d_hdr} : {box_c} }}")
+                if dom.is_equal(box):
+                    return "ALL"
+                if int(np.prod(shape)) <= 65_536:
+                    dom.foreach_point(
+                        lambda pt, _m=mask, _nd=len(shape): _m.__setitem__(
+                            tuple(
+                                int(
+                                    pt.get_coordinate_val(
+                                        isl.dim_type.set, d
+                                    ).to_python()
+                                )
+                                for d in range(_nd)
+                            ),
+                            True,
+                        )
+                    )
+                    continue
+            except Exception:  # noqa: BLE001
+                return None
+        return None
+    return "ALL" if bool(mask.all()) else mask
+
+
+def _make_sentinel_array(arr: np.ndarray) -> np.ndarray:
+    """Create a bytewise-inverted sentinel buffer matching ``arr``'s layout."""
+    import numpy as np
+
+    sent = np.ascontiguousarray(arr).copy()
+    if sent.dtype == np.bool_:
+        sent[:] = ~sent
+    elif sent.nbytes > 0:
+        sent.view(np.uint8)[:] ^= np.uint8(0xFF)
+    return sent
+
+
+def _written_mask_vs_sentinel(work: np.ndarray, sentinel: np.ndarray) -> np.ndarray:
+    """Elementwise boolean mask of cells whose raw bytes changed from ``sentinel``."""
+    import numpy as np
+
+    if work.size == 0:
+        return np.zeros(work.shape, dtype=bool)
+    if work.dtype == np.bool_:
+        return np.asarray(work != sentinel, dtype=bool)
+    wb = np.ascontiguousarray(work).view(np.uint8).reshape((*work.shape, -1))
+    sb = np.ascontiguousarray(sentinel).view(np.uint8).reshape((*sentinel.shape, -1))
+    return np.asarray((wb != sb).any(axis=-1), dtype=bool)
+
+
+def _infer_term_sizes(
+    schedule: Any,
+    inputs: Mapping[str, Any],
+    out_dict: Mapping[str, Any],
+    fixed: Mapping[str, Any],
+) -> dict[str, int]:
+    """Infer concrete symbolic array-extent sizes for static write-mask analysis."""
+    import numpy as np
+
+    term = getattr(schedule, "_term", None)
+    if term is None or not hasattr(term, "params"):
+        return {}
+    from loopty.ir.expr import VAR_TYPES
+
+    sizes: dict[str, int] = {}
+    for k, v in fixed.items():
+        if isinstance(v, (int, np.integer)) and not isinstance(v, (bool, np.bool_)):
+            sizes[k] = int(v)
+    all_arrs = {**inputs, **out_dict}
+    for pname, ptype in term.params:
+        arr = all_arrs.get(pname)
+        if isinstance(arr, np.ndarray) and hasattr(ptype, "axes"):
+            for ax_i, ext in enumerate(ptype.axes):
+                if isinstance(ext, VAR_TYPES) and ax_i < arr.ndim:
+                    sizes.setdefault(ext.name, int(arr.shape[ax_i]))
+    return sizes
+
+
 def _compile_runner(
     schedule: Any,
     backend: str,
@@ -455,12 +635,34 @@ class DistributedMPISchedule:
         runner = self._compile_runner_unchecked()
 
         # Classify distributed vs replicated inputs.
+        inferred_run_dist: set[str] | None = None
+        if self._distributed_inputs is None:
+            term = getattr(self._schedule, "_term", None)
+            if term is not None and hasattr(term, "params"):
+                from loopty.verify.mpi_halo import _classify_distributed_inputs
+
+                inferred_run_dist, _, _ = _classify_distributed_inputs(
+                    term,
+                    (ax,),
+                    distributed_inputs=None,
+                    halo_inputs=self._halo_inputs,
+                    distributed_outputs=self._distributed_outputs,
+                    halo_offset_arg=self._halo_offset_arg,
+                    reduce_op=self._reduce_op,
+                    declared_halos=(self._halo,),
+                )
         dist_in_names: list[str] = []
         passthrough_in: dict[str, Any] = dict(fixed)
         for name, val in inputs.items():
             is_arr = isinstance(val, np.ndarray) and val.ndim > ax
             if self._distributed_inputs is not None:
                 is_dist = name in self._distributed_inputs
+            elif inferred_run_dist is not None:
+                is_dist = (
+                    name in inferred_run_dist
+                    and is_arr
+                    and int(val.shape[ax]) == sub.owned_len
+                )
             else:
                 is_dist = is_arr and int(val.shape[ax]) == sub.owned_len
             if is_dist:
@@ -516,18 +718,91 @@ class DistributedMPISchedule:
             )
         )
 
+        # Prepare reduction tracking metadata (identical across all ranks,
+        # including empty-owned ranks, so collective calls always match).
+        red_initial: dict[str, np.ndarray] = {}
+        red_masks: dict[str, Any] = {}
+        red_sentinels: dict[str, np.ndarray] = {}
+        red_work: dict[str, np.ndarray] = {}
+        if self._reduce_op is not None:
+            term_sizes = _infer_term_sizes(self._schedule, inputs, out_dict, fixed)
+            for oname, oarr in out_dict.items():
+                if oname in dist_out_names:
+                    continue
+                red_initial[oname] = oarr.copy()
+                mask = _static_reduced_write_mask(
+                    self._schedule, oname, oarr.shape, term_sizes
+                )
+                red_masks[oname] = mask
+                if mask is None:
+                    sent = _make_sentinel_array(oarr)
+                    red_sentinels[oname] = sent
+                    red_work[oname] = sent.copy()
+
+        def _finalize_allreduce(*, empty_rank: bool) -> float:
+            if self._reduce_op is None:
+                return 0.0
+            t_ar0 = time.perf_counter()
+            for oname, oarr in list(out_dict.items()):
+                if oname in dist_out_names:
+                    continue
+                init_arr = red_initial[oname]
+                mask = red_masks[oname]
+                ident_val = _reduction_identity(self._reduce_op, oarr.dtype)
+                if isinstance(mask, str) and mask == "ALL":
+                    send_buf = (
+                        np.full_like(oarr, ident_val) if empty_rank else oarr
+                    )
+                    reduced = allreduce_mpi(adapter, send_buf, op=self._reduce_op)
+                    np.copyto(oarr, reduced)
+                elif mask is not None:
+                    if bool(mask.any()):
+                        local_vals = (
+                            np.full(int(mask.sum()), ident_val, dtype=oarr.dtype)
+                            if empty_rank
+                            else np.ascontiguousarray(oarr[mask])
+                        )
+                        reduced_vals = allreduce_mpi(
+                            adapter, local_vals, op=self._reduce_op
+                        )
+                        np.copyto(oarr, init_arr)
+                        oarr[mask] = reduced_vals
+                    else:
+                        np.copyto(oarr, init_arr)
+                else:
+                    local_written = (
+                        np.zeros(oarr.shape, dtype=bool)
+                        if empty_rank
+                        else _written_mask_vs_sentinel(
+                            red_work[oname], red_sentinels[oname]
+                        )
+                    )
+                    any_written = (
+                        allreduce_mpi(
+                            adapter, local_written.astype(np.int8), op="max"
+                        )
+                        > 0
+                    )
+                    if bool(any_written.any()):
+                        contrib = (
+                            np.full_like(oarr, ident_val)
+                            if empty_rank
+                            else np.where(local_written, red_work[oname], ident_val)
+                        )
+                        reduced_vals = allreduce_mpi(
+                            adapter,
+                            np.ascontiguousarray(contrib[any_written]),
+                            op=self._reduce_op,
+                        )
+                        np.copyto(oarr, init_arr)
+                        oarr[any_written] = reduced_vals
+                    else:
+                        np.copyto(oarr, init_arr)
+            return time.perf_counter() - t_ar0
+
         # Handle empty-owned rank (e.g. comm_size > total_size).
         if sub.owned_len == 0:
-            t_allreduce = 0.0
-            if self._reduce_op is not None:
-                t_ar0 = time.perf_counter()
-                for oname, oarr in list(out_dict.items()):
-                    ident = np.full_like(
-                        oarr, _reduction_identity(self._reduce_op, oarr.dtype)
-                    )
-                    reduced = allreduce_mpi(adapter, ident, op=self._reduce_op)
-                    np.copyto(oarr, reduced)
-                t_allreduce = time.perf_counter() - t_ar0
+            t_allreduce = _finalize_allreduce(empty_rank=True)
             stats = MPIRunStats(
                 t_pack=0.0,
                 t_comm_post=0.0,
@@ -661,24 +936,27 @@ class DistributedMPISchedule:
             scratch_outs: list[tuple[str, np.ndarray]] = []
             for oname, oarr in out_dict.items():
                 if oname in dist_out_names:
+                    target_view = oarr[_axis_slice(oarr.ndim, ax, loc_lo, loc_hi)]
                     if self._halo_offset_arg is not None or (
                         pad_lo == 0 and pad_hi == 0
                     ):
-                        target_view = oarr[_axis_slice(oarr.ndim, ax, loc_lo, loc_hi)]
                         if target_view.flags.c_contiguous:
                             call_kw[oname] = target_view
                         else:
-                            tmp = np.empty_like(target_view, order="C")
+                            tmp = np.ascontiguousarray(target_view).copy()
                             call_kw[oname] = tmp
                             scratch_outs.append((oname, tmp))
                     else:
                         w_shape = list(oarr.shape)
                         w_shape[ax] = win_len
-                        tmp = np.empty(w_shape, dtype=oarr.dtype)
+                        tmp = np.zeros(w_shape, dtype=oarr.dtype)
+                        tmp[_axis_slice(tmp.ndim, ax, pad_lo, pad_lo + sub_len)] = (
+                            target_view
+                        )
                         call_kw[oname] = tmp
                         scratch_outs.append((oname, tmp))
                 else:
-                    call_kw[oname] = oarr
+                    call_kw[oname] = red_work.get(oname, oarr)
 
             _invoke_runner(runner, call_kw)
 
@@ -724,13 +1002,7 @@ class DistributedMPISchedule:
         t_boundary_comp = time.perf_counter() - t_bnd0
 
         # Stage 4: Optional collective allreduce for distributed reductions.
-        t_allreduce = 0.0
-        if self._reduce_op is not None:
-            t_ar0 = time.perf_counter()
-            for oname, oarr in list(out_dict.items()):
-                reduced = allreduce_mpi(adapter, oarr, op=self._reduce_op)
-                np.copyto(oarr, reduced)
-            t_allreduce = time.perf_counter() - t_ar0
+        t_allreduce = _finalize_allreduce(empty_rank=False)
 
         t_total = time.perf_counter() - t_total0
         overlap_ratio = _compute_overlap_ratio(
@@ -829,9 +1101,8 @@ class DistributedMPISchedule:
                 return
             rp_arr = np.asarray(sub_rp, dtype=idx_dt)
             ci_arr = np.asarray(sub_ci, dtype=idx_dt)
-            sub_out = np.empty(
-                (len(rows), *output_local.shape[1:]), dtype=output_local.dtype
-            )
+            row_idx = np.asarray(rows, dtype=np.intp)
+            sub_out = np.ascontiguousarray(output_local[row_idx]).copy()
             call_kw: dict[str, Any] = dict(fixed)
             if use_ragged:
                 assert rows_cls is not None
@@ -942,10 +1213,30 @@ class DistributedMPISchedule:
 
         self._enforce_halo_basis(strict_soundness=strict_soundness)
         ax = self._axis
+        inferred_dist_in: set[str] | None = None
+        if self._distributed_inputs is None:
+            term = getattr(self._schedule, "_term", None)
+            if term is not None and hasattr(term, "params"):
+                from loopty.verify.mpi_halo import _classify_distributed_inputs
+
+                inferred_dist_in, _, _ = _classify_distributed_inputs(
+                    term,
+                    (ax,),
+                    distributed_inputs=None,
+                    halo_inputs=self._halo_inputs,
+                    distributed_outputs=self._distributed_outputs,
+                    halo_offset_arg=self._halo_offset_arg,
+                    reduce_op=self._reduce_op,
+                    declared_halos=(self._halo,),
+                )
         candidates = (
             self._distributed_inputs
             if self._distributed_inputs is not None
-            else tuple(inputs.keys())
+            else (
+                tuple(k for k in inputs if k in inferred_dist_in)
+                if inferred_dist_in
+                else tuple(inputs.keys())
+            )
         )
         n_global: int | None = None
         for name in candidates:
@@ -965,13 +1256,24 @@ class DistributedMPISchedule:
         dist_in_set = (
             set(self._distributed_inputs)
             if self._distributed_inputs is not None
-            else {
-                k
-                for k, v in inputs.items()
-                if isinstance(v, np.ndarray)
-                and v.ndim > ax
-                and int(v.shape[ax]) == n_global
-            }
+            else (
+                {
+                    k
+                    for k, v in inputs.items()
+                    if k in inferred_dist_in
+                    and isinstance(v, np.ndarray)
+                    and v.ndim > ax
+                    and int(v.shape[ax]) == n_global
+                }
+                if inferred_dist_in is not None
+                else {
+                    k
+                    for k, v in inputs.items()
+                    if isinstance(v, np.ndarray)
+                    and v.ndim > ax
+                    and int(v.shape[ax]) == n_global
+                }
+            )
         )
 
         def _rank_entry(
@@ -991,12 +1293,21 @@ class DistributedMPISchedule:
             if outputs is not None:
                 local_outputs = {}
                 for oname, oarr in outputs.items():
-                    if self._reduce_op is not None:
-                        local_outputs[oname] = np.empty_like(oarr)
+                    is_dist_out = (
+                        oname in self._distributed_outputs
+                        if self._distributed_outputs is not None
+                        else self._reduce_op is None
+                    )
+                    if not is_dist_out:
+                        local_outputs[oname] = oarr.copy()
                     else:
-                        local_shape = list(oarr.shape)
-                        local_shape[ax] = sub.owned_len
-                        local_outputs[oname] = np.empty(local_shape, dtype=oarr.dtype)
+                        local_outputs[oname] = np.ascontiguousarray(
+                            oarr[
+                                _axis_slice(
+                                    oarr.ndim, ax, sub.owned.start, sub.owned.end
+                                )
+                            ]
+                        ).copy()
 
             return self.run(
                 comm,

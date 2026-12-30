@@ -471,7 +471,13 @@ class CheckedCallGate:
                 "its originating schedule"
             )
 
-    def check_c_bounds(self, c_args: Sequence[Any]) -> None:
+    def check_c_bounds(
+        self,
+        c_args: Sequence[Any],
+        *,
+        supplied: Mapping[str, Any] | None = None,
+        sizes: Mapping[str, int] | None = None,
+    ) -> None:
         """Invoke compiled companion ``*_loopty_bounds_check(...)`` if present."""
         if self._c_bounds_check_fn is None:
             return
@@ -482,6 +488,12 @@ class CheckedCallGate:
                     f"{self._kernel_name}(): temporary allocation failed during "
                     "runtime bounds verification"
                 )
+            if (
+                self._bounds_checker is not None
+                and supplied is not None
+                and sizes is not None
+            ):
+                self._bounds_checker.check(supplied, sizes)
             raise IndexError(
                 f"{self._kernel_name}(): index out of bounds during runtime "
                 "bounds verification"

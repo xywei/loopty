@@ -62,10 +62,12 @@ def _promote_numeric(lhs: LIRExpr, rhs: LIRExpr) -> tuple[LIRExpr, LIRExpr, LIRT
         if rt.scalar != target.scalar:
             rhs = LIRCast(rhs, target)
         return lhs, rhs, target
-    # Prefer f64 > f32 > i64 > u64 > i32 > u32 > u16 > u8.
+    # Prefer f64 > f32 > i64 > u64 > i32 > u32 > i16 > u16 > i8 > u8.
     order = {
         "u8": 0,
+        "i8": 0,
         "u16": 1,
+        "i16": 1,
         "u32": 2,
         "i32": 3,
         "u64": 4,
@@ -816,8 +818,27 @@ class _TermLowerer:
             args = tuple(
                 self._lower_expr(p, outer_inames, prelude) for p in expr.parameters
             )
-            ret_ty = args[0].dtype if args else F64
-            res = LIRCall(fn_name, args, ret_ty)
+            if fn_name in ("rshift", "lshift") and len(args) == 2:
+                op = ">>" if fn_name == "rshift" else "<<"
+                res = LIRBinary(op, args[0], args[1], args[0].dtype)
+            elif fn_name in ("bit_and", "bit_or", "bit_xor") and len(args) == 2:
+                op = {"bit_and": "&", "bit_or": "|", "bit_xor": "^"}[fn_name]
+                a, b, ty = _promote_numeric(args[0], args[1])
+                res = LIRBinary(op, a, b, ty)
+            elif fn_name == "bit_not" and len(args) == 1:
+                res = LIRUnary("~", args[0], args[0].dtype)
+            elif fn_name in (
+                "popcount",
+                "popcount32",
+                "popcount64",
+                "clz",
+                "clz32",
+                "clz64",
+            ) and len(args) == 1:
+                res = LIRCall(fn_name, args, I32)
+            else:
+                ret_ty = args[0].dtype if args else F64
+                res = LIRCall(fn_name, args, ret_ty)
         else:
             raise NotImplementedError(
                 f"Cannot lower {type(expr).__name__} to LIR: {expr!r}"

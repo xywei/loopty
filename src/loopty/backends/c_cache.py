@@ -1367,7 +1367,7 @@ def compile_lir_c_cached(
     meta_sched = target if is_schedule else origin_sched
     if meta_sched is not None:
         raw_sc = getattr(meta_sched, "_size_conditions", None)
-        if raw_sc:
+        if raw_sc is not None and not callable(raw_sc):
             size_conditions = tuple(raw_sc)
         elif hasattr(meta_sched, "_term") and hasattr(meta_sched, "assumptions"):
             from loopty.ir.size_conditions import assumed as _assumed_size_conds

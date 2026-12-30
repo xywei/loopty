@@ -659,7 +659,10 @@ class LIRASTBuilder(ASTBuilderBase[Any]):
 
     @property
     def known_callables(self) -> dict[str, Any]:
+        from loopty.ir.operations import intrinsic_callables
+
         callables: dict[str, Any] = dict(get_c_callables())
+        callables.update(intrinsic_callables(opencl=False))
         for spec in getattr(self.target, "intrinsics", ()):
             callables[spec.name] = spec.to_callable()
         for clbl in getattr(self.target, "lir_callees", ()):

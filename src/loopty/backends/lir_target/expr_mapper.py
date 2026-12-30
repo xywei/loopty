@@ -23,6 +23,8 @@ from loopty.ir.lir import (
     C128,
     F32,
     F64,
+    I8,
+    I16,
     I32,
     I64,
     U8,
@@ -63,8 +65,8 @@ __all__ = [
 
 _NP_KIND_SIZE_TO_LIR: dict[tuple[str, int], LIRType] = {
     ("b", 1): BOOL,
-    ("i", 1): I32,
-    ("i", 2): I32,
+    ("i", 1): I8,
+    ("i", 2): I16,
     ("i", 4): I32,
     ("i", 8): I64,
     ("u", 1): U8,
@@ -80,7 +82,9 @@ _NP_KIND_SIZE_TO_LIR: dict[tuple[str, int], LIRType] = {
 
 _PROMOTION_RANK: dict[str, int] = {
     "bool": 0,
+    "i8": 1,
     "u8": 1,
+    "i16": 2,
     "u16": 2,
     "i32": 3,
     "u32": 4,
@@ -119,6 +123,8 @@ _CMATH_F32_TO_BASE: dict[str, str] = {
     "cbrtf": "cbrt",
     "ceilf": "ceil",
     "floorf": "floor",
+    "rintf": "rint",
+    "loopty_rint": "rint",
     "erff": "erf",
     "erfcf": "erfc",
     "fminf": "fmin",
@@ -563,7 +569,72 @@ class ExpressionToLIRExprMapper(Mapper[LIRExpr, [str | None]]):
 
     # {{{ arithmetic & algebra
 
+    def _try_match_int_abs(
+        self, expr: p.Sum, type_context: str | None
+    ) -> LIRExpr | None:
+        """Fold ``(x ^ (x >> bits)) + (-1) * (x >> bits)`` back into ``LIRCall('abs')``.
+
+        ``loopty.backends.exprs.lowerer._absolute`` lowers signed-integer
+        ``abs(x)`` to that branchless shift-xor idiom for Loopy C, which has
+        signed overflow UB on ``INT_MIN`` and hides ``abs`` from L3 readback.
+        LIR lowers ``LIRCall('abs', (x,), dt)`` directly to UB-free
+        ``loopty_abs_i{8,16,32,64}``.
+        """
+        if len(expr.children) != 2:
+            return None
+        c0, c1 = expr.children
+        xor_node = None
+        neg_node = None
+        if isinstance(c0, p.BitwiseXor) and isinstance(c1, p.Product):
+            xor_node, neg_node = c0, c1
+        elif isinstance(c1, p.BitwiseXor) and isinstance(c0, p.Product):
+            xor_node, neg_node = c1, c0
+        else:
+            return None
+        if len(xor_node.children) != 2 or len(neg_node.children) != 2:
+            return None
+        # Extract the negated shift operand from Product((-1, sign)).
+        n0, n1 = neg_node.children
+        is_neg1 = lambda v: (  # noqa: E731
+            isinstance(v, (int, np.integer))
+            and not isinstance(v, (bool, np.bool_))
+            and int(v) == -1
+        )
+        if is_neg1(n0):
+            sign_expr = n1
+        elif is_neg1(n1):
+            sign_expr = n0
+        else:
+            return None
+        if not isinstance(sign_expr, p.RightShift):
+            return None
+        sh = sign_expr.shift
+        if not (
+            isinstance(sh, (int, np.integer)) and not isinstance(sh, (bool, np.bool_))
+        ):
+            return None
+        sh_val = int(sh)
+        if sh_val not in (7, 15, 31, 63):
+            return None
+        x0, x1 = xor_node.children
+        if x0 == sign_expr and x1 == sign_expr.shiftee:
+            target = x1
+        elif x1 == sign_expr and x0 == sign_expr.shiftee:
+            target = x0
+        else:
+            return None
+        mapped = self.rec(target, type_context)
+        if not (mapped.dtype.is_int and mapped.dtype.is_signed):
+            return None
+        min_shift = {"i8": 7, "i16": 15, "i32": 31, "i64": 63}.get(mapped.dtype.scalar)
+        if min_shift is None or sh_val < min_shift:
+            return None
+        return LIRCall("abs", (mapped,), mapped.dtype)
+
     def map_sum(self, expr: p.Sum, type_context: str | None = None) -> LIRExpr:
+        folded_abs = self._try_match_int_abs(expr, type_context)
+        if folded_abs is not None:
+            return folded_abs
         children = [self.rec(ch, type_context) for ch in expr.children]
         if not children:
             return LIRConst(0, _type_context_to_lir(type_context, self.index_lir_type))
@@ -747,19 +818,15 @@ class ExpressionToLIRExprMapper(Mapper[LIRExpr, [str | None]]):
         self, expr: p.LeftShift, type_context: str | None = None
     ) -> LIRExpr:
         shiftee = self.rec(expr.shiftee, "i")
-        if isinstance(expr.shift, (int, np.integer)):
-            factor = LIRConst(1 << int(expr.shift), shiftee.dtype)
-            return LIRBinary("*", shiftee, factor, shiftee.dtype)
-        raise NotImplementedError(f"Non-constant LeftShift in LIRTarget: {expr}")
+        shift = self.rec(expr.shift, "i")
+        return LIRBinary("<<", shiftee, shift, shiftee.dtype)
 
     def map_right_shift(
         self, expr: p.RightShift, type_context: str | None = None
     ) -> LIRExpr:
         shiftee = self.rec(expr.shiftee, "i")
-        if isinstance(expr.shift, (int, np.integer)):
-            divisor = LIRConst(1 << int(expr.shift), shiftee.dtype)
-            return LIRBinary("//", shiftee, divisor, shiftee.dtype)
-        raise NotImplementedError(f"Non-constant RightShift in LIRTarget: {expr}")
+        shift = self.rec(expr.shift, "i")
+        return LIRBinary(">>", shiftee, shift, shiftee.dtype)
 
     def map_if(self, expr: p.If, type_context: str | None = None) -> LIRExpr:
         cond = coerce_expr(self.rec(expr.condition, "b"), BOOL)
@@ -801,13 +868,49 @@ class ExpressionToLIRExprMapper(Mapper[LIRExpr, [str | None]]):
                 else:
                     lir_args.append(self.rec(par, type_context))
 
-            # Map loopy integer min/max helpers directly to native LIRBinary.
+            # Map loopy/loopty arithmetic & bitwise helpers to native LIRBinary.
             if name_in_target.startswith("lpy_max") and len(lir_args) == 2:
                 lhs, rhs, dt = promote_binary_exprs(lir_args[0], lir_args[1])
                 return coerce_expr(LIRBinary("max", lhs, rhs, dt), ret_dt)
             if name_in_target.startswith("lpy_min") and len(lir_args) == 2:
                 lhs, rhs, dt = promote_binary_exprs(lir_args[0], lir_args[1])
                 return coerce_expr(LIRBinary("min", lhs, rhs, dt), ret_dt)
+            if name_in_target.startswith("loopty_rshift_") and len(lir_args) == 2:
+                shiftee = coerce_expr(lir_args[0], ret_dt)
+                return LIRBinary(">>", shiftee, lir_args[1], ret_dt)
+            if name_in_target.startswith("loopty_lshift_") and len(lir_args) == 2:
+                shiftee = coerce_expr(lir_args[0], ret_dt)
+                return LIRBinary("<<", shiftee, lir_args[1], ret_dt)
+            if name_in_target.startswith("loopty_floor_div_") and len(lir_args) == 2:
+                lhs = coerce_expr(lir_args[0], ret_dt)
+                rhs = coerce_expr(lir_args[1], ret_dt)
+                return LIRBinary("//", lhs, rhs, ret_dt)
+            if name_in_target.startswith("loopty_mod_") and len(lir_args) == 2:
+                lhs = coerce_expr(lir_args[0], ret_dt)
+                rhs = coerce_expr(lir_args[1], ret_dt)
+                return LIRBinary("%", lhs, rhs, ret_dt)
+            if name_in_target.startswith("loopty_popcount") and len(lir_args) == 1:
+                canon_pc = (
+                    "popcount64"
+                    if name_in_target.startswith("loopty_popcount64")
+                    else (
+                        "popcount32"
+                        if name_in_target.startswith("loopty_popcount32")
+                        else "popcount"
+                    )
+                )
+                return LIRCall(canon_pc, (lir_args[0],), I32)
+            if name_in_target.startswith("loopty_clz") and len(lir_args) == 1:
+                canon_cz = (
+                    "clz64"
+                    if name_in_target.startswith("loopty_clz64")
+                    else (
+                        "clz32"
+                        if name_in_target.startswith("loopty_clz32")
+                        else "clz"
+                    )
+                )
+                return LIRCall(canon_cz, (lir_args[0],), I32)
 
             # Normalize CMath f32-suffixed names to LIRCall canonical names
             # (emit_c appends 'f' for F32 automatically).
