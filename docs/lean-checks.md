@@ -22,6 +22,13 @@ question independently of how isl computed or simplified the answer.
 
 These are facts about one kernel or one schedule step. That a reordering leaves the
 same memory is a theorem of its own, on [the Lean checker's page](lean-meaning.md).
+For the full Soundness-by-Construction architecture — unified
+`CheckedCallGate`, `lanky >= 0.18` absorbing-`REFUTED` proof lattice,
+compiler-generated SHA-256 `LeanProofWitness` tokens, semantic MPI
+`RankInvarianceObligation`, vectorized multi-D/ragged `RuntimeBoundsChecker`,
+cross-stage `PrecisionBudget`, `lint_numerics` / `Schedule.check_cancellation()`,
+and `loopty.testing.check_backends_agree` — see
+[Soundness, precision & numerics](verification-and-numerics.md).
 
 ## What it looks like
 
@@ -329,6 +336,34 @@ stays `decided`.
   a cell. Lean checks the independently stated claim at these concrete
   values with `decide` or `omega`.
 
+
+## Soundness-by-Construction & proof TCB invariants
+
+In addition to per-fact ISL and Lean checking, Loopty enforces four structural
+TCB invariants built on `lanky >= 0.18.0`:
+
+- **Absorbing-`REFUTED` proof lattice**: `lanky.proof_ir.lattice` makes
+  `REFUTED` absorbing — a refuted obligation cannot be upgraded, waived, or
+  bypassed by `compile_c()` or `loopty.aot`.
+- **Sealed SHA-256 `LeanProofWitness` tokens**: `LIRSchedule.parallelize_disjoint`
+  accepts Lean-certified disjointness contracts only via
+  `DisjointWriteContract.from_lean_witness(...)` carrying a sealed,
+  compiler-generated `LeanProofWitness` bound to the SHA-256 digest of the
+  compiler's own obligation (arbitrary user-authored disjointness goals are
+  rejected).
+- **Semantic `RankInvarianceObligation`**: Distributed MPI reductions and halo
+  shifts emit `RankInvarianceObligation` checks verifying reduction
+  homomorphism and rank/shift invariance rather than syntactic pattern
+  matching.
+- **Unified `CheckedCallGate` & vectorized `RuntimeBoundsChecker`**: Every
+  compiled C, LIR, `StageBundle`, and `AOTLibrary` wrapper enforces `.assume`
+  size conditions, typed index-array bounds, and vectorized multi-D/ragged
+  runtime bounds checks when an `in-bounds` fact stays undecided statically.
+
+See [Soundness, precision & numerics](verification-and-numerics.md) for
+cross-stage `PrecisionBudget` propagation, compile-time cancellation linting
+(`lint_numerics` / `Schedule.check_cancellation()`), and differential backend
+verification (`loopty.testing.check_backends_agree`).
 
 ## What stays trusted
 

@@ -136,10 +136,81 @@ in a plain variable. A damaged file in the cache counts as no file.
 `loopty cache stats` shows what is kept and `loopty cache clear` removes it.
 The files are in `$XDG_CACHE_HOME/loopty`, or where `LOOPTY_CACHE_DIR` says.
 
-## Compile many kernels in one build
+## `Fin.loop(w)` vs `Fin[w]` on concrete integer bounds
 
-`compile_c_bundle` takes schedules and gives back a handle for each, by the name of
-its kernel:
+In `@kernel` bodies, iterating `for lane in Fin[16]:` with a concrete Python
+`int` unrolls the loop body 16 times at trace time (emitting a
+`PerformanceWarning` when the unroll inflates the IR). Use **`Fin.loop(w)`**
+for concrete-integer loops so Loopty keeps a single compact, vectorizable IR
+loop; reserve `Fin[n]` for symbolic `Dim` bounds and array annotations, and
+`Fin.unrolled(w)` only for tiny counts where the body needs the loop index as a
+Python `int`:
+
+```python
+import numpy as np
+from loopty import Arr, Fin, Real, Schedule, dims, kernel
+
+(n,) = dims("n")
+
+
+@kernel
+def scale_lanes(x: Arr[Fin[n], Fin[8], Real], y: Arr[Fin[n], Fin[8], Real]):
+    for i in Fin[n]:
+        for lane in Fin.loop(8):  # compact IR loop, not 8x trace unroll
+            y[i, lane] = 2.0 * x[i, lane]
+
+
+fn = Schedule(scale_lanes, target="c").compile_c()
+x = np.ones((16, 8), dtype=np.float64)
+y = np.zeros_like(x)
+fn(x, y)
+assert np.all(y == 2.0)
+```
+
+## Subnormal stalls (`Schedule.with_ftz`) & OpenMP thread control
+
+- **Scoped FTZ+DAZ (`Schedule.with_ftz("on" | "auto")`)**: Decaying iterative
+  solvers or exponentials can hit IEEE-754 subnormals, causing 10–100x x86
+  microcode assists. `Schedule(k, target="c").with_ftz("on")` (or `"auto"`)
+  enables MXCSR flush-to-zero and denormals-are-zero strictly for the duration
+  of the kernel call, restores MXCSR on exit, and records the `"fp_relaxed"`
+  evidence label.
+- **Scoped OpenMP thread count (`loopty.runtime.set_num_threads`)**: Control
+  OpenMP concurrency without oversubscribing BLAS libraries by wrapping calls
+  in `with loopty.runtime.set_num_threads(n):` (or `loopty.runtime.num_threads(n)`),
+  and pin `OPENBLAS_NUM_THREADS=1` / `MKL_NUM_THREADS=1` when calling BLAS from
+  parallel regions:
+
+```python
+import numpy as np
+import loopty.runtime
+from loopty import Arr, Fin, Real, Schedule, dims, kernel
+
+(n,) = dims("n")
+
+
+@kernel
+def damp(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+    for i in y.dom:
+        y[i] = 0.5 * x[i]
+
+
+fn = Schedule(damp, target="c").with_ftz("auto").compile_c()
+x = np.ones(64, dtype=np.float64)
+y = np.zeros_like(x)
+with loopty.runtime.set_num_threads(2):
+    fn(x, y)
+np.testing.assert_allclose(y, 0.5)
+```
+
+## Compile many kernels in one build (`StageBundle` & `compile_c_bundle`)
+
+For multi-stage pipelines compiled in a single `cc` invocation into one cached
+`.so` (with shared arena workspaces, `PrecisionBudget` propagation, and
+cancellation linting), prefer [`StageBundle`](aot.md#single-cc-multi-stage-c99-compilation-stagebundle-looptystage).
+For compiling independent Loopy-backend schedules with per-kernel compiler
+flags in one link step, `compile_c_bundle` takes schedules and gives back a
+handle for each, by the name of its kernel:
 
 ```python
 from loopty import compile_c_bundle, reduce_sum
@@ -254,4 +325,4 @@ automatically promoted to heap storage on sequential loops, or emit
 
 For zero-error `ruff`, `basedpyright`, and `mypy` checking of kernel files,
 combine `local(...)` with `typing.Annotated[Arr, Fin[n], Fin[2], Real]` and
-`dims(...)` (see `docs/typing.md`).
+`dims(...)` (see [Local arrays & static typing](typing.md)).

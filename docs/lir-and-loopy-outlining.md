@@ -144,7 +144,7 @@ island-shaping transforms:
 | `fission(loop, split_at, names=...)` | Splits a mixed `[affine; non-affine]` loop body into two sequential loops and wraps affine halves in named `LIRAffineRegion`s. | Refuses on lexical def-use crossing, scalar races, backward RAW dependences (`W2 ∩ R1`), WAW output dependences (`W1 ∩ W2`), or loop-carried WAR anti-dependences (`W1 ∩ R2`). |
 | `chunk_ragged(loop, chunk_size, region_name=...)` | Strip-mines a ragged loop `for p = start..end` into a fixed-size `chunk_size` inner `LIRAffineRegion` plus a clean ragged epilogue. | Refuses on non-unit step or mutated loop bounds; handles empty rows (`start >= end`) safely. |
 | `hoist_invariant(loop, target=...)` | Hoists pure loop-invariant `LIRLet` bindings out of `LIRFor` or `LIRWhile` loops (with an automatic zero-trip guard for loads/divisions). | Refuses if the binding depends on the loop induction variable or any buffer/scalar mutated inside the loop. |
-| `parallelize_disjoint(loop, contract=..., waive_reason=...)` | Marks an outer non-affine `LIRFor` `parallel=True`. | Requires an automatic structural injectivity proof (`structural-checked`), a `DisjointWriteContract` backed by a `lanky` fact/claim (`Lanky-contract` / `Lean-proved`), or an explicit `waive_reason` (`waived`); refuses uncontracted indirect scatters and loop-carried dependences. |
+| `parallelize_disjoint(loop, contract=..., waive_reason=...)` | Marks an outer non-affine `LIRFor` `parallel=True`. | Requires an automatic structural injectivity proof (`structural-checked`), a `DisjointWriteContract.from_lean_witness(...)` carrying a sealed compiler-generated SHA-256 `LeanProofWitness` (`Lean-proved`), a `DisjointWriteContract` backed by a `lanky` fact/claim (`Lanky-contract`), or an explicit `waive_reason` (`waived`); refuses uncontracted indirect scatters, arbitrary user-authored disjointness goals, and loop-carried dependences. |
 
 Once a structural transform creates or reshapes an `LIRAffineRegion`,
 `LIRSchedule.on_region(name, fn)` lifts it bidirectionally into a real Loopty
@@ -195,8 +195,12 @@ outlined, loopy_spec = opt.specialize_region_with_loopy(
 ```
 
 For non-affine indirect scatters (`out[perm[i]] += scale * x[i]`), automatic
-structural disjointness refuses loudly; supply a `DisjointWriteContract` backed
-by a `lanky.Fact` / `lanky.Claim` witness (or an explicit `waive_reason`):
+structural disjointness refuses loudly. Supply either a compiler-generated
+SHA-256 digest-bound `LeanProofWitness` via
+`DisjointWriteContract.from_lean_witness(...)` (certified for Loopty's own
+generated disjoint-write obligation, never arbitrary user-authored goals), a
+`DisjointWriteContract` backed by a non-refuted `lanky.Fact` / `lanky.Claim`,
+or an explicit `waive_reason`:
 
 ```python
 import lanky
@@ -213,6 +217,36 @@ contract = DisjointWriteContract.from_lanky(
 par_scatter = LIRSchedule(scatter_kernel).parallelize_disjoint("i", contract=contract)
 assert par_scatter.history[-1].evidence == "Lanky-contract"
 ```
+
+## Checked LIR building blocks: CSR helpers, `loopty.linalg`, `loopty.special` & FFI
+
+Before writing raw C helpers or falling back to Python loops inside
+non-polyhedral code, use Loopty's built-in checked LIR primitives:
+
+- **CSR search & ragged iteration (`csr_find`, `csr_segment_for`)**:
+  Use `csr_find(indptr, indices, row, target_col)` for O(log nnz_row) binary
+  search on sorted CSR column lists and `csr_segment_for(indptr, row)` for
+  ragged CSR segment loops inside `@kernel(non_polyhedral=True)` (and
+  `emit_csr_find_stmts` / `emit_csr_segment_for` / `build_csr_find_kernel` in
+  `loopty.ir.csr`).
+- **Batched small-matrix linear algebra (`loopty.linalg`)**:
+  `small_lu_solve`, `small_inv`, `small_cholesky_solve`, and `small_rrqr_id`
+  (plus statement emitters `emit_small_lu_factor_stmts`,
+  `emit_small_lu_solve_stmts`, `emit_small_cholesky_solve_stmts`) build
+  `verify_lir`-checked, thread-private (`AddressSpace.PRIVATE`) C/OpenMP
+  kernels for `F32`, `F64`, `C64`, and `C128` without Python/LAPACK overhead
+  (best for `k <= ~64`; for larger dense matrices, bind BLAS/LAPACK with
+  `@loopty.foreign`).
+- **Special functions & recurrences (`loopty.special`)**:
+  `solid_harmonics` (`solid_harmonics_regular`, `solid_harmonics_singular`),
+  `miller_sph_bessel`, `hankel_01`, `barycentric_lagrange_val_deriv`, and
+  `piecewise_chebyshev_eval` emit verified C/OpenMP/GPU/Wasm LIR kernels with
+  zero SciPy callbacks at runtime.
+- **Typed C & Fortran FFI (`@loopty.foreign` / `LIRForeignCall`)**:
+  Bind external C or Fortran symbols with explicit `reads`/`writes`/`in_out`,
+  `thread_safe`, and `pure` contracts so `LIRSchedule` can hoist or parallelize
+  around FFI calls safely while tagging them `"external-ffi-unverified"`. See
+  [AOT libraries, `StageBundle`, wheels & FFI](aot.md#typed-c-fortran-ffi-looptyforeign).
 
 ## Registering `LoopyBackend` as a peer in `BackendRegistry`
 

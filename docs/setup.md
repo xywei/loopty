@@ -1,29 +1,40 @@
 # Installation and optional tools
 
-Loopty runs on Loopy 2025.2 with islpy 2025.2.5 up to 2026.1. It supports
-Python 3.12 and 3.13; 3.14 is not tested yet. Use one of those interpreters
-when creating your environment.
+Loopty runs on Loopy 2025.2 with `islpy>=2025.2.5,<2026.2` and
+`lanky>=0.18.0` (which provides the absorbing-`REFUTED` proof lattice, sealed
+`LeanProofWitness` tokens, and `RankInvarianceObligation`). It declares
+`requires-python = ">=3.12,<3.14"`: Python 3.12 and 3.13 are supported and
+tested in CI (`islpy 2026.1` publishes CPython 3.14 wheels and Loopy is pure
+Python, but Loopty does not yet run a 3.14 CI leg; see
+[compatibility notes](loopy-notes.md#4-why-islpy20262-and-why-ci-stays-on-312-and-313)).
+Use Python 3.12 or 3.13 when creating your environment.
 
 Loopty also runs on Loopy's main branch, whose domains are namedisl sets, so
 it installs next to a project that pins Loopy main. `loopty --version` names
 the Loopy in use. See [Running on loopy main](loopy-main.md).
 
-## Run examples from a release
+## Install and run examples from a release
 
-In an activated Python 3.12 or 3.13 environment, install the package and
-check out its matching example files. For example, for version 0.16.1:
+In an activated Python 3.12 or 3.13 environment, install the latest release:
 
 ```sh
-python -m pip install "loopty==0.16.1"
-git clone --branch v0.16.1 https://github.com/xywei/loopty.git
+python -m pip install loopty
+```
+
+Or pin a specific release and check out its matching example files (for
+example, `0.21.0`):
+
+```sh
+python -m pip install "loopty==0.21.0"
+git clone --branch v0.21.0 https://github.com/xywei/loopty.git
 cd loopty
 lanky check examples/spmv.py
 loopty run examples/spmv.py
 ```
 
 The checker can inspect the kernel without compiling it. The C execution
-step needs a compiler available as `gcc`. To run a development checkout,
-use the [README commands](../README.md#run-it).
+step needs a C99 compiler (`cc`, `gcc`, or `clang`). To run a development
+checkout, use the [README commands](../README.md#run-it).
 
 ## The build cache
 
@@ -52,8 +63,9 @@ disk and reads it back in the next process that schedules the same term:
   imported (an edit, a pull, an autoreload) builds without the cache from
   then on, since the code it runs may not be the code on disk.
 - Not kept: the trace, the steps after it (each is checked again), code
-  generation and the compiler; loopy keeps the generated code in its own
-  cache.
+  generation and the compiler; compiled C libraries and Loopy codegen caches
+  live separately under `LOOPTY_CACHE_DIR` (`$XDG_CACHE_HOME/loopty`, managed
+  via `loopty cache stats` and `loopty cache clear`).
 - `schedule.cached` says whether a schedule's start was read back;
   `loopty.backends.build_cache.clear()` empties the directory.
 
@@ -110,6 +122,16 @@ compiler it accepts can be named in `LOOPTY_NVCC_CCBIN`). Only the Hopper
 example needs CUTLASS. From a checkout, run `python -m examples.cuda.hopper.cutlass`
 to fetch and verify the pinned release or set `LOOPTY_CUTLASS_DIR` to an
 existing checkout. See the [CUDA target](cuda.md) guide.
+
+## WebAssembly, precision, and special extras
+
+- `pip install "loopty[wasm]"` installs `ziglang` and `wasmtime` for
+  freestanding WebAssembly + SIMD128 compilation and in-process execution
+  ([WebAssembly & SIMD128](wasm.md)).
+- `pip install "loopty[precision]"` installs `mpmath` for high-precision
+  reference checks (`check_rounding`) and table generation.
+- `pip install "loopty[special]"` installs `scipy` for native Python reference
+  evaluation of Bessel functions in `loopty.math`.
 
 ## Lean and symbolic algebra
 

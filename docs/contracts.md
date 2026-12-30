@@ -133,3 +133,27 @@ include its identity in the observed tuple or establish a new condition.
 A predicate that reads mutable state behind the scenes violates the reuse
 assumption. Selecting just event names can establish their order. To check
 agent assignment or memory effects, select the event records themselves.
+
+## Related runtime, proof & numerical contracts
+
+Execution-plan contracts (`Condition`, `Contract`, `compare_orders`) sit beside
+Loopty's kernel- and pipeline-level contracts:
+
+- **Call-time contracts (`CheckedCallGate` & `RuntimeBoundsChecker`)**: Enforce
+  shapes, `.assume(...)` size conditions, typed index arrays (`Fin[m]`,
+  `Distinct[Fin[m]]`), and vectorized multi-D/ragged runtime bounds across all
+  C, LIR, `StageBundle`, and AOT wrappers.
+- **Proof-backed disjointness & MPI contracts**:
+  `DisjointWriteContract.from_lean_witness(...)` requires compiler-generated
+  SHA-256 `LeanProofWitness` tokens under `lanky >= 0.18.0`'s absorbing-`REFUTED`
+  lattice, and MPI schedules enforce semantic `RankInvarianceObligation` checks.
+- **Numerical & FFI contracts**: Cross-stage `PrecisionBudget` propagation
+  (`StageBundle(..., target_tol=...)` / `propagate_precision_budget`),
+  compile-time cancellation linting (`lint_numerics` /
+  `Schedule.check_cancellation()`), multi-backend differential testing
+  (`loopty.testing.check_backends_agree`), and typed `@loopty.foreign` FFI
+  effect contracts (`reads`/`writes`/`in_out`, `thread_safe`, `pure`).
+
+See [Soundness, precision & numerics](verification-and-numerics.md),
+[Lean checks](lean-checks.md), and
+[AOT libraries, `StageBundle`, wheels & FFI](aot.md).
