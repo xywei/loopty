@@ -282,6 +282,23 @@ _HELPERS: tuple[tuple[str, str, str], ...] = (
           {base} y = 1;
           while (n > 1) {{ if (n % 2) y = x * y; x = x * x; n = n / 2; }}
           return x*y; }}"""),
+    (r"loopty_floordiv_i(?P<b>32|64)", "//", """
+        static inline int{b}_t {name}(int{b}_t a, int{b}_t b) {{
+          int{b}_t q = a / b;
+          int{b}_t r = a % b;
+          if (r != 0 && ((r < 0) != (b < 0))) q -= 1;
+          return q; }}"""),
+    (r"loopty_mod_i(?P<b>32|64)", "mod", """
+        static inline int{b}_t {name}(int{b}_t a, int{b}_t b) {{
+          int{b}_t r = a % b;
+          if (r != 0 && ((r < 0) != (b < 0))) r += b;
+          return r; }}"""),
+    (r"loopty_min_i(?P<b>32|64)", "min", """
+        static inline int{b}_t {name}(int{b}_t a, int{b}_t b) {{
+          return a < b ? a : b; }}"""),
+    (r"loopty_max_i(?P<b>32|64)", "max", """
+        static inline int{b}_t {name}(int{b}_t a, int{b}_t b) {{
+          return a > b ? a : b; }}"""),
 )
 
 #: The macros loopy defines its floor division with, for a positive divisor.
@@ -370,6 +387,7 @@ def _words(text: str) -> list[str]:
 # {{{ the lines of the preprocessor
 
 _HEADERS = {"stdint.h", "stdbool.h", "math.h", "complex.h"}
+_LIR_HEADERS = _HEADERS | {"limits.h", "stddef.h", "stdlib.h"}
 _GCC_OFF = (
     "#if defined(__GNUC__) && !defined(__clang__)\n"
     '#pragma GCC optimize ("fp-contract=off")\n'
@@ -387,8 +405,11 @@ def _blank(text: str, start: int, end: int) -> str:
     return text[:start] + "\n" * text.count("\n", start, end) + text[end:]
 
 
-def _without_preprocessor(text: str) -> tuple[str, set[str], bool]:
+def _without_preprocessor(
+    text: str, *, allow_lir_syntax: bool = False
+) -> tuple[str, set[str], bool]:
     """The text without its ``#`` lines, the names they define, and contraction."""
+    allowed_headers = _LIR_HEADERS if allow_lir_syntax else _HEADERS
     known: set[str] = set()
     # Strip the GCC diagnostic pragma emitted for peeled final tiles first,
     # since loopy's preamble ordering can place it inside the floor-div macro block.
@@ -410,7 +431,7 @@ def _without_preprocessor(text: str) -> tuple[str, set[str], bool]:
         if not line.lstrip().startswith("#"):
             continue
         include = re.fullmatch(r"\s*#include <([\w.]+)>\s*", line)
-        if include is None or include[1] not in _HEADERS:
+        if include is None or include[1] not in allowed_headers:
             raise NotRead(f"line {number + 1}: {line.strip()}")
         lines[number] = ""
     return "\n".join(lines), known, all(off)
@@ -419,10 +440,14 @@ def _without_preprocessor(text: str) -> tuple[str, set[str], bool]:
 # }}}
 
 
-def read_c(text: str) -> Function:
+def read_c(text: str, *, allow_lir_syntax: bool = False) -> Function:
     """The one function a generated file defines, or :class:`NotRead`."""
-    text, known, off = _without_preprocessor(text)
-    return _Parser(_tokens(text), known).file(off)
+    text, known, off = _without_preprocessor(
+        text, allow_lir_syntax=allow_lir_syntax
+    )
+    return _Parser(
+        _tokens(text), known, allow_lir_syntax=allow_lir_syntax
+    ).file(off)
 
 
 @dataclass
@@ -430,6 +455,7 @@ class _Parser:
     tokens: list[_Token]
     helpers: set[str]
     at: int = 0
+    allow_lir_syntax: bool = False
     #: What each name in scope stands for.
     scope: dict[str, Param | Table | Var] = field(default_factory=dict)
 
@@ -571,10 +597,14 @@ class _Parser:
             if pointer:
                 self.accept("__restrict__") or self.expect("restrict")
             param = Param(self.name(), kind, pointer, const)
+            is_int_var = (
+                kind in RANGES
+                and not pointer
+                and (const or self.allow_lir_syntax)
+            )
             self.declare(
                 param.name,
-                Var(kind, param.name) if kind in RANGES and not pointer and const
-                else param,
+                Var(kind, param.name) if is_int_var else param,
             )
             out.append(param)
         return tuple(out)
@@ -672,9 +702,33 @@ class _Parser:
         low = self.expression()
         self.expect(";")
         self.declare(name, Var(kind, name))
-        self.expect(name, "<=")
-        high = self.expression(7)
-        self.expect(";", "++", name, ")")
+        if not self.allow_lir_syntax:
+            self.expect(name, "<=")
+            high = self.expression(7)
+            self.expect(";", "++", name, ")")
+        else:
+            self.expect(name)
+            if self.accept("<="):
+                high = self.expression(7)
+            elif self.accept("<"):
+                stop = self.expression(7)
+                bound_type = usual(kind, stop.type)
+                high = binary("-", stop, Num(bound_type, 1))
+            else:
+                raise self.fail(f"expected '<=' or '<', found {self.peek()!r}")
+            self.expect(";")
+            if self.accept("++"):
+                self.expect(name, ")")
+            else:
+                self.expect(name, "+=")
+                step = self.expression()
+                if (
+                    not isinstance(step, Num)
+                    or step.type not in RANGES
+                    or step.value != 1
+                ):
+                    raise self.fail(f"loop step of {name} is {show(step)}, not 1")
+                self.expect(")")
         common = usual(kind, high.type)
         if common not in ("int32", "int64"):
             raise self.fail(f"the bound of {name} is compared as {common}")
@@ -816,9 +870,15 @@ class _Parser:
         if name.startswith("loopy_pow_"):
             _, _, kind, exponent = name.split("_")
             return Op(kind, "**", (convert(args[0], kind), _count(args[1], exponent)))
-        kind = name.rpartition("_")[2]
+        raw_kind = name.rpartition("_")[2]
+        kind = {"i32": "int32", "i64": "int64"}.get(raw_kind, raw_kind)
         op = next(op for pattern, op, _ in _HELPERS if re.fullmatch(pattern, name))
-        return Op(kind, op, tuple(convert(arg, kind) for arg in args))
+        lhs, rhs = (convert(arg, kind) for arg in args)
+        if op == "min":
+            return Choice(kind, binary("<", lhs, rhs), lhs, rhs)
+        if op == "max":
+            return Choice(kind, binary(">", lhs, rhs), lhs, rhs)
+        return Op(kind, op, (lhs, rhs))
 
     # }}}
 

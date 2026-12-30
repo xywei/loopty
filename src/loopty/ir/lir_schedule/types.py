@@ -139,14 +139,29 @@ class DisjointWriteContract:
                 f"got {self.loop_var!r}"
             )
         object.__setattr__(self, "buffers", tuple(self.buffers))
-        if self.witness is not None:
-            inferred = _infer_witness_evidence(self.witness)
-            if self.evidence == "Lanky-contract":
-                object.__setattr__(self, "evidence", inferred)
         if self.evidence not in EVIDENCE_LABELS:
             raise LIRTransformError(
                 f"Invalid evidence label {self.evidence!r}; expected one of "
                 f"{sorted(EVIDENCE_LABELS)}"
+            )
+        inferred: str | None = None
+        if self.witness is not None:
+            inferred = _infer_witness_evidence(self.witness)
+            if self.evidence == "Lanky-contract":
+                object.__setattr__(self, "evidence", inferred)
+        if self.evidence == "Lean-proved" and inferred != "Lean-proved":
+            raise LIRTransformError(
+                "DisjointWriteContract cannot claim evidence='Lean-proved' "
+                "without a certified Lean witness (pass a certified lanky.Fact "
+                "or use evidence='Lanky-contract')"
+            )
+        if self.evidence == "ISL-decided" and inferred not in (
+            "ISL-decided",
+            "Lean-proved",
+        ):
+            raise LIRTransformError(
+                "DisjointWriteContract cannot claim evidence='ISL-decided' "
+                "without an ISL-decided witness (use evidence='Lanky-contract')"
             )
         if not self.statement:
             if self.witness is not None and hasattr(self.witness, "statement"):

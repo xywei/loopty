@@ -933,3 +933,34 @@ class _ScheduleWitnessMixin:
             *pack_facts,
             *(fact for fact in places if fact is not None),
         )
+
+    def _untagged_for_readback(self) -> Any | None:
+        """Return a copy of this schedule without parallel/SIMD/unroll tags."""
+        if not getattr(self, "_tags", None):
+            return None
+        steps = getattr(self, "_steps", ())
+        tag_ops = frozenset(
+            {"parallel", "simd", "vectorize", "unroll", "on_groups", "on_items"}
+        )
+        kept_steps = [st for st in steps if st and st[0] not in tag_ops]
+        if len(kept_steps) == len(steps):
+            return None
+        try:
+            from loopty.schedule.helpers import _replaying
+
+            base = type(self)(
+                self._first_source,
+                target=self._target,
+                sizes=dict(getattr(self, "_sizes", {})),
+                strict_soundness=getattr(self, "_strict_soundness", None),
+                _layouts=(
+                    dict(self._layouts)
+                    if getattr(self, "_layouts", None)
+                    else None
+                ),
+            )
+            return _replaying(
+                base, tuple(kept_steps), tuple("" for _ in kept_steps)
+            )
+        except Exception:
+            return None

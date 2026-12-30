@@ -1086,3 +1086,54 @@ def _dim_names(mapping: isl.Map, kind: Any) -> tuple[str, ...]:
             "names are the loops it maps"
         )
     return tuple(names)
+
+
+def _refuse_compiled_fallback_if_options_dropped(
+    sched: Any,
+    *,
+    fallback_reason: str | None,
+    verify_readback: Any,
+    eff_readback: Any,
+    eff_certify: bool,
+    extra_flags: Sequence[str],
+    explicit_cc: str | None,
+) -> None:
+    """Refuse silent fallback to ``compiled()`` when options would be dropped."""
+    dropped: list[str] = []
+    if eff_readback == "strict" or verify_readback:
+        dropped.append(f"verify_readback={eff_readback!r}")
+    if eff_certify:
+        dropped.append("certify=True")
+    if extra_flags:
+        dropped.append(f"extra_flags={tuple(extra_flags)!r}")
+    if explicit_cc is not None:
+        dropped.append(f"explicit_cc={explicit_cc!r}")
+    if not dropped:
+        return
+
+    name = getattr(getattr(sched, "_term", None), "name", None) or getattr(
+        getattr(sched, "_source", None), "__name__", "schedule"
+    )
+    reason = (
+        fallback_reason
+        or f"target {getattr(sched, '_target', '?')!r} uses Schedule.compiled()"
+    )
+    hint = ""
+    src = getattr(sched, "_source", None)
+    if getattr(src, "is_generic", False):
+        unbound_types = [
+            getattr(dt, "name", str(dt))
+            for dt in (getattr(src, "unbound_type_params", ()) or ())
+        ]
+        unbound_consts = list((getattr(src, "unbound_const_params", None) or {}).keys())
+        params = ", ".join((*unbound_types, *unbound_consts)) or "generic parameters"
+        hint = (
+            f" Specialize generic DType/Const parameter(s) ({params}) first via "
+            f"kernel.specialize(...) before calling compile() with verification or "
+            f"compiler flags."
+        )
+    raise ValueError(
+        f"Schedule.compile() for {name!r} cannot fall back to Schedule.compiled() "
+        f"because doing so would silently drop requested option(s) "
+        f"({', '.join(dropped)}): {reason}.{hint}"
+    )

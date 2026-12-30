@@ -12,6 +12,7 @@ from loopty import _lazy_module
 from loopty.schedule.helpers import (
     UnbuildableSchedule,
     _joined,
+    _refuse_compiled_fallback_if_options_dropped,
     _replaying,
     _unbuildable_fix_hint,
 )
@@ -321,6 +322,15 @@ class _ScheduleCompileMixin:
                     "or unavailable. Install loopy or use a zero-loopy CPU/AOT preset "
                     "('cpu_fast', 'cpu_ragged_csr', 'aot_native', 'aot_wasm')."
                 ) from exc
+            _refuse_compiled_fallback_if_options_dropped(
+                sched,
+                fallback_reason=f"GPU target {sched._target!r} uses compiled()",
+                verify_readback=verify_readback,
+                eff_readback=eff_readback,
+                eff_certify=eff_certify,
+                extra_flags=extra_flags,
+                explicit_cc=explicit_cc,
+            )
             return sched.compiled(
                 queue,
                 static_inputs=static_inputs,
@@ -329,6 +339,7 @@ class _ScheduleCompileMixin:
                 strict_soundness=eff_strict,
             )
 
+        fallback_reason: str | None = None
         # 3. Explicit `backend="lir"` opt-in (pure-LIR C99 glue path).
         if (
             sched._target == "c"
@@ -360,9 +371,10 @@ class _ScheduleCompileMixin:
                     auto_check_once=auto_check_once,
                     preset_record=preset_report,
                 )
-            except LIRCFallbackNeeded:
+            except LIRCFallbackNeeded as exc:
                 if backend == "lir":
                     raise
+                fallback_reason = str(exc)
             else:
                 sym_guards = sched.__dict__.get("_symmetry_guards")
                 if sym_guards:
@@ -407,8 +419,8 @@ class _ScheduleCompileMixin:
                     auto_check_once=auto_check_once,
                     preset_record=preset_report,
                 )
-            except LoopyCCacheFallbackNeeded:
-                pass
+            except LoopyCCacheFallbackNeeded as exc:
+                fallback_reason = str(exc)
             else:
                 sym_guards = sched.__dict__.get("_symmetry_guards")
                 if sym_guards:
@@ -424,6 +436,11 @@ class _ScheduleCompileMixin:
                 return inner
 
         # 5. Ozaki path or `loopy` Compiled runtime fallback (polymorphic/ragged/etc.).
+        _refuse_compiled_fallback_if_options_dropped(
+            sched, fallback_reason=fallback_reason,
+            verify_readback=verify_readback, eff_readback=eff_readback,
+            eff_certify=eff_certify, extra_flags=extra_flags, explicit_cc=explicit_cc,
+        )
         return sched.compiled(
             queue,
             static_inputs=static_inputs,

@@ -93,7 +93,13 @@ class ReadBack:
         return programs(name, self.function, self.pairs, sizes)
 
 
-def read_back(obj: Any, code: str | None = None) -> ReadBack:
+def read_back(
+    obj: Any,
+    code: str | None = None,
+    *,
+    strict_param_order: bool = True,
+    allow_lir_syntax: bool = False,
+) -> ReadBack:
     """Read back the C of ``obj``, a kernel or a schedule for the C target.
 
     ``code`` is the text to read in place of the one loopty prints for ``obj``.
@@ -107,10 +113,12 @@ def read_back(obj: Any, code: str | None = None) -> ReadBack:
     if code is None:
         code = emit_code(obj) if isinstance(target, str) else emit_code(obj, "c")
     try:
-        function = c.read_c(code)
+        function = c.read_c(code, allow_lir_syntax=allow_lir_syntax)
         kernel = _Scheduled(obj)
         name = kernel.name
-        found = _Comparison(function, kernel)
+        found = _Comparison(
+            function, kernel, strict_param_order=strict_param_order
+        )
         pairs = found.run()
     except (c.NotRead, _NotTaken) as exc:
         return ReadBack(name, "not read back", str(exc))
@@ -980,9 +988,16 @@ class _Pair:
 
 
 class _Comparison:
-    def __init__(self, function: c.Function, kernel: _Scheduled) -> None:
+    def __init__(
+        self,
+        function: c.Function,
+        kernel: _Scheduled,
+        *,
+        strict_param_order: bool = True,
+    ) -> None:
         self.function = function
         self.kernel = kernel
+        self.strict_param_order = strict_param_order
         self.needs: dict[str, None] = {}
         self.sizes = {}
         for name, kind in kernel.scalars.items():
@@ -1048,9 +1063,30 @@ class _Comparison:
             for arg in kernel.args
         ]
         found = [(p.name, p.type, p.pointer) for p in function.params]
-        if found != wanted:
+        if self.strict_param_order:
+            params_ok = found == wanted
+        else:
+            # LIR C ABI may reorder parameters and carry unused scalar integer
+            # size parameters (e.g. 1D array extents not referenced in body).
+            wanted_set = set(wanted)
+            found_set = set(found)
+            if len(found) != len(found_set) or not wanted_set.issubset(found_set):
+                params_ok = False
+            else:
+                extra = found_set - wanted_set
+                if not extra:
+                    params_ok = True
+                else:
+                    used_names = _used_names_in_function(function)
+                    params_ok = all(
+                        not ptr and ptype in c.RANGES and pname not in used_names
+                        for pname, ptype, ptr in extra
+                    )
+        if not params_ok:
+            lhs = found if self.strict_param_order else sorted(found)
+            rhs = wanted if self.strict_param_order else sorted(wanted)
             unlike = next(
-                (pair for pair in zip(found, wanted, strict=False)
+                (pair for pair in zip(lhs, rhs, strict=False)
                  if pair[0] != pair[1]),
                 (len(found), len(wanted)),
             )
@@ -1338,6 +1374,36 @@ class _Comparison:
     # }}}
 
 
+def _used_names_in_function(function: c.Function) -> set[str]:
+    """Return every identifier referenced in ``function``'s locals and body."""
+    names: set[str] = set()
+
+    def _visit_expr(expr: c.Expr | None) -> None:
+        if expr is None:
+            return
+        for part in _inside(expr):
+            if isinstance(part, c.Var | c.Read):
+                names.add(part.name)
+
+    def _visit_stmts(stmts: Sequence[c.Stmt]) -> None:
+        for st in stmts:
+            if isinstance(st, c.Assign):
+                _visit_expr(st.target)
+                _visit_expr(st.value)
+            elif isinstance(st, c.If):
+                _visit_expr(st.test)
+                _visit_stmts(st.body)
+            elif isinstance(st, c.Loop):
+                _visit_expr(st.low)
+                _visit_expr(st.high)
+                _visit_stmts(st.body)
+
+    for loc in function.locals:
+        _visit_expr(loc.size)
+    _visit_stmts(function.body)
+    return names
+
+
 def _one_value(a: Any, b: Any) -> bool:
     """Whether two literals are one value: ``-0.0`` is not ``0.0``."""
     return repr(a) == repr(b) if isinstance(a, float) and isinstance(b, float) else (
@@ -1354,7 +1420,7 @@ def _narrows(node: c.Expr) -> bool:
 
 
 def _negated(node: c.Expr) -> c.Expr:
-    """``-1 * literal`` as the literal it is, which no rounding touches."""
+    """``-1 * literal`` and ``x - literal`` normalized without changing rounding."""
     if isinstance(node, c.Cast):
         inside = _negated(node.arg)
         return c.convert(inside, node.type) if isinstance(inside, c.Num) else node
@@ -1362,6 +1428,11 @@ def _negated(node: c.Expr) -> c.Expr:
         one, other = node.args
         if one == c.Num(node.type, -1.0) and isinstance(other, c.Num):
             return c.Num(node.type, -other.value)
+    if isinstance(node, c.Op) and node.op == "-" and node.type in _REAL:
+        lhs, rhs = node.args
+        rhs_n = _negated(rhs)
+        if isinstance(rhs_n, c.Num) and rhs_n.value != 0.0:
+            return c.Op(node.type, "+", (lhs, c.Num(node.type, -rhs_n.value)))
     return node
 
 
