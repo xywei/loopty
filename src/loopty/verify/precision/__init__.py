@@ -6,6 +6,12 @@ Zero heavy top-level imports (no ``loopy``, ``islpy``, ``pyopencl``, or
 
 from __future__ import annotations
 
+from .budget import (
+    ArrayPrecisionFloor,
+    PrecisionBudget,
+    PrecisionBudgetViolation,
+    propagate_precision_budget,
+)
 from .codecs import (
     FP8ScaledBlock,
     NVFP4Block,
@@ -69,12 +75,15 @@ from .transform import (
 
 __all__ = [
     "PRECISION_SPECS",
+    "ArrayPrecisionFloor",
     "ConditioningReport",
     "FP8ScaledBlock",
     "MixedPrecisionCompiled",
     "MixedPrecisionSchedule",
     "NVFP4Block",
+    "PrecisionBudget",
     "PrecisionBudgetError",
+    "PrecisionBudgetViolation",
     "PrecisionPlan",
     "PrecisionReport",
     "PrecisionSpec",
@@ -97,6 +106,7 @@ __all__ = [
     "per_box_rescale",
     "per_box_unscale",
     "pipeline_precision_report",
+    "propagate_precision_budget",
     "quantize_tensor",
     "recommend_precision",
     "schedule_precision_report",

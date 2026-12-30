@@ -963,3 +963,47 @@ class _ScheduleWitnessMixin:
             )
         except Exception:
             return None
+
+    def check_cancellation(
+        self,
+        *,
+        rules: str | Any = "all",
+        min_severity: str = "warning",
+        strict: bool = False,
+        inline_temps: bool = True,
+    ) -> Any:
+        """Run compile-time catastrophic-cancellation lint on this schedule.
+
+        Non-breaking by default (``strict=False``): returns a
+        :class:`~loopty.verify.numeric_lint.NumericLintReport`. Pass
+        ``strict=True`` to raise :class:`~loopty.verify.numeric_lint.NumericLintError`
+        if any cancellation hazard is detected.
+        """
+        from loopty.verify.numeric_lint import lint_numerics
+
+        return lint_numerics(
+            self,
+            rules=rules,
+            min_severity=min_severity,  # type: ignore[arg-type]
+            strict=strict,
+            inline_temps=inline_temps,
+        )
+
+    def verify_numerics(
+        self,
+        *,
+        rules: str | Any = "all",
+        min_severity: str = "warning",
+        strict: bool = False,
+        inline_temps: bool = True,
+    ) -> Any:
+        """Run :meth:`check_cancellation` with a formal ``lanky.ledger.Fact``."""
+        from loopty.verify.numeric_lint import verify_numerics
+
+        return verify_numerics(
+            self,
+            rules=rules,
+            min_severity=min_severity,  # type: ignore[arg-type]
+            strict=strict,
+            inline_temps=inline_temps,
+        )

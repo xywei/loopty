@@ -26,12 +26,24 @@ class PrecisionBudgetError(ValueError):
         estimated_error: float | None = None,
         eps: float | None = None,
         fact: Any = None,
+        array_name: str | None = None,
+        stage_name: str | None = None,
+        effective_floor: float | None = None,
+        target_tol: float | None = None,
+        report: Any = None,
     ) -> None:
         super().__init__(message)
         self.spec = spec
         self.estimated_error = estimated_error
-        self.eps = eps
+        self.eps = eps if eps is not None else target_tol
         self.fact = fact
+        self.array_name = array_name
+        self.stage_name = stage_name
+        self.effective_floor = (
+            effective_floor if effective_floor is not None else estimated_error
+        )
+        self.target_tol = target_tol if target_tol is not None else eps
+        self.report = report
 
 
 def _check_pos_finite(val: float, name: str) -> None:

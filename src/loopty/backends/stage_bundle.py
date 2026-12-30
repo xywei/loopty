@@ -95,6 +95,8 @@ class CompiledStageBundle:
         inner_contract_reports: Mapping[str, Any],
         evidence: Mapping[str, tuple[str, ...]],
         prepared_entries: tuple[_PreparedStageEntry, ...],
+        precision_report: Any = None,
+        numeric_lint_report: Any = None,
     ) -> None:
         self.name = name
         self._shared = shared
@@ -112,6 +114,29 @@ class CompiledStageBundle:
         self.inner_contract_reports: dict[str, Any] = dict(inner_contract_reports)
         self.evidence: dict[str, tuple[str, ...]] = dict(evidence)
         self._prepared_entries = prepared_entries
+        self.precision_report: Any = precision_report
+        self.numeric_lint_report: Any = numeric_lint_report
+
+    @property
+    def precision_floor(self) -> float:
+        """Composed worst effective rounding floor across all stages."""
+        if self.precision_report is None:
+            return 0.0
+        return float(self.precision_report.worst_error_bound)
+
+    def stage_precision_report(self, key: str) -> Any:
+        """Return the :class:`StagePrecisionReport` for stage ``key``."""
+        if self.precision_report is None:
+            raise AttributeError(
+                f"CompiledStageBundle {self.name!r} has no precision report"
+            )
+        smap = self.precision_report.stage_map()
+        if key not in smap:
+            raise KeyError(
+                f"CompiledStageBundle {self.name!r} has no stage precision "
+                f"report for {key!r}; known stages: {sorted(smap)}"
+            )
+        return smap[key]
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -250,6 +275,9 @@ class StageBundle:
         explicit_cc: str | None = None,
         cache: bool = True,
         primary: str | None = None,
+        target_tol: float | None = None,
+        precision_budget: Any = None,
+        check_cancellation: bool = False,
     ) -> None:
         if not _IDENT_RE.match(name):
             raise ValueError(
@@ -303,8 +331,120 @@ class StageBundle:
         self._raw_items = tuple(raw_items)
         self._external_modules = tuple(ext_list)
         self._primary_override = primary
+        self._target_tol = target_tol
+        self._precision_budget = precision_budget
+        self._check_cancellation = bool(check_cancellation)
         self._prepared_cache: tuple[_PreparedStageEntry, ...] | None = None
         self._compiled_cache: CompiledStageBundle | None = None
+
+    def with_precision_budget(
+        self,
+        budget: Any = None,
+        *,
+        target_tol: float | None = None,
+        input_formats: Mapping[str, Any] | None = None,
+        array_bindings: Mapping[str, Mapping[str, str]] | None = None,
+        flows: Sequence[tuple[str, str]] | Mapping[str, str] = (),
+        stage_order: tuple[str, ...] | None = None,
+        cond_factors: Mapping[str, float] | None = None,
+        certs: Any = (),
+        reduction_lengths: Mapping[str, int] | None = None,
+        sizes: Mapping[str, int] | None = None,
+        error_model: str = "worst_case",
+        strict: bool = True,
+    ) -> StageBundle:
+        """Return a new :class:`StageBundle` with a declarative precision budget."""
+        from loopty.verify.precision.budget import PrecisionBudget
+
+        if isinstance(budget, PrecisionBudget):
+            eff_budget = budget
+        else:
+            eff_tol = (
+                float(budget)
+                if isinstance(budget, int | float) and not isinstance(budget, bool)
+                else target_tol
+            )
+            eff_budget = PrecisionBudget(
+                target_tol=eff_tol,
+                input_formats=dict(input_formats or {}),
+                array_bindings=dict(array_bindings or {}),
+                flows=flows,
+                stage_order=stage_order,
+                cond_factors=dict(cond_factors or {}),
+                certs=certs,
+                reduction_lengths=dict(reduction_lengths or {}),
+                sizes=dict(sizes or {}),
+                error_model=error_model,  # type: ignore[arg-type]
+                strict=strict,
+            )
+        stages_map: Any = (
+            {k: v for k, v in self._raw_items if k is not None}
+            if all(k is not None for k, _ in self._raw_items)
+            else [v for _, v in self._raw_items]
+        )
+        return StageBundle(
+            stages_map,
+            name=self.name,
+            external_modules=self._external_modules,
+            openmp=self._openmp,
+            opt_level=self._opt_level,
+            native=self._native,
+            simd=self._simd,
+            unroll_pragmas=self._unroll_pragmas,
+            restrict=self._restrict,
+            arena_bytes=self._arena_bytes,
+            check_soundness=self._check_soundness,
+            compose_inner_contracts=self._compose_inner_contracts,
+            extra_flags=self._extra_flags,
+            explicit_cc=self._explicit_cc,
+            cache=self._cache,
+            primary=self._primary_override,
+            target_tol=eff_budget.target_tol,
+            precision_budget=eff_budget,
+            check_cancellation=self._check_cancellation,
+        )
+
+    def precision_report(
+        self,
+        *,
+        target_tol: float | None = None,
+        precision_budget: Any = None,
+        strict: bool = False,
+    ) -> Any:
+        """Compute and return the composed end-to-end :class:`PrecisionReport`."""
+        from loopty.verify.precision.budget import propagate_precision_budget
+
+        eff_budget = (
+            precision_budget
+            if precision_budget is not None
+            else self._precision_budget
+        )
+        eff_tol = target_tol if target_tol is not None else self._target_tol
+        return propagate_precision_budget(
+            self,
+            eff_budget,
+            target_tol=eff_tol,
+            strict=strict,
+            name=self.name,
+            prepared_entries=self._prepare(),
+        )
+
+    def lint_numerics(
+        self,
+        *,
+        rules: str | Sequence[str] = "all",
+        min_severity: str = "warning",
+        strict: bool = False,
+    ) -> Any:
+        """Run compile-time catastrophic-cancellation lint across all stages."""
+        from loopty.verify.numeric_lint import lint_numerics as _lint_numerics
+
+        return _lint_numerics(
+            self,
+            rules=rules,
+            min_severity=min_severity,  # type: ignore[arg-type]
+            strict=strict,
+        )
 
     @classmethod
     def from_stages(
@@ -416,10 +556,42 @@ class StageBundle:
         cache: bool | None = None,
         extra_flags: Sequence[str] = (),
         explicit_cc: str | None = None,
+        target_tol: float | None = None,
+        precision_budget: Any = None,
+        check_cancellation: bool | None = None,
     ) -> CompiledStageBundle:
         """Compile all stages into **1 C99 TU -> 1 ``.so``** with **1 ``cc`` call**."""
         t0 = time.perf_counter()
         entries = self._prepare()
+
+        # Always compute composed end-to-end precision floor (raises
+        # PrecisionBudgetError before cc when target_tol/budget is violated).
+        from loopty.verify.precision.budget import propagate_precision_budget
+
+        eff_budget = (
+            precision_budget
+            if precision_budget is not None
+            else self._precision_budget
+        )
+        eff_tol = target_tol if target_tol is not None else self._target_tol
+        prec_report = propagate_precision_budget(
+            self,
+            eff_budget,
+            target_tol=eff_tol,
+            name=self.name,
+            prepared_entries=entries,
+        )
+
+        eff_check_cancel = (
+            self._check_cancellation
+            if check_cancellation is None
+            else bool(check_cancellation)
+        )
+        lint_report: Any = None
+        if eff_check_cancel:
+            from loopty.verify.numeric_lint import lint_numerics as _lint_numerics
+
+            lint_report = _lint_numerics(self, strict=True)
 
         eff_omp = self._openmp if openmp is None else openmp
         eff_opt = self._opt_level if opt_level is None else opt_level
@@ -715,6 +887,8 @@ class StageBundle:
             inner_contract_reports=inner_reports,
             evidence=evidence_map,
             prepared_entries=entries,
+            precision_report=prec_report,
+            numeric_lint_report=lint_report,
         )
         self._compiled_cache = compiled
         return compiled

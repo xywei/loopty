@@ -105,6 +105,7 @@ _CORE_EXPORTS: dict[str, str] = {
     "layout": "loopty.ir.layout",
     "let": "loopty.math",
     "library": "loopty.ir.library",
+    "lint_numerics": "loopty.verify.numeric_lint",
     "local_scratch": "loopty.ir.arr",
     "math_policy_for": "loopty.backends.fast_math",
     "reduce_max": "loopty.ir.reduction",
@@ -136,11 +137,19 @@ _COMPAT_EXPORTS: dict[str, str] = {
     "check_cast_safety": "loopty.diagnose",
     "diagnose_backend_miscompile": "loopty.diagnose",
     # Verification & conditioning (canonical home: loopty.verify.*)
+    "ArrayPrecisionFloor": "loopty.verify.precision",
     "ConditioningReport": "loopty.verify.precision",
+    "NumericLintError": "loopty.verify.numeric_lint",
+    "NumericLintFinding": "loopty.verify.numeric_lint",
+    "NumericLintReport": "loopty.verify.numeric_lint",
+    "PrecisionBudget": "loopty.verify.precision",
+    "PrecisionBudgetViolation": "loopty.verify.precision",
     "check_conditioning": "loopty.verify.precision",
     "check_sparse_pack": "loopty.verify.precision",
     "decided_facts": "loopty.verify.typing",
+    "propagate_precision_budget": "loopty.verify.precision",
     "strict": "loopty.verify.decided",
+    "verify_numerics": "loopty.verify.numeric_lint",
     "waive": "loopty.verify.decided",
     # Mathematical derivation & sparse packing (canonical home: loopty.derive.*)
     "EquilibratedOperator": "loopty.derive.accuracy",
@@ -308,6 +317,7 @@ __all__ = [
     "layout",
     "let",
     "library",
+    "lint_numerics",
     "local_scratch",
     "math_policy_for",
     "reduce_max",
@@ -731,15 +741,42 @@ if TYPE_CHECKING:
     from loopty.verify.decided import strict as strict
     from loopty.verify.decided import waive as waive
     from loopty.verify.isl_quota import IslQuotaExceeded, default_isl_max_ops, isl_quota
+    from loopty.verify.numeric_lint import (
+        NumericLintError as NumericLintError,
+    )
+    from loopty.verify.numeric_lint import (
+        NumericLintFinding as NumericLintFinding,
+    )
+    from loopty.verify.numeric_lint import (
+        NumericLintReport as NumericLintReport,
+    )
+    from loopty.verify.numeric_lint import (
+        lint_numerics as lint_numerics,
+    )
+    from loopty.verify.numeric_lint import (
+        verify_numerics as verify_numerics,
+    )
     from loopty.verify.oracle import IslOracle
     from loopty.verify.precision import (
+        ArrayPrecisionFloor as ArrayPrecisionFloor,
+    )
+    from loopty.verify.precision import (
         ConditioningReport as ConditioningReport,
+    )
+    from loopty.verify.precision import (
+        PrecisionBudget as PrecisionBudget,
+    )
+    from loopty.verify.precision import (
+        PrecisionBudgetViolation as PrecisionBudgetViolation,
     )
     from loopty.verify.precision import (
         check_conditioning as check_conditioning,
     )
     from loopty.verify.precision import (
         check_sparse_pack as check_sparse_pack,
+    )
+    from loopty.verify.precision import (
+        propagate_precision_budget as propagate_precision_budget,
     )
     from loopty.verify.rewriting import IllegalRewrite
     from loopty.verify.tested import tested
