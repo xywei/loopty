@@ -294,6 +294,11 @@ def _unit_of(
 
     caps = pkg.probe_c_compiler(explicit_cc, env_vars=env_vars)
     if caps is None:
+        if explicit_cc is not None:
+            raise NativeCUnavailableError(
+                f"Requested C99 compiler explicit_cc={explicit_cc!r} was not found "
+                "or failed probing."
+            )
         raise NativeCUnavailableError(
             "No working C99 compiler found for native C execution; "
             "install gcc or clang, or set LOOPTY_CC/CC."

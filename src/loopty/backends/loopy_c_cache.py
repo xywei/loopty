@@ -795,6 +795,8 @@ def compile_loopy_c_cached(
             evidence.append("ISL-decided")
 
         if certify:
+            from loopty.schedule.certificate.certify import lean_proved_certificate
+
             cert = schedule.certify()
             is_certified = getattr(cert, "certified", None)
             if is_certified is None:
@@ -803,7 +805,8 @@ def compile_loopy_c_cached(
                 raise RuntimeError(
                     f"L2 Lean certification did not certify every step: {cert}"
                 )
-            evidence.append("Lean-proved")
+            if lean_proved_certificate(cert):
+                evidence.append("Lean-proved")
 
         # Lower and emit C99 via loopy.
         import loopy as lp

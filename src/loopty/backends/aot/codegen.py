@@ -610,6 +610,11 @@ def _resolve_c_compiler(
 
     cc = find_c_compiler(explicit_cc)
     if cc is None:
+        if explicit_cc is not None:
+            raise AOTCompilationError(
+                f"Requested C99 compiler explicit_cc={explicit_cc!r} was not found "
+                "or is not executable."
+            )
         raise AOTCompilationError(
             "No working C99 compiler (gcc/clang/cc) found on PATH"
         )

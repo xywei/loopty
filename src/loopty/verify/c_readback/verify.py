@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
 from loopty.ir.lir import (
@@ -22,6 +24,7 @@ from loopty.ir.lir import (
     LIRUnary,
     emit_c,
     lower_term_to_lir,
+    optimize_lir,
 )
 from loopty.ir.term import Term
 
@@ -270,6 +273,95 @@ def _check_parsed_against_original_term(
     return mismatches
 
 
+def _untagged_schedule_for_readback(schedule: Any) -> Any | None:
+    """Return a copy of ``schedule`` without parallel/SIMD/unroll tags, if any."""
+    untag = getattr(schedule, "_untagged_for_readback", None)
+    return untag() if callable(untag) else None
+
+
+def _rename_c_entrypoint_for_readback(
+    c_source: str, actual_name: str, expected_name: str
+) -> str:
+    """Align an AOT-renamed C entrypoint header back to the original Term name."""
+    if actual_name == expected_name:
+        return c_source
+    pattern = re.compile(rf"(\bvoid\s+){re.escape(actual_name)}(\s*\()")
+    return pattern.sub(rf"\g<1>{expected_name}\g<2>", c_source, count=1)
+
+
+def _verify_c_against_origin(
+    c_source: str,
+    parsed: CKernel,
+    *,
+    lir_kernel: LIRKernel,
+    eff_schedule: Any | None,
+    eff_term: Term | None,
+) -> tuple[str, list[str], str]:
+    """Cross-check emitted C against the original ``Schedule`` / ``Term``.
+
+    Returns ``(status, mismatches, not_read_reason)`` where ``status`` is one of
+    ``"accepted"``, ``"refused"``, or ``"not read back"``.
+    """
+    rb_not_read_reason = ""
+    if eff_schedule is not None:
+        rb_code = c_source
+        if eff_term is not None and parsed.name == lir_kernel.name:
+            rb_code = _rename_c_entrypoint_for_readback(
+                c_source, lir_kernel.name, eff_term.name
+            )
+        try:
+            from loopty.verify.read_back import read_back as _term_read_back
+
+            # Pragma-free LIR C emits loops directly (not statically unrolled
+            # or OpenMP-tagged), so compare against the untagged schedule when
+            # execution tags (parallel/simd/unroll) are present.
+            rb_sched = _untagged_schedule_for_readback(eff_schedule) or eff_schedule
+            rb = _term_read_back(
+                rb_sched,
+                code=rb_code,
+                strict_param_order=False,
+                allow_lir_syntax=True,
+            )
+            if rb.verdict == "accepted":
+                return "accepted", [], ""
+            if rb.verdict == "refused":
+                return "refused", [f"[schedule_readback] {rb.reason}"], ""
+            rb_not_read_reason = str(rb.reason)
+        except ImportError:
+            rb_not_read_reason = "loopy unavailable for Schedule read_back"
+        except Exception as exc:
+            rb_not_read_reason = str(exc)
+
+    # Zero-loopy independent Term -> LIR reference check for untransformed Terms
+    # (bypasses compose.lower_loopy_to_lir completely).
+    if eff_term is not None and (
+        eff_schedule is None or not _schedule_has_transforms(eff_schedule)
+    ):
+        try:
+            ref_lir = optimize_lir(lower_term_to_lir(eff_term))
+            if ref_lir.name != lir_kernel.name:
+                ref_lir = replace(ref_lir, name=lir_kernel.name)
+            ref_checker = _LIRReadbackChecker(ref_lir, parsed)
+            ref_checker.run()
+            if ref_checker.mismatches:
+                return (
+                    "refused",
+                    [f"[term_readback] {m}" for m in ref_checker.mismatches],
+                    "",
+                )
+            return "accepted", [], ""
+        except Exception as exc:
+            if not rb_not_read_reason:
+                rb_not_read_reason = f"cannot independently verify against Term: {exc}"
+
+    return (
+        "not read back",
+        [],
+        rb_not_read_reason
+        or "cannot verify emitted C99 against original Schedule/Term",
+    )
+
+
 def verify_c_readback(
     spec: LIRKernel | Term | Any,
     code: str | None = None,
@@ -427,6 +519,42 @@ def verify_c_readback(
     if eff_term is not None:
         mismatches.extend(_check_parsed_against_original_term(eff_term, parsed))
     reads, writes, loop_vars, red_ops, stmt_count = _analyze_parsed_kernel(parsed)
+
+    # When verifying a Schedule-lowered LIRKernel (e.g. backend="lir" or AOT),
+    # cross-check emitted C against the original Schedule/Term specification so
+    # any Schedule -> LIR lowering bug (empty loop, wrong bound/constant/index)
+    # cannot slip past C == buggy_LIR.
+    origin_not_read_reason = ""
+    if not mismatches and (
+        eff_schedule is not None
+        or (eff_term is not None and isinstance(spec, LIRKernel))
+    ):
+        origin_status, origin_mismatches, origin_not_read_reason = (
+            _verify_c_against_origin(
+                c_source,
+                parsed,
+                lir_kernel=lir_kernel,
+                eff_schedule=eff_schedule,
+                eff_term=eff_term,
+            )
+        )
+        if origin_status == "refused":
+            mismatches.extend(origin_mismatches)
+        elif origin_status == "not read back":
+            return CReadbackReport(
+                name=name,
+                verdict="not read back",
+                evidence_label="not read back",
+                backend="lir-c99",
+                reason=origin_not_read_reason,
+                not_read_construct="origin_schedule_readback",
+                read_buffers=reads,
+                written_buffers=writes,
+                loop_vars=loop_vars,
+                reduction_ops=red_ops,
+                statement_count=stmt_count,
+                parsed=parsed,
+            )
 
     if mismatches:
         return CReadbackReport(

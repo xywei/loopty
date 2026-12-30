@@ -859,4 +859,15 @@ def certify(
     )
 
 
+def lean_proved_certificate(cert: Any) -> bool:
+    """Return True iff Lean actually executed and certified at least one step."""
+    ev = getattr(cert, "evidence", None)
+    if isinstance(ev, dict) and "lean" in ev:
+        return ev["lean"] == "Lean-proved"
+    steps = getattr(cert, "steps", None)
+    if steps is not None:
+        return bool(steps) and all(getattr(st, "certified", False) for st in steps)
+    return False
+
+
 # }}}

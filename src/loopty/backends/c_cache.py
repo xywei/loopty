@@ -281,18 +281,30 @@ def _canonical_c_source(c_source: str) -> str:
 
 
 def _find_compiler(explicit_cc: str | None = None) -> str:
+    if explicit_cc is not None:
+        cc_spec = str(explicit_cc).strip()
+        if not cc_spec:
+            raise ValueError(
+                "explicit_cc must be a non-empty C compiler path or executable name."
+            )
+        found = shutil.which(cc_spec)
+        if found is None:
+            raise FileNotFoundError(
+                f"Requested C compiler explicit_cc={explicit_cc!r} was not found "
+                "or is not executable."
+            )
+        return found
+
     env_loopty_cc = os.environ.get("LOOPTY_CC", "").strip()
     env_cc = os.environ.get("CC", "").strip()
     env_path = os.environ.get("PATH", "")
-    cache_key = (explicit_cc, env_loopty_cc, env_cc, env_path)
+    cache_key = (None, env_loopty_cc, env_cc, env_path)
     with _LOCK:
         cached = _COMPILER_PATH_CACHE.get(cache_key)
         if cached is not None:
             return cached
 
     candidates: list[str] = []
-    if explicit_cc:
-        candidates.append(explicit_cc)
     if env_loopty_cc:
         candidates.append(env_loopty_cc)
     if env_cc:
@@ -1029,7 +1041,7 @@ def compile_lir_c_cached(
     yet supported by :func:`~loopty.backends.lir_lower.lower_schedule_to_lir`
     so callers can transparently fall back to lazy ``LoopyBackend``.
     """
-    from loopty.backends.lir_lower import lower_schedule_to_lir
+    from loopty.backends.lir_lower import _lower_schedule_to_lir_with_cert
     from loopty.ir.lir import LIRKernel, emit_c, optimize_lir, verify_lir
 
     evidence: list[str] = []
@@ -1080,8 +1092,9 @@ def compile_lir_c_cached(
         from loopty.schedule.schedule import _SKIP_LOOPY_BUILDABLE_CTX
 
         _skip_tok = _SKIP_LOOPY_BUILDABLE_CTX.set(True)
+        lean_proved = False
         try:
-            lir_kernel = lower_schedule_to_lir(
+            lir_kernel, lean_proved = _lower_schedule_to_lir_with_cert(
                 target,
                 check_soundness=check_soundness,
                 checked_by_calls=False,
@@ -1131,7 +1144,7 @@ def compile_lir_c_cached(
             finally:
                 _SKIP_LOOPY_BUILDABLE_CTX.reset(_skip_tok2)
         evidence.append("ISL-decided")
-        if certify:
+        if certify and lean_proved:
             evidence.append("Lean-proved")
         term = target._term
         user_param_names = tuple(term.param_names)

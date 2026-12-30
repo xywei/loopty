@@ -27,7 +27,10 @@ from loopty.backends.lir_emitters import (
     emit_wasm_wat,
     validate_target_compatibility,
 )
-from loopty.backends.lir_lower import LIRScheduleSpec, lower_schedule_to_lir
+from loopty.backends.lir_lower import (
+    LIRScheduleSpec,
+    _lower_schedule_to_lir_with_cert,
+)
 from loopty.backends.protocol import WASM_CAPS
 from loopty.ir.lir import (
     AddressSpace,
@@ -370,7 +373,7 @@ def _prepare_kernel(
 
     # 1. Soundness-gated zero-loopy lowering (S2 check_basis + ISL proof_gate +
     #    optional L2 Lean Schedule.certify() + verify_lir).
-    lir_kernel = lower_schedule_to_lir(
+    lir_kernel, lean_proved = _lower_schedule_to_lir_with_cert(
         src_for_lower,
         check_soundness=True,
         checked_by_calls=False,
@@ -529,8 +532,9 @@ def _prepare_kernel(
         labels.append(FOREIGN_EVIDENCE_LABEL)
         s2_checked = False
         eff_certify = False
+        lean_proved = False
     else:
-        if eff_certify:
+        if eff_certify and lean_proved:
             labels.append("Lean-proved")
         if s2_checked and isl_refuted_cnt == 0:
             labels.append("ISL-decided")
@@ -538,6 +542,11 @@ def _prepare_kernel(
         if readback_label == "readback-checked":
             labels.append("readback-checked")
 
+    lean_label = (
+        "Lean-proved"
+        if (eff_certify and lean_proved)
+        else ("no-steps" if eff_certify else "not run")
+    )
     primary_src = wasm_c_source if target == "wasm" and wasm_c_source else emitted_c
     evidence = AOTKernelEvidence(
         name=lir_kernel.name,
@@ -558,8 +567,8 @@ def _prepare_kernel(
         isl_refuted_count=isl_refuted_cnt,
         isl_decided_facts=isl_decided_cnt,
         evidence_labels=tuple(labels),
-        lean_certified=True if eff_certify else None,
-        lean_evidence_label="Lean-proved" if eff_certify else "not run",
+        lean_certified=True if (eff_certify and lean_proved) else None,
+        lean_evidence_label=lean_label,
         readback_verdict=readback_verdict,
         readback_evidence_label=readback_label,
         readback_reason=readback_reason,

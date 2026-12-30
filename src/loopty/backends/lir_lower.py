@@ -69,8 +69,12 @@ def _check_schedule_soundness(
     strict_soundness: bool | None,
     minimum_proof: str | None,
     certify: bool,
-) -> None:
-    """Enforce S2 ``check_basis``, ``proof_gate``, and optional L2 ``certify()``."""
+) -> bool:
+    """Enforce S2 ``check_basis``, ``proof_gate``, and optional L2 ``certify()``.
+
+    Returns ``True`` iff ``certify=True`` and Lean actually executed and
+    certified at least one transformation step.
+    """
     from loopty.verify.decided import check_basis, known_facts
 
     basis = check_basis(
@@ -126,7 +130,10 @@ def _check_schedule_soundness(
                 f"(weakest={weakest}): {reason}"
             )
 
+    lean_proved = False
     if certify:
+        from loopty.schedule.certificate.certify import lean_proved_certificate
+
         if not hasattr(schedule, "certify") or not callable(schedule.certify):
             raise TypeError(
                 f"certify=True requires a Schedule with .certify(); "
@@ -145,9 +152,11 @@ def _check_schedule_soundness(
             raise RuntimeError(
                 f"L2 Lean certification did not certify every step: {details}"
             )
+        lean_proved = lean_proved_certificate(cert)
+    return lean_proved
 
 
-def lower_schedule_to_lir(
+def _lower_schedule_to_lir_with_cert(
     schedule: Any,
     *,
     check_soundness: bool = True,
@@ -155,34 +164,15 @@ def lower_schedule_to_lir(
     strict_soundness: bool | None = None,
     minimum_proof: str | None = None,
     certify: bool = False,
-) -> LIRKernel:
-    """Lower a checked :class:`~loopty.schedule.Schedule` to :class:`LIRKernel`.
-
-    Routes transformed polyhedral :class:`~loopty.schedule.Schedule` objects
-    directly through ``loopy -> LIRTarget``
-    (:func:`~loopty.backends.lir_target.compose.lower_loopy_to_lir`) so
-    ``substitute``, ``fuse(..., shift=...)``, ``split``, ``tile``,
-    ``interchange``, ``reorder``, ``skew``, ``window``/``contract``,
-    ``expand_reduction``, and ``tile_sums`` all receive exact ISL domain
-    guards, followed by :func:`~loopty.ir.lir.optimize_lir`.
-
-    Enforces the exact same soundness gates as the ``loopy`` backend:
-
-    1. S2 :func:`~loopty.verify.decided.check_basis` (honoring ``strict_soundness``,
-       ``Schedule.waive()``, and ambient ``waive()``).
-    2. :func:`~loopty.verify.proof_gate.proof_gate` (rejecting any refuted fact
-       or insufficient rewrite/derivation evidence).
-    3. Optional L2 :meth:`~loopty.schedule.Schedule.certify` all-size Lean 4
-       ``omega`` check when ``certify=True``.
-    4. Structural LIR verification via :func:`~loopty.ir.lir.verify_lir`.
-    """
+) -> tuple[LIRKernel, bool]:
+    """Lower ``schedule`` to :class:`LIRKernel` and report if Lean proved >= 1 step."""
     if isinstance(schedule, LIRKernel):
         errors = verify_lir(schedule)
         if errors:
             from loopty.backends.lir_emitters import LIRVerificationError
 
             raise LIRVerificationError(schedule.name, errors)
-        return schedule
+        return schedule, False
 
     # Unwrap unified LIR-backed Schedule (non-polyhedral @kernel(non_polyhedral=True)).
     lir_sched = getattr(schedule, "_lir_schedule", None)
@@ -195,10 +185,11 @@ def lower_schedule_to_lir(
             from loopty.backends.lir_emitters import LIRVerificationError
 
             raise LIRVerificationError(lir_kernel.name, errors)
-        return lir_kernel
+        return lir_kernel, False
 
+    lean_proved = False
     if check_soundness:
-        _check_schedule_soundness(
+        lean_proved = _check_schedule_soundness(
             schedule,
             checked_by_calls=checked_by_calls,
             strict_soundness=strict_soundness,
@@ -279,4 +270,44 @@ def lower_schedule_to_lir(
         from loopty.backends.lir_emitters import LIRVerificationError
 
         raise LIRVerificationError(lir_kernel.name, errors)
+    return lir_kernel, lean_proved
+
+
+def lower_schedule_to_lir(
+    schedule: Any,
+    *,
+    check_soundness: bool = True,
+    checked_by_calls: bool = False,
+    strict_soundness: bool | None = None,
+    minimum_proof: str | None = None,
+    certify: bool = False,
+) -> LIRKernel:
+    """Lower a checked :class:`~loopty.schedule.Schedule` to :class:`LIRKernel`.
+
+    Routes transformed polyhedral :class:`~loopty.schedule.Schedule` objects
+    directly through ``loopy -> LIRTarget``
+    (:func:`~loopty.backends.lir_target.compose.lower_loopy_to_lir`) so
+    ``substitute``, ``fuse(..., shift=...)``, ``split``, ``tile``,
+    ``interchange``, ``reorder``, ``skew``, ``window``/``contract``,
+    ``expand_reduction``, and ``tile_sums`` all receive exact ISL domain
+    guards, followed by :func:`~loopty.ir.lir.optimize_lir`.
+
+    Enforces the exact same soundness gates as the ``loopy`` backend:
+
+    1. S2 :func:`~loopty.verify.decided.check_basis` (honoring ``strict_soundness``,
+       ``Schedule.waive()``, and ambient ``waive()``).
+    2. :func:`~loopty.verify.proof_gate.proof_gate` (rejecting any refuted fact
+       or insufficient rewrite/derivation evidence).
+    3. Optional L2 :meth:`~loopty.schedule.Schedule.certify` all-size Lean 4
+       ``omega`` check when ``certify=True``.
+    4. Structural LIR verification via :func:`~loopty.ir.lir.verify_lir`.
+    """
+    lir_kernel, _lean_proved = _lower_schedule_to_lir_with_cert(
+        schedule,
+        check_soundness=check_soundness,
+        checked_by_calls=checked_by_calls,
+        strict_soundness=strict_soundness,
+        minimum_proof=minimum_proof,
+        certify=certify,
+    )
     return lir_kernel

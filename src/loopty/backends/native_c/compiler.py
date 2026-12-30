@@ -192,9 +192,12 @@ def find_c_compiler(
     env_vars: Sequence[str] = ("LOOPTY_CC", "CC"),
 ) -> str | None:
     """Locate a C99 compiler executable on the host, or return ``None``."""
+    if explicit is not None:
+        cc_spec = str(explicit).strip()
+        if not cc_spec:
+            return None
+        return shutil.which(cc_spec)
     candidates: list[str] = []
-    if explicit:
-        candidates.append(explicit)
     for env_key in env_vars:
         val = os.environ.get(env_key)
         if val:
