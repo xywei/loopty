@@ -314,17 +314,42 @@ LOOPY_CALL_WITH_INTEGER_TYPES(LOOPY_DEFINE_FLOOR_DIV_POS_B)
 #undef LOOPY_CALL_WITH_INTEGER_TYPES
 """
 
+#: Canonical overflow-checked heap-allocation helpers emitted by LIR C99.
+_HEAP_ALLOC_BLOCK = """
+#ifndef LOOPTY_HEAP_ALLOC_HELPERS_DEFINED
+#define LOOPTY_HEAP_ALLOC_HELPERS_DEFINED
+static inline size_t loopty_dim_to_size(int64_t dim) {
+    return dim > 0 ? (size_t)dim : (size_t)0;
+}
+static inline size_t loopty_checked_mul_size(size_t a, size_t b) {
+    if (a != (size_t)0 && b > (~(size_t)0) / a) {
+        abort();
+    }
+    return a * b;
+}
+static inline void *loopty_heap_alloc(size_t count, size_t elem_size) {
+    size_t nbytes = loopty_checked_mul_size(count, elem_size);
+    void *ptr = malloc(nbytes > (size_t)0 ? nbytes : (size_t)1);
+    if (ptr == NULL) {
+        abort();
+    }
+    return ptr;
+}
+#endif
+"""
+
 _BASES = {"float64": "double", "complex128": "double complex"}
 
 #: The library functions the reader knows, by name without the ``f`` of ``float``.
 _MATH = {
-    "acos", "acosh", "asin", "asinh", "atan", "atan2", "atanh", "ceil", "copysign",
-    "cos", "cosh", "erf", "erfc", "exp", "exp2", "expm1", "fabs", "floor", "fmax",
-    "fmin", "fmod", "hypot", "log", "log10", "log1p", "log2", "pow", "rint", "sin",
-    "sinh", "sqrt", "tan", "tanh", "trunc",
+    "acos", "acosh", "asin", "asinh", "atan", "atan2", "atanh", "cbrt", "ceil",
+    "copysign", "cos", "cosh", "erf", "erfc", "exp", "exp2", "expm1", "fabs",
+    "floor", "fma", "fmax", "fmin", "fmod", "hypot", "log", "log10", "log1p",
+    "log2", "pow", "rint", "sin", "sinh", "sqrt", "tan", "tanh", "trunc",
 }
 _COMPLEX_MATH = {"cabs", "carg", "cexp", "cimag", "clog", "conj", "creal", "csqrt"}
 _TWO = {"atan2", "copysign", "fmax", "fmin", "fmod", "hypot", "pow"}
+_THREE = {"fma"}
 
 
 def library(name: str) -> tuple[str, str, str] | None:
@@ -422,6 +447,13 @@ def _without_preprocessor(
         if _words(text[start:end]) == _words(_FLOOR_DIV_MACROS):
             text = _blank(text, start, end)
             known = {f"loopy_floor_div_pos_b_int{bits}" for bits in (32, 64)}
+    if allow_lir_syntax:
+        h_start = text.find("#ifndef LOOPTY_HEAP_ALLOC_HELPERS_DEFINED")
+        if h_start >= 0 and (h_end := text.find("#endif", h_start)) >= 0:
+            h_end += len("#endif")
+            if _words(text[h_start:h_end]) == _words(_HEAP_ALLOC_BLOCK):
+                text = _blank(text, h_start, h_end)
+                known.add("loopty_heap_alloc")
     off = [part in text for part in (_C99_OFF, _GCC_OFF)]
     for part in (_C99_OFF, _GCC_OFF):
         if (at := text.find(part)) >= 0:
@@ -458,6 +490,9 @@ class _Parser:
     allow_lir_syntax: bool = False
     #: What each name in scope stands for.
     scope: dict[str, Param | Table | Var] = field(default_factory=dict)
+    #: Verified LIR heap-allocation count temporaries and pending frees.
+    heap_counts: dict[str, Expr] = field(default_factory=dict)
+    pending_frees: list[str] = field(default_factory=list)
 
     # {{{ reading tokens
 
@@ -533,6 +568,8 @@ class _Parser:
         self.expect("{")
         local = tuple(self.locals())
         body = tuple(self.block())
+        if self.pending_frees:
+            raise self.fail(f"heap local {self.pending_frees[0]} is never freed")
         if self.at != len(self.tokens):
             raise self.fail(f"{self.peek()!r} after the function {name}")
         return Function(name, params, tuple(tables), local, body, off)
@@ -609,11 +646,61 @@ class _Parser:
             out.append(param)
         return tuple(out)
 
+    def _heap_size(self) -> Expr:
+        """Parse verified ``loopty_dim_to_size`` / ``loopty_checked_mul_size``."""
+        fn = self.name()
+        if fn == "loopty_dim_to_size":
+            self.expect("(")
+            expr = self.expression()
+            self.expect(")")
+            return convert(expr, "int64")
+        if fn == "loopty_checked_mul_size":
+            self.expect("(")
+            a = self._heap_size()
+            self.expect(",")
+            b = self._heap_size()
+            self.expect(")")
+            return binary("*", a, b)
+        raise self.fail(f"unexpected heap size helper {fn}")
+
     def locals(self) -> Iterator[Param]:
         """The declarations a function starts with. None has a first value."""
+        has_heap = self.allow_lir_syntax and "loopty_heap_alloc" in self.helpers
         while self.peek() in _TYPE_WORDS:
+            if has_heap and self.peek() == "const" and self.peek(1) == "size_t":
+                self.expect("const", "size_t")
+                cname = self.name()
+                self.expect("=")
+                self.heap_counts[cname] = self._heap_size()
+                self.expect(";")
+                continue
             mark = self.at
             kind, const = self.type()
+            if has_heap and not const and self.accept("*"):
+                self.accept("__restrict__") or self.accept("restrict")
+                name = self.name()
+                self.expect("=", "(")
+                cast_kind, _ = self.type()
+                self.expect("*", ")", "loopty_heap_alloc", "(")
+                if self.peek() in self.heap_counts:
+                    size = self.heap_counts[self.take().text]
+                else:
+                    if self.peek() == "(" and self.peek(1) == "size_t":
+                        self.expect("(", "size_t", ")")
+                    raw = self.expression()
+                    if not isinstance(raw, Num) or raw.type not in RANGES:
+                        raise self.fail(f"heap count of {name} is not a constant")
+                    size = Num("int64", raw.value)
+                self.expect(",", "sizeof", "(")
+                sizeof_kind, _ = self.type()
+                self.expect(")", ")", ";")
+                if cast_kind != kind or sizeof_kind != kind:
+                    raise self.fail(f"heap local {name} type mismatch")
+                local = Param(name, kind, size=size)
+                self.declare(name, local)
+                self.pending_frees.append(name)
+                yield local
+                continue
             name = self.name()
             if const:
                 # a loop of one iteration, which belongs to the statements
@@ -638,13 +725,26 @@ class _Parser:
         """The statements up to a closing brace."""
         out: list[Stmt] = []
         while not self.accept("}"):
+            if (
+                self.allow_lir_syntax
+                and self.pending_frees
+                and self.peek() == "free"
+                and self.peek(1) == "("
+            ):
+                self.expect("free", "(")
+                fname = self.name()
+                self.expect(")", ";")
+                if fname not in self.pending_frees:
+                    raise self.fail(f"unexpected free({fname})")
+                self.pending_frees.remove(fname)
+                continue
             if self.peek() in _TYPE_WORDS:
-                out.append(self.once())
+                out.extend(self.once())
                 break
             out.append(self.statement())
         return out
 
-    def once(self) -> Loop:
+    def once(self) -> list[Stmt]:
         """``T const v = e;`` and what follows: a loop of one iteration."""
         line = self.line
         kind, const = self.type()
@@ -655,9 +755,21 @@ class _Parser:
         value = self.expression()
         self.expect(";")
         self.declare(name, Var(kind, name))
-        body = tuple(self.block())
+        rest = self.block()
         del self.scope[name]
-        return Loop(name, kind, value, value, body, line)
+        if self.allow_lir_syntax:
+            # LIR emits `const T v = e;` without enclosing `{ ... }` braces;
+            # trailing statements that never reference `v` sit outside its 1-iter loop.
+            last_use = -1
+            for idx, st in enumerate(rest):
+                if _stmt_uses_var(st, name):
+                    last_use = idx
+            if last_use >= 0 and last_use + 1 < len(rest):
+                return [
+                    Loop(name, kind, value, value, tuple(rest[: last_use + 1]), line),
+                    *rest[last_use + 1 :],
+                ]
+        return [Loop(name, kind, value, value, tuple(rest), line)]
 
     def body(self) -> tuple[Stmt, ...]:
         return tuple(self.block()) if self.accept("{") else (self.statement(),)
@@ -854,7 +966,8 @@ class _Parser:
         if known is None:
             raise self.fail(f"the function {name}", line)
         plain, takes, gives = known
-        if len(args) != 1 + (plain in _TWO):
+        want_arity = 3 if plain in _THREE else (2 if plain in _TWO else 1)
+        if len(args) != want_arity:
             raise self.fail(f"{name} of {len(args)} arguments", line)
         return Call(gives, plain, tuple(convert(arg, takes) for arg in args))
 
@@ -881,6 +994,39 @@ class _Parser:
         return Op(kind, op, (lhs, rhs))
 
     # }}}
+
+
+def _stmt_uses_var(stmt: Stmt, name: str) -> bool:
+    """Return True if ``name`` appears anywhere inside ``stmt``."""
+
+    def _expr_uses(node: Expr | None) -> bool:
+        if node is None:
+            return False
+        if isinstance(node, Var):
+            return node.name == name
+        if isinstance(node, Read):
+            return node.name == name or _expr_uses(node.index)
+        if isinstance(node, Op | Call):
+            return any(_expr_uses(a) for a in node.args)
+        if isinstance(node, Cast):
+            return _expr_uses(node.arg)
+        if isinstance(node, Choice):
+            return (
+                _expr_uses(node.test)
+                or _expr_uses(node.then)
+                or _expr_uses(node.other)
+            )
+        return False
+
+    if isinstance(stmt, Assign):
+        return _expr_uses(stmt.target) or _expr_uses(stmt.value)
+    if isinstance(stmt, If):
+        return _expr_uses(stmt.test) or any(_stmt_uses_var(s, name) for s in stmt.body)
+    return (
+        _expr_uses(stmt.low)
+        or _expr_uses(stmt.high)
+        or any(_stmt_uses_var(s, name) for s in stmt.body)
+    )
 
 
 def _count(node: Expr, kind: str) -> Expr:

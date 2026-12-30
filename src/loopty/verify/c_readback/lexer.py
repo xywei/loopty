@@ -6,7 +6,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .types import CReadbackParseError
+from .types import CReadbackMismatch, CReadbackParseError
 
 # ---------------------------------------------------------------------------
 # Allowed Standard Includes, Math Functions & Named Refusals
@@ -43,16 +43,22 @@ _ALLOWED_MATH_CALLS: dict[str, tuple[str, int, str]] = {
     "llabs": ("abs", 1, "i64"),
     "sqrt": ("sqrt", 1, "f64"),
     "sqrtf": ("sqrt", 1, "f32"),
+    "cbrt": ("cbrt", 1, "f64"),
+    "cbrtf": ("cbrt", 1, "f32"),
     "exp": ("exp", 1, "f64"),
     "expf": ("exp", 1, "f32"),
     "exp2": ("exp2", 1, "f64"),
     "exp2f": ("exp2", 1, "f32"),
+    "expm1": ("expm1", 1, "f64"),
+    "expm1f": ("expm1", 1, "f32"),
     "log": ("log", 1, "f64"),
     "logf": ("log", 1, "f32"),
     "log2": ("log2", 1, "f64"),
     "log2f": ("log2", 1, "f32"),
     "log10": ("log10", 1, "f64"),
     "log10f": ("log10", 1, "f32"),
+    "log1p": ("log1p", 1, "f64"),
+    "log1pf": ("log1p", 1, "f32"),
     "sin": ("sin", 1, "f64"),
     "sinf": ("sin", 1, "f32"),
     "cos": ("cos", 1, "f64"),
@@ -73,10 +79,20 @@ _ALLOWED_MATH_CALLS: dict[str, tuple[str, int, str]] = {
     "coshf": ("cosh", 1, "f32"),
     "tanh": ("tanh", 1, "f64"),
     "tanhf": ("tanh", 1, "f32"),
+    "asinh": ("asinh", 1, "f64"),
+    "asinhf": ("asinh", 1, "f32"),
+    "acosh": ("acosh", 1, "f64"),
+    "acoshf": ("acosh", 1, "f32"),
+    "atanh": ("atanh", 1, "f64"),
+    "atanhf": ("atanh", 1, "f32"),
     "floor": ("floor", 1, "f64"),
     "floorf": ("floor", 1, "f32"),
     "ceil": ("ceil", 1, "f64"),
     "ceilf": ("ceil", 1, "f32"),
+    "rint": ("rint", 1, "f64"),
+    "rintf": ("rint", 1, "f32"),
+    "trunc": ("trunc", 1, "f64"),
+    "truncf": ("trunc", 1, "f32"),
     "erf": ("erf", 1, "f64"),
     "erff": ("erf", 1, "f32"),
     "erfc": ("erfc", 1, "f64"),
@@ -85,6 +101,12 @@ _ALLOWED_MATH_CALLS: dict[str, tuple[str, int, str]] = {
     "fminf": ("min", 2, "f32"),
     "fmax": ("max", 2, "f64"),
     "fmaxf": ("max", 2, "f32"),
+    "hypot": ("hypot", 2, "f64"),
+    "hypotf": ("hypot", 2, "f32"),
+    "copysign": ("copysign", 2, "f64"),
+    "copysignf": ("copysign", 2, "f32"),
+    "fma": ("fma", 3, "f64"),
+    "fmaf": ("fma", 3, "f32"),
     "pow": ("pow", 2, "f64"),
     "powf": ("pow", 2, "f32"),
     "fmod": ("fmod", 2, "f64"),
@@ -343,6 +365,125 @@ _TOKEN_RE = re.compile(
 )
 
 
+#: Canonical token sequence for Loopty's overflow-checked heap-alloc helpers
+#: guarded by ``#ifndef LOOPTY_HEAP_ALLOC_HELPERS_DEFINED``.
+_CANONICAL_HEAP_ALLOC_SOURCE = """
+static inline size_t loopty_dim_to_size(int64_t dim) {
+    return dim > 0 ? (size_t)dim : (size_t)0;
+}
+static inline size_t loopty_checked_mul_size(size_t a, size_t b) {
+    if (a != (size_t)0 && b > (~(size_t)0) / a) {
+        abort();
+    }
+    return a * b;
+}
+static inline void *loopty_heap_alloc(size_t count, size_t elem_size) {
+    size_t nbytes = loopty_checked_mul_size(count, elem_size);
+    void *ptr = malloc(nbytes > (size_t)0 ? nbytes : (size_t)1);
+    if (ptr == NULL) {
+        abort();
+    }
+    return ptr;
+}
+"""
+
+_CANONICAL_HEAP_ALLOC_TOKENS: tuple[str, ...] = ()
+
+
+def _canonical_heap_alloc_tokens() -> tuple[str, ...]:
+    global _CANONICAL_HEAP_ALLOC_TOKENS
+    if not _CANONICAL_HEAP_ALLOC_TOKENS:
+        _CANONICAL_HEAP_ALLOC_TOKENS = tuple(
+            m.group() for m in _TOKEN_RE.finditer(_CANONICAL_HEAP_ALLOC_SOURCE)
+        )
+    return _CANONICAL_HEAP_ALLOC_TOKENS
+
+
+def _consume_canonical_heap_helpers(
+    lines: list[str], start_idx: int, start_lineno: int
+) -> int:
+    """Verify and consume ``#ifndef LOOPTY_HEAP_ALLOC_HELPERS_DEFINED ... #endif``.
+
+    Returns the line index immediately after ``#endif``. Raises
+    :class:`CReadbackMismatch` if the helper body was tampered with, or
+    :class:`CReadbackParseError` if the guard structure is malformed.
+    """
+    n_lines = len(lines)
+    j = start_idx
+    if (
+        j >= n_lines
+        or lines[j].lstrip().strip() != "#define LOOPTY_HEAP_ALLOC_HELPERS_DEFINED"
+    ):
+        raise CReadbackParseError(
+            "conditional compilation (#ifndef)",
+            "malformed LOOPTY_HEAP_ALLOC_HELPERS_DEFINED guard",
+            start_lineno,
+        )
+    j += 1
+    body_lines: list[str] = []
+    found_endif = False
+    while j < n_lines:
+        stripped = lines[j].lstrip()
+        if stripped.startswith("#"):
+            if stripped.strip() == "#endif":
+                found_endif = True
+                j += 1
+                break
+            raise CReadbackParseError(
+                "conditional compilation (#ifndef)",
+                "unexpected preprocessor directive inside heap helper guard",
+                j + 1,
+            )
+        body_lines.append(lines[j])
+        j += 1
+    if not found_endif:
+        raise CReadbackParseError(
+            "conditional compilation (#ifndef)",
+            "unterminated LOOPTY_HEAP_ALLOC_HELPERS_DEFINED guard",
+            start_lineno,
+        )
+    body_text = "\n".join(body_lines)
+    # Strip comments before matching canonical tokens; reject strings/unknown chars.
+    found_tokens: list[str] = []
+    pos = 0
+    length = len(body_text)
+    while pos < length:
+        ch = body_text[pos]
+        if ch in " \t\r\n\f\v":
+            pos += 1
+            continue
+        if body_text.startswith("//", pos):
+            nl = body_text.find("\n", pos)
+            pos = length if nl == -1 else nl + 1
+            continue
+        if body_text.startswith("/*", pos):
+            end = body_text.find("*/", pos + 2)
+            if end == -1:
+                raise CReadbackParseError(
+                    "unterminated comment",
+                    "unterminated comment in helper",
+                    start_lineno,
+                )
+            pos = end + 2
+            continue
+        m = _TOKEN_RE.match(body_text, pos)
+        if m is None:
+            raise CReadbackMismatch(
+                "helper_tampered",
+                "heap allocation helpers do not match canonical definition",
+                start_lineno,
+            )
+        found_tokens.append(m.group())
+        pos = m.end()
+    if tuple(found_tokens) != _canonical_heap_alloc_tokens():
+        raise CReadbackMismatch(
+            "helper_tampered",
+            "heap allocation helpers do not match canonical definition",
+            start_lineno,
+        )
+    return j
+
+
 def _preprocess_and_lex(code: str) -> tuple[list[_Tok], bool]:
     """Strip allowed preprocessor directives/comments and tokenize C99 source.
 
@@ -399,6 +540,10 @@ def _preprocess_and_lex(code: str) -> tuple[list[_Tok], bool]:
                         "macros are not expanded by the C99 readback parser",
                         lineno,
                     )
+                if directive == "ifndef LOOPTY_HEAP_ALLOC_HELPERS_DEFINED":
+                    i = _consume_canonical_heap_helpers(lines, i, lineno)
+                    tokens.append(_Tok("MARKER", "heap_alloc_helpers", lineno))
+                    continue
                 if directive.startswith(
                     ("ifdef", "ifndef", "if", "elif", "else", "endif")
                 ):

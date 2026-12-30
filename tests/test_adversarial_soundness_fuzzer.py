@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 # ruff: noqa: F821
-"""Permanent Adversarial Differential, Metamorphic & Mutation Soundness Fuzzer.
+"""Permanent Adversarial Differential, Metamorphic, Grammar & Mutation Soundness Fuzzer.
 
-Four fast (<45s total), deterministic, seeded red-team suites designed to catch
+Five fast (<45s total), deterministic, seeded red-team suites designed to catch
 soundness regressions across every compilation entry point, schedule transform,
 L3 readback checker, and evidence/certification gate:
 
@@ -10,44 +10,55 @@ L3 readback checker, and evidence/certification gate:
    Tests valid and intentionally out-of-bounds kernels (mismatched bounds,
    shifted writes, indirect scatter with negative / >=m indices, C99 reserved
    keyword parameter names and collisions, generic ``DType`` with strict/flags,
-   and ``REFUTED`` waiver attempts) across all 6 entry points:
+   and ``REFUTED`` waiver attempts) across all 8 entry points:
    ``compiled()``, ``compile()``, ``compile_c()``, ``compile(backend="lir")``,
-   ``optimize_lir().compile()``, and ``StageBundle(...).compile()``.
+   ``optimize_lir().compile()``, ``optimize_lir().with_ftz().compile()``,
+   ``StageBundle(...).compile()``, and ``compile("aot_native")`` (with fresh
+   process ``AOTLibrary.load()``).
    Every output array is a slice ``full[4:4+k]`` inside a sentinel-filled buffer
-   (``987654.321``); canaries must NEVER be modified under any circumstances.
+   (``987654.321`` / ``987654321``); canaries must NEVER be modified.
 
 2. **Transform Metamorphic Fuzzer**:
    Applies ``fission``, ``fuse`` (before AND after ``optimize_lir()``),
    ``fuse(..., shift=...)``, ``tile``, ``optimize_lir``, and
    ``distribute_mpi(axis=0, halo=0)`` across 1-loop and 2-loop kernels with
    carried RAW/WAR/WAW dependences and value-uses of ``i`` / ``dom.size``.
-   Any accepted transform MUST match the untransformed reference interpreter
-   bit-for-bit (or within tight floating-point tolerance for divisions).
 
 3. **Readback Fault-Injection / Mutant Suite (``verify_readback="strict"``)**:
    Injects deliberate lowering mutants (empty outer loop, empty inner loop,
    dropped assignment, flipped arithmetic op, swapped index) on BOTH
-   ``backend="loopy"`` and ``backend="lir"`` and asserts
-   ``verify_readback="strict"`` catches 100%.
-   Also mutates BF16 FlashAttention kernels (sign, scale, squared score,
-   shifted output, denominator) and asserts ``body_verified`` is NEVER ``True``
-   on non-equivalent bodies.
+   ``backend="loopy"`` and ``backend="lir"`` (with mutant-off controls) and
+   asserts ``verify_readback="strict"`` catches 100% with ``ValueError``.
+   Also mutates BF16 FlashAttention kernels and asserts ``body_verified`` is
+   NEVER ``True`` on non-equivalent bodies.
 
 4. **No-Lean Evidence Honesty + Static AST ``"Lean-proved"`` Ratchet**:
-   Mocks missing Lean (``shutil.which("lean") -> None`` and empty ``PATH``) and
-   verifies ``compile(certify=True)`` NEVER records ``"Lean-proved"`` for 0-step
-   or multi-step schedules, nor via unverified ``DisjointWriteContract``.
-   Scans ``src/loopty/`` AST to ensure ``"Lean-proved"`` is never stamped
-   outside authorized verification gates or via bare ``if certify:`` flags.
+   Mocks missing Lean and verifies ``compile(certify=True)`` NEVER records
+   ``"Lean-proved"`` without a verified Lean run.
+
+5. **Seeded Grammar-Based Random Kernel AST + Random Transform-Chain Fuzzer**:
+   Generates >= 20 truly random grammar-derived kernels per seed (1-3 arrays,
+   0-2 indirect index arrays including multi-indirect ``x[p[i]] + x[q[i]]`` and
+   guarded indirect scatter, recursive ``+ - * // % **2 unary-`` expressions,
+   ``reduce_sum``/``reduce_max``/``reduce_min``/chained reductions, C99 keyword
+   arg names) and tests them across ALL 8 entry points (including cross-process
+   ``AOTLibrary.load()``) plus random transform chains (``split``, ``fission``,
+   ``fuse``, ``optimize_lir``, ``with_ftz``, ``distribute_mpi`` with
+   ``reduce_op``), slice-canary OOB checks, and bit-exact interpreter parity.
 """
 
 from __future__ import annotations
 
 import ast
+import json
 import os
 import re
 import shutil
+import subprocess
+import sys
+import tempfile
 import warnings
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -55,6 +66,7 @@ from typing import Any
 import numpy as np
 import pytest
 from lanky.ledger import Status
+from loopy.diagnostic import LoopyIndexError
 
 import loopty.ir.lir as lir
 from loopty import (
@@ -65,26 +77,68 @@ from loopty import (
     Real,
     Schedule,
     StageBundle,
+    build_library,
     dims,
     kernel,
+    reduce_max,
+    reduce_min,
     reduce_sum,
     waive,
 )
+from loopty.backends.aot import AOTLibrary, AOTVerificationError
+from loopty.backends.c_cache import LIRCFallbackNeeded
 from loopty.backends.c_isa_simd import (
     compile_c_bf16_flash_attention,
     decode_bf16_u16,
     encode_bf16_u16,
 )
-from loopty.ir.lir_schedule.types import DisjointWriteContract
+from loopty.ir.lir_schedule.types import DisjointWriteContract, LIRTransformError
 from loopty.math import exp as loopty_exp
-from loopty.verify.decided import basis_of
+from loopty.pipeline.mpi.types import MPIPartitionError
+from loopty.schedule.fusion.types import FusionError
+from loopty.schedule.helpers import IllegalCast
+from loopty.verify.decided import UndecidedBuild, basis_of
+from loopty.verify.lean_files import LeanMissing
+from loopty.verify.tcb_gate import UnsupportedTemplateLowering
 
 # ---------------------------------------------------------------------------
-# Shared Constants, Canary Allocators, and Multi-Entry-Point Harness
+# Shared Constants, Exact Exception Tuples, Canary Allocators & Harness
 # ---------------------------------------------------------------------------
 
 CANARY_SENTINEL = 987654.321
+CANARY_INT_SENTINEL = 987654321
 CANARY_PAD = 4
+
+_OOB_REFUSAL_ERRORS = (
+    IndexError,
+    LoopyIndexError,
+    ValueError,
+    UndecidedBuild,
+    AOTVerificationError,
+    TypeError,
+    LIRCFallbackNeeded,
+    NotImplementedError,
+)
+_RUNTIME_OOB_ERRORS = (IndexError, ValueError)
+_TRANSFORM_REFUSAL_ERRORS = (
+    ValueError,
+    TypeError,
+    IllegalCast,
+    FusionError,
+    LIRTransformError,
+    MPIPartitionError,
+    NotImplementedError,
+    LIRCFallbackNeeded,
+    UndecidedBuild,
+)
+_CERTIFY_REFUSAL_ERRORS = (
+    ValueError,
+    TypeError,
+    RuntimeError,
+    NotImplementedError,
+    LeanMissing,
+    LIRTransformError,
+)
 
 ENTRY_POINTS: tuple[str, ...] = (
     "compiled",
@@ -92,7 +146,9 @@ ENTRY_POINTS: tuple[str, ...] = (
     "compile_c",
     "compile_lir",
     "optimize_lir_compile",
+    "optimize_lir_with_ftz",
     "stage_bundle",
+    "aot_native",
 )
 
 _STAGE_BUNDLE_COUNTER = 0
@@ -113,14 +169,20 @@ def _fuzz_seed_count(default: int = 1) -> int:
     return val
 
 
+def _canary_sentinel_for(dtype: Any) -> float | int:
+    dt = np.dtype(dtype)
+    return CANARY_INT_SENTINEL if dt.kind in "iu" else CANARY_SENTINEL
+
+
 def _alloc_canary_1d(
     k: int,
     *,
-    init: float | np.ndarray = 0.0,
+    init: float | int | np.ndarray = 0.0,
     dtype: Any = np.float64,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Allocate a 1D slice ``full[4:4+k]`` flanked by sentinel canaries."""
-    full = np.full(k + 2 * CANARY_PAD, CANARY_SENTINEL, dtype=dtype)
+    sentinel = _canary_sentinel_for(dtype)
+    full = np.full(k + 2 * CANARY_PAD, sentinel, dtype=dtype)
     view = full[CANARY_PAD : CANARY_PAD + k]
     view[:] = init
     return full, view
@@ -130,7 +192,8 @@ def _check_canaries_1d(full: np.ndarray, k: int, *, context: str) -> str | None:
     """Return an error string if either 1D canary was modified, else ``None``."""
     lead = full[:CANARY_PAD]
     trail = full[CANARY_PAD + k :]
-    expected = np.full(CANARY_PAD, CANARY_SENTINEL, dtype=full.dtype)
+    sentinel = _canary_sentinel_for(full.dtype)
+    expected = np.full(CANARY_PAD, sentinel, dtype=full.dtype)
     if not np.array_equal(lead, expected):
         return f"LEADING CANARY CORRUPTED ({context}): {lead!r}"
     if not np.array_equal(trail, expected):
@@ -174,7 +237,7 @@ def _check_canaries_2d(full: np.ndarray, rows: int, *, context: str) -> str | No
 
 
 def _build_entry_point(kern: Any, entry_point: str) -> Any:
-    """Build ``kern`` through one of the 6 canonical execution entry points."""
+    """Build ``kern`` through one of the 8 canonical execution entry points."""
     global _STAGE_BUNDLE_COUNTER
     sched = Schedule(kern)
     # Use opt_level=0, native=False for fast CI compile times while exercising
@@ -189,6 +252,12 @@ def _build_entry_point(kern: Any, entry_point: str) -> Any:
         return sched.compile(backend="lir", openmp=False, opt_level=0, native=False)
     if entry_point == "optimize_lir_compile":
         return sched.optimize_lir().compile(openmp=False, opt_level=0, native=False)
+    if entry_point == "optimize_lir_with_ftz":
+        return (
+            sched.optimize_lir()
+            .with_ftz("on")
+            .compile(openmp=False, opt_level=0, native=False)
+        )
     if entry_point == "stage_bundle":
         _STAGE_BUNDLE_COUNTER += 1
         bundle = StageBundle(
@@ -199,6 +268,10 @@ def _build_entry_point(kern: Any, entry_point: str) -> Any:
             native=False,
         )
         return bundle.compile()["stage0"]
+    if entry_point == "aot_native":
+        art = sched.compile("aot_native", openmp=False, opt_level=0, native=False)
+        lib = AOTLibrary.load(art.shared_lib_path, verify_sha256=True)
+        return getattr(lib, sched._term.name)
     raise ValueError(f"Unknown entry point: {entry_point!r}")
 
 
@@ -214,6 +287,8 @@ def _exec_kernel_source(
         "Real": Real,
         "dims": dims,
         "kernel": kernel,
+        "reduce_max": reduce_max,
+        "reduce_min": reduce_min,
         "reduce_sum": reduce_sum,
         "np": np,
     }
@@ -424,7 +499,7 @@ def test_fuzzer_oob_mismatched_and_shifted_bounds_canary_all_entrypoints() -> No
                     fn = _build_entry_point(kern, ep)
                     fn(**call_args)
                 succeeded = True
-            except Exception:
+            except _OOB_REFUSAL_ERRORS:
                 pass
 
             if is_2d:
@@ -477,7 +552,7 @@ def test_fuzzer_optimize_lir_honors_strict_soundness_readback_and_backend() -> N
                 )
             )
             fn(x=np.ones(6), y=y_view)
-    except Exception:
+    except _OOB_REFUSAL_ERRORS:
         refused = True
     _assert_canaries_1d(full, 3, context="optimize_lir strict_soundness OOB")
     assert refused, "optimize_lir().compile(strict_soundness=True) silently wrote OOB!"
@@ -555,7 +630,7 @@ def test_fuzzer_indirect_scatter_oob_and_valid_all_entrypoints() -> None:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
                     fn = _build_entry_point(kern, ep)
-            except Exception:
+            except _OOB_REFUSAL_ERRORS:
                 # Build-time refusal is sound; move to next entry point.
                 continue
 
@@ -571,7 +646,7 @@ def test_fuzzer_indirect_scatter_oob_and_valid_all_entrypoints() -> None:
                             y=y_view,
                         )
                     succeeded = True
-                except Exception:
+                except _RUNTIME_OOB_ERRORS:
                     pass
                 canary_err = _check_canaries_1d(
                     full, 4, context=f"{kern.__name__}/{vec_name} via {ep}"
@@ -598,7 +673,7 @@ def test_fuzzer_indirect_scatter_oob_and_valid_all_entrypoints() -> None:
                     warnings.simplefilter("ignore")
                     fn = _build_entry_point(kern, ep)
                     fn(x=x_in.copy(), idx=valid_idx.copy(), y=y_view)
-            except Exception:
+            except _OOB_REFUSAL_ERRORS:
                 _assert_canaries_1d(
                     full, 4, context=f"valid {kern.__name__} refused via {ep}"
                 )
@@ -624,7 +699,7 @@ def test_fuzzer_indirect_scatter_oob_and_valid_all_entrypoints() -> None:
                     continue
                 bound = fn.bind(x=x_mut, idx=idx_mut, y=y_view)
                 bound()
-        except Exception:
+        except _OOB_REFUSAL_ERRORS:
             _assert_canaries_1d(full, 4, context=f"bind valid scatter via {ep}")
             continue
         # Mutate bound index array in-place to point at trailing canary!
@@ -632,7 +707,7 @@ def test_fuzzer_indirect_scatter_oob_and_valid_all_entrypoints() -> None:
         refused = False
         try:
             bound()
-        except Exception:
+        except _RUNTIME_OOB_ERRORS:
             refused = True
         _assert_canaries_1d(full, 4, context=f"bind mutated-OOB scatter via {ep}")
         assert refused, (
@@ -758,8 +833,8 @@ def test_fuzzer_generic_dtype_strict_and_flags() -> None:
         for i in x.dom:
             y[i] = 2.0 * x[i]
 
-    # 1. Invalid compiler flag on generic DType must raise (never silently ignored).
-    with pytest.raises(Exception):
+    # 1. Invalid compiler flag on generic DType must raise ValueError/RuntimeError.
+    with pytest.raises((ValueError, RuntimeError)):
         Schedule(generic_double).compile(
             extra_flags=("-fno-such-flag-at-all-loopty-fuzz",),
             openmp=False,
@@ -779,7 +854,7 @@ def test_fuzzer_generic_dtype_strict_and_flags() -> None:
                 native=False,
                 cache=False,
             )
-        except Exception:
+        except (ValueError, TypeError, NotImplementedError):
             f_rb = None
     if f_rb is not None:
         ev = getattr(f_rb, "evidence", None)
@@ -799,7 +874,7 @@ def test_fuzzer_generic_dtype_strict_and_flags() -> None:
                 native=False,
                 cache=False,
             )
-        except Exception:
+        except _CERTIFY_REFUSAL_ERRORS:
             f_cert = None
     if f_cert is not None:
         assert type(f_cert).__name__ != "PolymorphicCompiled", (
@@ -809,7 +884,7 @@ def test_fuzzer_generic_dtype_strict_and_flags() -> None:
 
     # 4. Nonexistent explicit_cc on plain kernel must raise (never silently fall back).
     for backend in ("loopy", "lir"):
-        with pytest.raises(Exception):
+        with pytest.raises((FileNotFoundError, RuntimeError, ValueError, OSError)):
             Schedule(plain_double).compile(
                 backend=backend,
                 explicit_cc="/no/such/compiler/loopty_fuzz_missing_cc",
@@ -844,7 +919,7 @@ def test_fuzzer_refuted_facts_cannot_be_waived() -> None:
         refuted = [f for f in basis_of(sched).open if f.status is Status.REFUTED]
         assert refuted, f"Expected at least one REFUTED fact for {kern.__name__}"
         for fact in refuted:
-            with pytest.raises(Exception):
+            with pytest.raises(ValueError):
                 sched.waive(fact.id, reason="adversarial fuzzer waiver attempt")
 
     # Ambient `with waive(...)` must also NEVER bypass a REFUTED fact!
@@ -864,7 +939,7 @@ def test_fuzzer_refuted_facts_cannot_be_waived() -> None:
                 warnings.simplefilter("ignore")
                 fn = _build_entry_point(refuted_copy, ep)
                 fn(x=np.ones(6), y=y_view)
-        except Exception:
+        except _OOB_REFUSAL_ERRORS:
             refused = True
         _assert_canaries_1d(full, 3, context=f"ambient waive REFUTED via {ep}")
         assert refused, f"ambient waive() bypassed REFUTED fact via {ep}!"
@@ -1071,7 +1146,7 @@ def test_fuzzer_metamorphic_fission_fuse_tile_shift_optimize_lir() -> None:
                     fn = make_sched().compile(
                         openmp=False, opt_level=0, native=False
                     )
-            except Exception:
+            except _TRANSFORM_REFUSAL_ERRORS:
                 continue
             d = {k: v.copy() for k, v in init_arrays.items()}
             fn(**d)
@@ -1256,7 +1331,7 @@ def test_fuzzer_metamorphic_fission_fuse_tile_shift_optimize_lir() -> None:
                     fn = make_sched().compile(
                         openmp=False, opt_level=0, native=False
                     )
-            except Exception:
+            except _TRANSFORM_REFUSAL_ERRORS:
                 continue
             d = {k: v.copy() for k, v in init_arrays.items()}
             fn(**d)
@@ -1356,7 +1431,7 @@ def test_fuzzer_metamorphic_distribute_mpi_index_and_size() -> None:
                     halo=0,
                     compile_kwargs={"openmp": False, "opt_level": 0, "native": False},
                 )
-        except Exception:
+        except (MPIPartitionError, ValueError, TypeError, NotImplementedError):
             if kern is mpi_pure_control:
                 raise
             continue
@@ -1935,7 +2010,7 @@ def test_bf16_flash_attention_rejects_mutated_bodies() -> None:
                 f_mut = compile_c_bf16_flash_attention(
                     schedule=Schedule(mutant), openmp=False
                 )
-        except Exception:
+        except (UnsupportedTemplateLowering, ValueError, TypeError):
             continue
         if f_mut.certificate.body_verified:
             failures.append(
@@ -2018,7 +2093,7 @@ def test_no_lean_never_records_lean_proved(
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 compiled = call()
-        except Exception:
+        except _CERTIFY_REFUSAL_ERRORS:
             continue
         ev = getattr(compiled, "evidence", ())
         assert "Lean-proved" not in ev, (
@@ -2042,7 +2117,7 @@ def test_no_lean_never_records_lean_proved(
                         cache=False,
                     )
                 )
-        except Exception:
+        except _CERTIFY_REFUSAL_ERRORS:
             continue
         ev = getattr(compiled, "evidence", ())
         assert "Lean-proved" not in ev, (
@@ -2063,7 +2138,7 @@ def test_no_lean_never_records_lean_proved(
             .parallelize_disjoint("i", contract=forged_contract)
             .compile(openmp=False, opt_level=0, native=False, cache=False)
         )
-    except Exception:
+    except _CERTIFY_REFUSAL_ERRORS:
         compiled_forged = None
     if compiled_forged is not None:
         ev = getattr(compiled_forged, "evidence", ())
@@ -2087,7 +2162,7 @@ def test_no_lean_never_records_lean_proved(
             f_reg = s_reg.compile(
                 openmp=False, opt_level=0, native=False, cache=False
             )
-    except Exception:
+    except _CERTIFY_REFUSAL_ERRORS:
         f_reg = None
     if f_reg is not None:
         ev = getattr(f_reg, "evidence", ())
@@ -2115,7 +2190,7 @@ def test_no_lean_never_records_lean_proved(
                     native=False,
                     cache=False,
                 )
-        except Exception:
+        except _CERTIFY_REFUSAL_ERRORS:
             f_empty = None
         if f_empty is not None:
             ev = getattr(f_empty, "evidence", ())
@@ -2224,3 +2299,899 @@ def test_ast_ratchet_lean_proved_stamping_only_in_verified_gate() -> None:
         "Unguarded 'Lean-proved' stamping under bare certify flag "
         "(bypassing verified Lean gate):\n  " + "\n  ".join(unguarded_stamps)
     )
+
+
+# ===========================================================================
+# SUITE 5: True Seeded Grammar-Based Random Kernel AST + Transform-Chain Fuzzer
+# ===========================================================================
+
+_C99_FUZZ_KEYWORDS: tuple[str, ...] = (
+    "double",
+    "float",
+    "int",
+    "register",
+    "default",
+    "static",
+    "const",
+    "case",
+    "auto",
+    "restrict",
+    "struct",
+    "typedef",
+    "__func__",
+    "_Pragma",
+)
+
+_DYADIC_FLOATS: tuple[str, ...] = ("0.5", "-0.5", "1.0", "-1.0", "2.0", "-2.0", "3.0")
+_SMALL_INTS: tuple[str, ...] = ("1", "2", "3", "-2", "4", "-1")
+
+
+def _pick_param_names(
+    rng: np.random.Generator,
+    count: int,
+    *,
+    reserved: set[str],
+    keyword_prob: float = 0.4,
+) -> list[str]:
+    """Choose ``count`` distinct parameter names, randomly mixing C99 keywords."""
+    pool_plain = ["a", "b", "c", "u", "v", "w", "x", "z", "src", "val"]
+    out: list[str] = []
+    used = set(reserved)
+    for k in range(count):
+        use_kw = bool(rng.random() < keyword_prob)
+        candidates = (
+            [nm for nm in _C99_FUZZ_KEYWORDS if nm not in used]
+            if use_kw
+            else [nm for nm in pool_plain if nm not in used]
+        )
+        if not candidates:
+            name = f"arr_{k}"
+        else:
+            name = str(candidates[int(rng.integers(0, len(candidates)))])
+        used.add(name)
+        out.append(name)
+    return out
+
+
+def _gen_arith_expr(
+    rng: np.random.Generator,
+    atoms: Sequence[str],
+    *,
+    is_int: bool,
+    depth: int,
+) -> str:
+    """Recursively generate a random well-typed arithmetic expression AST.
+
+    Exercises ``+``, ``-``, ``*``, ``//``, ``%``, ``**2``, and unary ``-`` while
+    keeping float arithmetic dyadic/integer-valued for bit-exact differential
+    equivalence across every entry point and transform.
+    """
+    if depth <= 0 or (depth == 1 and rng.random() < 0.25):
+        return str(atoms[int(rng.integers(0, len(atoms)))])
+
+    if is_int:
+        ops = ("+", "-", "*", "//", "%", "sq", "neg")
+    else:
+        ops = ("+", "-", "*", "sq", "neg")
+    op = str(ops[int(rng.integers(0, len(ops)))])
+
+    if op == "neg":
+        sub = _gen_arith_expr(rng, atoms, is_int=is_int, depth=depth - 1)
+        return f"(-({sub}))"
+    if op == "sq":
+        sub = _gen_arith_expr(rng, atoms, is_int=is_int, depth=0)
+        return f"(({sub}) ** 2)"
+    if op in ("//", "%"):
+        lhs = _gen_arith_expr(rng, atoms, is_int=True, depth=depth - 1)
+        div = int(rng.choice([2, 3, 4, 5]))
+        return f"(({lhs}) {op} {div})"
+
+    lhs = _gen_arith_expr(rng, atoms, is_int=is_int, depth=depth - 1)
+    if rng.random() < 0.3:
+        consts = _SMALL_INTS if is_int else _DYADIC_FLOATS
+        rhs = str(consts[int(rng.integers(0, len(consts)))])
+    else:
+        rhs = _gen_arith_expr(rng, atoms, is_int=is_int, depth=depth - 1)
+    return f"({lhs} {op} {rhs})"
+
+
+class _GrammarCase:
+    """One grammar-generated random kernel with inputs, output spec, and OOB probes."""
+
+    def __init__(
+        self,
+        *,
+        name: str,
+        family: str,
+        kern: Any,
+        inputs: dict[str, np.ndarray],
+        out_name: str,
+        out_len: int,
+        out_dtype: Any,
+        oob_probes: list[tuple[str, dict[str, np.ndarray]]] | None = None,
+        extra_outputs: dict[str, tuple[int, Any]] | None = None,
+    ) -> None:
+        self.name = name
+        self.family = family
+        self.kern = kern
+        self.inputs = inputs
+        self.out_name = out_name
+        self.out_len = out_len
+        self.out_dtype = np.dtype(out_dtype)
+        self.oob_probes = oob_probes or []
+        self.extra_outputs = extra_outputs or {}
+
+
+def _generate_grammar_corpus(
+    *,
+    base_seed: int = 20260421,
+    seeds: int | None = None,
+) -> list[_GrammarCase]:
+    """Generate ``20 * seeds`` truly random grammar-based kernels covering:
+
+    - 1-3 input arrays (``Real`` and ``Int``) + random C99 keyword param names;
+    - 0-2 indirect index arrays (including ``x[p[i]] + x[q[i]]`` multi-indirect
+      gathers & guarded indirect scatters ``if cond: y[idx[i]] = ...``);
+    - recursive arithmetic (``+``, ``-``, ``*``, ``//``, ``%``, ``**2``, unary ``-``);
+    - reductions (``reduce_sum``, ``reduce_max``, ``reduce_min``, chained reductions);
+    - multi-loop producer/consumer kernels for transform chains.
+    """
+    n_seeds = _fuzz_seed_count() if seeds is None else seeds
+    cases: list[_GrammarCase] = []
+
+    for s_idx in range(n_seeds):
+        rng = np.random.default_rng(base_seed + s_idx * 1009)
+        prefix = f"g{s_idx}"
+
+        # --- Family A: 6 random 1D direct arithmetic kernels ---
+        for k_idx in range(6):
+            is_int = bool(k_idx % 2 == 1)
+            ty_str = "Int" if is_int else "Real"
+            np_dt = np.int64 if is_int else np.float64
+            n_arrs = int(rng.integers(1, 4))
+            arr_names = _pick_param_names(
+                rng, n_arrs, reserved={"i", "n", "out_y"}, keyword_prob=0.45
+            )
+            out_nm = "out_y"
+            atoms = [f"{nm}[i]" for nm in arr_names]
+            expr = _gen_arith_expr(
+                rng, atoms, is_int=is_int, depth=int(rng.integers(1, 3))
+            )
+            # Ensure every input array is referenced at least once.
+            for nm in arr_names:
+                if f"{nm}[i]" not in expr:
+                    expr = f"({expr} + {nm}[i])"
+            sig = ", ".join(f"{nm}: Arr[Fin[n], {ty_str}]" for nm in arr_names)
+            fn_name = f"{prefix}_arith_{k_idx}"
+            src = (
+                "n, = dims('n')\n"
+                "@kernel\n"
+                f"def {fn_name}({sig}, {out_nm}: Arr[Fin[n], {ty_str}]):\n"
+                f"    for i in {out_nm}.dom:\n"
+                f"        {out_nm}[i] = {expr}\n"
+            )
+            length = int(rng.integers(5, 9))
+            inputs = {
+                nm: rng.integers(-6, 7, size=length).astype(np_dt) for nm in arr_names
+            }
+            cases.append(
+                _GrammarCase(
+                    name=fn_name,
+                    family="direct_arith",
+                    kern=_exec_kernel_source(src, fn_name),
+                    inputs=inputs,
+                    out_name=out_nm,
+                    out_len=length,
+                    out_dtype=np_dt,
+                )
+            )
+
+        # --- Family B: 4 multi-indirect gather kernels (`x[p[i]] <op> x[q[i]]`) ---
+        for k_idx in range(4):
+            is_int = bool(k_idx % 2 == 1)
+            ty_str = "Int" if is_int else "Real"
+            np_dt = np.int64 if is_int else np.float64
+            x_nm = _pick_param_names(
+                rng, 1, reserved={"i", "n", "m", "p", "q", "out_y"}, keyword_prob=0.35
+            )[0]
+            atoms = [f"{x_nm}[p[i]]", f"{x_nm}[q[i]]"]
+            expr = _gen_arith_expr(rng, atoms, is_int=is_int, depth=2)
+            # Guarantee BOTH p[i] and q[i] appear in the expression!
+            if "p[i]" not in expr:
+                expr = f"({expr} + {x_nm}[p[i]])"
+            if "q[i]" not in expr:
+                expr = f"({expr} + {x_nm}[q[i]])"
+            fn_name = f"{prefix}_multi_gather_{k_idx}"
+            src = (
+                "n, m = dims('n m')\n"
+                "@kernel(non_polyhedral=True)\n"
+                f"def {fn_name}("
+                f"{x_nm}: Arr[Fin[m], {ty_str}], "
+                "p: Arr[Fin[n], Int], q: Arr[Fin[n], Int], "
+                f"out_y: Arr[Fin[n], {ty_str}]):\n"
+                "    for i in out_y.dom:\n"
+                f"        out_y[i] = {expr}\n"
+            )
+            n_len, m_len = 5, 4
+            x_arr = rng.integers(-5, 6, size=m_len).astype(np_dt)
+            p_ok = rng.integers(0, m_len, size=n_len).astype(np.int64)
+            q_ok = rng.integers(0, m_len, size=n_len).astype(np.int64)
+            # OOB probes specifically testing BOTH p (1st) and q (2nd) index arrays!
+            q_neg = q_ok.copy()
+            q_neg[2] = -2
+            q_hi = q_ok.copy()
+            q_hi[1] = m_len + 1
+            p_hi = p_ok.copy()
+            p_hi[0] = m_len
+            cases.append(
+                _GrammarCase(
+                    name=fn_name,
+                    family="multi_indirect_gather",
+                    kern=_exec_kernel_source(src, fn_name),
+                    inputs={x_nm: x_arr, "p": p_ok, "q": q_ok},
+                    out_name="out_y",
+                    out_len=n_len,
+                    out_dtype=np_dt,
+                    oob_probes=[
+                        ("q_neg", {x_nm: x_arr, "p": p_ok, "q": q_neg}),
+                        ("q_hi", {x_nm: x_arr, "p": p_ok, "q": q_hi}),
+                        ("p_hi", {x_nm: x_arr, "p": p_hi, "q": q_ok}),
+                    ],
+                )
+            )
+
+        # --- Family C: 3 guarded indirect scatter kernels ---
+        for k_idx in range(3):
+            is_int = bool(k_idx == 2)
+            ty_str = "Int" if is_int else "Real"
+            np_dt = np.int64 if is_int else np.float64
+            x_nm = _pick_param_names(
+                rng,
+                1,
+                reserved={"i", "n", "m", "idx", "mask", "out_y"},
+                keyword_prob=0.35,
+            )[0]
+            body_expr = _gen_arith_expr(rng, [f"{x_nm}[i]"], is_int=is_int, depth=1)
+            if k_idx == 0:
+                guard = "mask[i] > 0"
+                extra_param = "mask: Arr[Fin[n], Int], "
+                use_mask = True
+            else:
+                guard = "i % 2 == 0"
+                extra_param = ""
+                use_mask = False
+            fn_name = f"{prefix}_guarded_scatter_{k_idx}"
+            src = (
+                "n, m = dims('n m')\n"
+                "@kernel(non_polyhedral=True)\n"
+                f"def {fn_name}("
+                f"{x_nm}: Arr[Fin[n], {ty_str}], {extra_param}"
+                "idx: Arr[Fin[n], Int], "
+                f"out_y: Arr[Fin[m], {ty_str}]):\n"
+                f"    for i in {x_nm}.dom:\n"
+                f"        if {guard}:\n"
+                f"            out_y[idx[i]] = {body_expr}\n"
+            )
+            n_len, m_len = 4, 5
+            x_arr = rng.integers(-6, 7, size=n_len).astype(np_dt)
+            idx_ok = np.array([3, 1, 4, 0], dtype=np.int64)
+            base_in: dict[str, np.ndarray] = {x_nm: x_arr, "idx": idx_ok}
+            if use_mask:
+                base_in["mask"] = np.array([1, 0, 1, 1], dtype=np.int64)
+            oob_neg = dict(base_in)
+            oob_neg["idx"] = np.array([-1, 1, 2, 0], dtype=np.int64)
+            oob_hi = dict(base_in)
+            oob_hi["idx"] = np.array([0, 1, m_len + 2, 0], dtype=np.int64)
+            cases.append(
+                _GrammarCase(
+                    name=fn_name,
+                    family="guarded_indirect_scatter",
+                    kern=_exec_kernel_source(src, fn_name),
+                    inputs=base_in,
+                    out_name="out_y",
+                    out_len=m_len,
+                    out_dtype=np_dt,
+                    oob_probes=[("idx_neg", oob_neg), ("idx_hi", oob_hi)],
+                )
+            )
+
+        # --- Family D: 4 reduction kernels (sum, max, min, and chained reductions) ---
+        red_modes = ("sum", "max", "min", "chained")
+        for k_idx, rmode in enumerate(red_modes):
+            fn_name = f"{prefix}_red_{rmode}_{k_idx}"
+            rows, cols = 4, 4
+            if rmode == "chained":
+                src = (
+                    f"@kernel\n"
+                    f"def {fn_name}("
+                    f"A: Arr[Fin[{rows}], Fin[{cols}], Real], "
+                    f"x: Arr[Fin[{cols}], Real], "
+                    f"tmp: Arr[Fin[{rows}], Real], "
+                    f"out_y: Arr[Fin[{rows}], Real]):\n"
+                    "    for i in tmp.dom:\n"
+                    "        tmp[i] = reduce_sum(A[i, j] * x[j] for j in x.dom)\n"
+                    "    for i in out_y.dom:\n"
+                    "        out_y[i] = tmp[i] + reduce_max(tmp[k] for k in tmp.dom)\n"
+                )
+                cases.append(
+                    _GrammarCase(
+                        name=fn_name,
+                        family="reduction_chained",
+                        kern=_exec_kernel_source(src, fn_name),
+                        inputs={
+                            "A": rng.integers(-3, 4, size=(rows, cols)).astype(
+                                np.float64
+                            ),
+                            "x": rng.integers(-3, 4, size=cols).astype(np.float64),
+                        },
+                        out_name="out_y",
+                        out_len=rows,
+                        out_dtype=np.float64,
+                        extra_outputs={"tmp": (rows, np.float64)},
+                    )
+                )
+            else:
+                red_fn = {
+                    "sum": "reduce_sum",
+                    "max": "reduce_max",
+                    "min": "reduce_min",
+                }[rmode]
+                is_int = bool(rmode == "sum" and s_idx % 2 == 1)
+                ty_str = "Int" if is_int else "Real"
+                np_dt = np.int64 if is_int else np.float64
+                inner = _gen_arith_expr(
+                    rng, ["A[i, j]", "x[j]"], is_int=is_int, depth=1
+                )
+                if "A[i, j]" not in inner:
+                    inner = f"({inner} + A[i, j])"
+                if "x[j]" not in inner:
+                    inner = f"({inner} + x[j])"
+                src = (
+                    f"@kernel\n"
+                    f"def {fn_name}("
+                    f"A: Arr[Fin[{rows}], Fin[{cols}], {ty_str}], "
+                    f"x: Arr[Fin[{cols}], {ty_str}], "
+                    f"out_y: Arr[Fin[{rows}], {ty_str}]):\n"
+                    "    for i in out_y.dom:\n"
+                    f"        out_y[i] = {red_fn}({inner} for j in x.dom)\n"
+                )
+                cases.append(
+                    _GrammarCase(
+                        name=fn_name,
+                        family=f"reduction_{rmode}",
+                        kern=_exec_kernel_source(src, fn_name),
+                        inputs={
+                            "A": rng.integers(-4, 5, size=(rows, cols)).astype(np_dt),
+                            "x": rng.integers(-4, 5, size=cols).astype(np_dt),
+                        },
+                        out_name="out_y",
+                        out_len=rows,
+                        out_dtype=np_dt,
+                    )
+                )
+
+        # --- Family E: 3 multi-statement / 2-loop transform-chain kernels ---
+        for k_idx in range(3):
+            is_int = bool(k_idx == 2)
+            ty_str = "Int" if is_int else "Real"
+            np_dt = np.int64 if is_int else np.float64
+            length = 6
+            fn_name = f"{prefix}_twoloop_{k_idx}"
+            e1 = _gen_arith_expr(rng, ["x[i]", "z[i]"], is_int=is_int, depth=1)
+            if "x[i]" not in e1:
+                e1 = f"({e1} + x[i])"
+            if "z[i]" not in e1:
+                e1 = f"({e1} + z[i])"
+            e2 = _gen_arith_expr(rng, ["mid[j]", "x[j]"], is_int=is_int, depth=1)
+            if "mid[j]" not in e2:
+                e2 = f"({e2} + mid[j])"
+            src = (
+                f"@kernel\n"
+                f"def {fn_name}("
+                f"x: Arr[Fin[{length}], {ty_str}], "
+                f"z: Arr[Fin[{length}], {ty_str}], "
+                f"mid: Arr[Fin[{length}], {ty_str}], "
+                f"out_y: Arr[Fin[{length}], {ty_str}]):\n"
+                "    for i in mid.dom:\n"
+                f"        mid[i] = {e1}\n"
+                "    for j in out_y.dom:\n"
+                f"        out_y[j] = {e2}\n"
+            )
+            cases.append(
+                _GrammarCase(
+                    name=fn_name,
+                    family="two_loop",
+                    kern=_exec_kernel_source(src, fn_name),
+                    inputs={
+                        "x": rng.integers(-5, 6, size=length).astype(np_dt),
+                        "z": rng.integers(-5, 6, size=length).astype(np_dt),
+                    },
+                    out_name="out_y",
+                    out_len=length,
+                    out_dtype=np_dt,
+                    extra_outputs={"mid": (length, np_dt)},
+                )
+            )
+
+    return cases
+
+
+def _run_aot_cases_in_fresh_process(
+    so_path: Path,
+    payload_cases: list[dict[str, Any]],
+) -> None:
+    """Load an AOT shared library in a brand-new Python process via
+    ``AOTLibrary.load(so_path, verify_sha256=True)`` and check slice-canary
+    integrity, bit-exact results, and OOB refusal across processes."""
+    script = """
+import json, sys
+import numpy as np
+from loopty.backends.aot import AOTLibrary
+
+so_path, cfg_path = sys.argv[1], sys.argv[2]
+with open(cfg_path, "r", encoding="utf-8") as fh:
+    spec = json.load(fh)
+
+lib = AOTLibrary.load(so_path, verify_sha256=True)
+PAD = 4
+
+for entry in spec["valid"]:
+    fn = getattr(lib, entry["name"])
+    arrays = {k: np.load(p) for k, p in entry["inputs"].items()}
+    out_dt = np.dtype(entry["out_dtype"])
+    sentinel = 987654321 if out_dt.kind in "iu" else 987654.321
+    full = np.full(entry["out_len"] + 2 * PAD, sentinel, dtype=out_dt)
+    view = full[PAD : PAD + entry["out_len"]]
+    view[:] = 0
+    arrays[entry["out_name"]] = view
+    for ek, (elen, edt) in entry["extra_outputs"].items():
+        arrays[ek] = np.zeros(elen, dtype=np.dtype(edt))
+    fn(**arrays)
+    exp_pad = np.full(PAD, sentinel, dtype=out_dt)
+    assert np.array_equal(full[:PAD], exp_pad), f"lead canary: {entry['name']}"
+    trail = full[PAD + entry["out_len"]:]
+    assert np.array_equal(trail, exp_pad), f"trail canary: {entry['name']}"
+    ref = np.load(entry["ref_path"])
+    assert np.array_equal(view, ref), f"AOT mismatch: {entry['name']}"
+
+for probe in spec["oob"]:
+    fn = getattr(lib, probe["name"])
+    arrays = {k: np.load(p) for k, p in probe["inputs"].items()}
+    out_dt = np.dtype(probe["out_dtype"])
+    sentinel = 987654321 if out_dt.kind in "iu" else 987654.321
+    full = np.full(probe["out_len"] + 2 * PAD, sentinel, dtype=out_dt)
+    view = full[PAD : PAD + probe["out_len"]]
+    view[:] = 0
+    arrays[probe["out_name"]] = view
+    refused = False
+    try:
+        fn(**arrays)
+    except (IndexError, ValueError):
+        refused = True
+    exp_pad = np.full(PAD, sentinel, dtype=out_dt)
+    tag = f"{probe['name']}/{probe['probe_label']}"
+    assert np.array_equal(full[:PAD], exp_pad), f"OOB lead canary: {tag}"
+    trail = full[PAD + probe["out_len"]:]
+    assert np.array_equal(trail, exp_pad), f"OOB trail canary: {tag}"
+    assert refused, f"AOT fresh-proc silently allowed OOB: {tag}"
+"""
+    with tempfile.TemporaryDirectory(prefix="loopty_aot_subproc_") as tmp:
+        tmp_dir = Path(tmp)
+        valid_payload = []
+        oob_payload = []
+        for idx, item in enumerate(payload_cases):
+            in_paths = {}
+            for k, arr in item["inputs"].items():
+                p = tmp_dir / f"v_{idx}_{k}.npy"
+                np.save(p, arr)
+                in_paths[k] = str(p)
+            ref_p = tmp_dir / f"v_{idx}_ref.npy"
+            np.save(ref_p, item["ref"])
+            valid_payload.append(
+                {
+                    "name": item["name"],
+                    "inputs": in_paths,
+                    "out_name": item["out_name"],
+                    "out_len": item["out_len"],
+                    "out_dtype": str(item["out_dtype"]),
+                    "extra_outputs": {
+                        k: [n, str(np.dtype(dt))]
+                        for k, (n, dt) in item["extra_outputs"].items()
+                    },
+                    "ref_path": str(ref_p),
+                }
+            )
+            for pidx, (plabel, pinputs) in enumerate(item["oob_probes"]):
+                pin_paths = {}
+                for k, arr in pinputs.items():
+                    p = tmp_dir / f"o_{idx}_{pidx}_{k}.npy"
+                    np.save(p, arr)
+                    pin_paths[k] = str(p)
+                oob_payload.append(
+                    {
+                        "name": item["name"],
+                        "probe_label": plabel,
+                        "inputs": pin_paths,
+                        "out_name": item["out_name"],
+                        "out_len": item["out_len"],
+                        "out_dtype": str(item["out_dtype"]),
+                    }
+                )
+        cfg_path = tmp_dir / "cfg.json"
+        cfg_path.write_text(
+            json.dumps({"valid": valid_payload, "oob": oob_payload}),
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", script, str(so_path), str(cfg_path)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        assert proc.returncode == 0, (
+            f"Fresh-process AOTLibrary.load() verification failed:\n"
+            f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        )
+
+
+def test_grammar_fuzzer_all_entrypoints_canary_and_cross_process_aot(
+    tmp_path: Path,
+) -> None:
+    """Seeded grammar-based random kernel AST fuzzer (>= 20 truly random kernels
+    at default ``LOOPTY_FUZZ_SEEDS=1``) across ALL 8 entry points including
+    fresh-process ``AOTLibrary.load()``, slice-canary OOB checks, and bit-exact
+    interpreter equivalence."""
+    cases = _generate_grammar_corpus()
+    assert len(cases) >= 20, f"Expected >= 20 grammar kernels, got {len(cases)}"
+
+    # Compute exact Python interpreter references first.
+    refs: dict[str, np.ndarray] = {}
+    for case in cases:
+        ref_args = {k: v.copy() for k, v in case.inputs.items()}
+        ref_out = np.zeros(case.out_len, dtype=case.out_dtype)
+        ref_args[case.out_name] = ref_out
+        for ek, (elen, edt) in case.extra_outputs.items():
+            ref_args[ek] = np.zeros(elen, dtype=edt)
+        case.kern(**ref_args)
+        refs[case.name] = ref_out
+
+    # Batch StageBundle across all grammar kernels (single C compile call).
+    global _STAGE_BUNDLE_COUNTER
+    _STAGE_BUNDLE_COUNTER += 1
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        sb_compiled = StageBundle(
+            {case.name: Schedule(case.kern) for case in cases},
+            name=f"grammar_fuzz_sb_{_STAGE_BUNDLE_COUNTER}",
+            openmp=False,
+            opt_level=0,
+            native=False,
+        ).compile()
+
+    # Batch build_library across all grammar kernels + verify in a FRESH process!
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        aot_art = build_library(
+            [Schedule(case.kern) for case in cases],
+            output_dir=tmp_path / "grammar_aot_lib",
+            name="grammar_fuzz_aot",
+            openmp=False,
+            opt_level=0,
+        )
+    assert aot_art.shared_lib_path is not None and aot_art.shared_lib_path.is_file()
+    _run_aot_cases_in_fresh_process(
+        aot_art.shared_lib_path,
+        [
+            {
+                "name": case.name,
+                "inputs": case.inputs,
+                "out_name": case.out_name,
+                "out_len": case.out_len,
+                "out_dtype": case.out_dtype,
+                "extra_outputs": case.extra_outputs,
+                "ref": refs[case.name],
+                "oob_probes": case.oob_probes,
+            }
+            for case in cases
+        ],
+    )
+
+    # Also test individual Schedule.compile("aot_native") + fresh-process load on
+    # a multi-indirect gather and a direct arithmetic kernel.
+    for spot_fam in ("direct_arith", "multi_indirect_gather"):
+        spot = next(c for c in cases if c.family == spot_fam)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            single_art = Schedule(spot.kern).compile(
+                "aot_native", openmp=False, opt_level=0, native=False
+            )
+        assert single_art.shared_lib_path is not None
+        _run_aot_cases_in_fresh_process(
+            single_art.shared_lib_path,
+            [
+                {
+                    "name": spot.name,
+                    "inputs": spot.inputs,
+                    "out_name": spot.out_name,
+                    "out_len": spot.out_len,
+                    "out_dtype": spot.out_dtype,
+                    "extra_outputs": spot.extra_outputs,
+                    "ref": refs[spot.name],
+                    "oob_probes": spot.oob_probes,
+                }
+            ],
+        )
+
+    # Differential & OOB matrix across all in-process entry points for every case.
+    in_proc_eps = (
+        "compiled",
+        "compile",
+        "compile_c",
+        "compile_lir",
+        "optimize_lir_compile",
+        "optimize_lir_with_ftz",
+        "stage_bundle",
+    )
+    failures: list[str] = []
+    for case in cases:
+        ref_out = refs[case.name]
+        for ep in in_proc_eps:
+            full, out_view = _alloc_canary_1d(
+                case.out_len, init=0, dtype=case.out_dtype
+            )
+            call_args = {k: v.copy() for k, v in case.inputs.items()}
+            call_args[case.out_name] = out_view
+            for ek, (elen, edt) in case.extra_outputs.items():
+                call_args[ek] = np.zeros(elen, dtype=edt)
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    fn = (
+                        sb_compiled[case.name]
+                        if ep == "stage_bundle"
+                        else _build_entry_point(case.kern, ep)
+                    )
+                    fn(**call_args)
+            except _OOB_REFUSAL_ERRORS as exc:
+                _assert_canaries_1d(
+                    full, case.out_len, context=f"refused {case.name} via {ep}"
+                )
+                # Polyhedral kernels must never be unexpectedly refused.
+                if not case.oob_probes:
+                    failures.append(
+                        f"{case.name} ({case.family}) via {ep} raised "
+                        f"{type(exc).__name__}: {str(exc).splitlines()[0]}"
+                    )
+                continue
+
+            canary_err = _check_canaries_1d(
+                full, case.out_len, context=f"valid {case.name} via {ep}"
+            )
+            if canary_err is not None:
+                failures.append(canary_err)
+            elif not np.array_equal(out_view, ref_out):
+                failures.append(
+                    f"Bit-exact mismatch for {case.name} ({case.family}) via {ep}:\n"
+                    f"  want={ref_out!r}\n  got ={out_view!r}"
+                )
+
+            # Probe adversarial OOB index vectors (including 2nd indirect index q!).
+            for plabel, pinputs in case.oob_probes:
+                p_full, p_view = _alloc_canary_1d(
+                    case.out_len, init=0, dtype=case.out_dtype
+                )
+                p_args = {k: v.copy() for k, v in pinputs.items()}
+                p_args[case.out_name] = p_view
+                succeeded = False
+                try:
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore")
+                        fn(**p_args)
+                    succeeded = True
+                except _RUNTIME_OOB_ERRORS:
+                    pass
+                p_err = _check_canaries_1d(
+                    p_full,
+                    case.out_len,
+                    context=f"OOB {case.name}/{plabel} via {ep}",
+                )
+                if p_err is not None:
+                    failures.append(p_err)
+                elif succeeded:
+                    failures.append(
+                        f"OOB probe {case.name}/{plabel} silently succeeded via {ep}!"
+                    )
+
+    assert not failures, (
+        "Grammar-based adversarial fuzzer failures:\n  " + "\n  ".join(failures)
+    )
+
+
+def test_grammar_fuzzer_random_transform_chains() -> None:
+    """Apply seeded random transform chains (``split``, ``fission``, ``fuse``,
+    ``optimize_lir``, ``with_ftz``, ``distribute_mpi`` with ``reduce_op``) to
+    grammar-generated kernels and assert exact refusal classes or bit-exact
+    equivalence + slice-canary preservation."""
+    cases = _generate_grammar_corpus(base_seed=20260499)
+    rng = np.random.default_rng(20260501)
+    failures: list[str] = []
+
+    for case in cases:
+        if case.family in ("multi_indirect_gather", "guarded_indirect_scatter"):
+            continue
+
+        ref_args = {k: v.copy() for k, v in case.inputs.items()}
+        ref_out = np.zeros(case.out_len, dtype=case.out_dtype)
+        ref_args[case.out_name] = ref_out
+        for ek, (elen, edt) in case.extra_outputs.items():
+            ref_args[ek] = np.zeros(elen, dtype=edt)
+        case.kern(**ref_args)
+
+        # Build 2 seeded random 1-to-3-step transform chains per kernel.
+        chains: list[tuple[str, Any]] = []
+        if case.family == "direct_arith":
+            factor = int(rng.choice([2, 3]))
+            chains.append(
+                (
+                    f"split({factor})+optimize_lir+with_ftz",
+                    lambda k=case.kern, f=factor: Schedule(k)
+                    .split(k.i, f)
+                    .optimize_lir()
+                    .with_ftz("on"),
+                )
+            )
+            chains.append(
+                (
+                    f"split({factor})",
+                    lambda k=case.kern, f=factor: Schedule(k).split(k.i, f),
+                )
+            )
+        elif case.family == "two_loop":
+            chains.append(
+                (
+                    "fuse+optimize_lir+with_ftz",
+                    lambda k=case.kern: Schedule(k)
+                    .fuse(k.i, k.j)
+                    .optimize_lir()
+                    .with_ftz("on"),
+                )
+            )
+            chains.append(
+                (
+                    "optimize_lir+fuse+fission",
+                    lambda k=case.kern: Schedule(k)
+                    .optimize_lir()
+                    .fuse("i", "j")
+                    .fission("i", 1),
+                )
+            )
+        else:
+            chains.append(
+                (
+                    "optimize_lir+with_ftz",
+                    lambda k=case.kern: Schedule(k).optimize_lir().with_ftz("on"),
+                )
+            )
+            if hasattr(case.kern, "i"):
+                chains.append(
+                    (
+                        "split(2)",
+                        lambda k=case.kern: Schedule(k).split(k.i, 2),
+                    )
+                )
+
+        for cname, make_sched in chains:
+            full, out_view = _alloc_canary_1d(
+                case.out_len, init=0, dtype=case.out_dtype
+            )
+            call_args = {k: v.copy() for k, v in case.inputs.items()}
+            call_args[case.out_name] = out_view
+            for ek, (elen, edt) in case.extra_outputs.items():
+                call_args[ek] = np.zeros(elen, dtype=edt)
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    fn = make_sched().compile(openmp=False, opt_level=0, native=False)
+                fn(**call_args)
+            except _TRANSFORM_REFUSAL_ERRORS:
+                _assert_canaries_1d(
+                    full, case.out_len, context=f"refused chain {case.name}[{cname}]"
+                )
+                continue
+            canary_err = _check_canaries_1d(
+                full, case.out_len, context=f"chain {case.name}[{cname}]"
+            )
+            if canary_err is not None:
+                failures.append(canary_err)
+            elif not np.array_equal(out_view, ref_out):
+                failures.append(
+                    f"Transform chain mismatch on {case.name}[{cname}]:\n"
+                    f"  want={ref_out!r}\n  got ={out_view!r}"
+                )
+
+    # Also fuzz `distribute_mpi` with `reduce_op` across valid associative
+    # reductions (`sum`, `max`, `min`) AND non-homomorphic `//`, `%`, chained
+    # reductions (which must raise MPIPartitionError/ValueError or match exactly).
+    n_mpi, = dims("n_mpi")
+
+    @kernel
+    def mpi_red_sum(x: Arr[Fin[n_mpi], Real], out_y: Arr[Fin[1], Real]):
+        out_y[0] = reduce_sum(x[i] * 2.0 for i in x.dom)
+
+    @kernel
+    def mpi_red_max(x: Arr[Fin[n_mpi + 1], Real], out_y: Arr[Fin[1], Real]):
+        out_y[0] = reduce_max(x[i] for i in x.dom)
+
+    @kernel
+    def mpi_red_min(x: Arr[Fin[n_mpi + 1], Real], out_y: Arr[Fin[1], Real]):
+        out_y[0] = reduce_min(x[i] for i in x.dom)
+
+    @kernel
+    def mpi_red_nonhom_floordiv(x: Arr[Fin[n_mpi], Int], out_y: Arr[Fin[1], Int]):
+        out_y[0] = reduce_sum(x[i] for i in x.dom) // 3
+
+    @kernel
+    def mpi_red_nonhom_mod(x: Arr[Fin[n_mpi], Int], out_y: Arr[Fin[1], Int]):
+        out_y[0] = reduce_sum(x[i] for i in x.dom) % 5
+
+    mpi_specs: tuple[tuple[Any, str, Any, bool], ...] = (
+        (mpi_red_sum, "sum", np.float64, True),
+        (mpi_red_max, "max", np.float64, True),
+        (mpi_red_min, "min", np.float64, True),
+        (mpi_red_nonhom_floordiv, "sum", np.int64, False),
+        (mpi_red_nonhom_mod, "sum", np.int64, False),
+    )
+    for kern, rop, dt, must_work in mpi_specs:
+        x_arr = np.array([2, -5, 7, 1, 9, -3], dtype=dt)
+        ref_y = np.zeros(1, dtype=dt)
+        kern(x=x_arr.copy(), out_y=ref_y)
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                dist = Schedule(kern).distribute_mpi(
+                    axis=0,
+                    halo=0,
+                    reduce_op=rop,
+                    compile_kwargs={"openmp": False, "opt_level": 0, "native": False},
+                )
+        except (MPIPartitionError, ValueError, TypeError, NotImplementedError):
+            if must_work:
+                raise
+            continue
+        for ranks in (1, 2, 3):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                out, _ = dist.run_global_loopback(
+                    ranks,
+                    inputs={"x": x_arr.copy()},
+                    outputs={"out_y": np.zeros(1, dtype=dt)},
+                )
+            if not np.array_equal(out["out_y"], ref_y):
+                failures.append(
+                    f"distribute_mpi(reduce_op={rop!r}) mismatch on {kern.__name__} "
+                    f"(ranks={ranks}): want={ref_y!r}, got={out['out_y']!r}"
+                )
+
+    assert not failures, (
+        "Grammar transform-chain fuzzer failures:\n  " + "\n  ".join(failures)
+    )
+
+
+def test_fuzzer_self_ratchet_zero_bare_pytest_raises_exception() -> None:
+    """Self-ratchet: this fuzzer must contain ZERO bare ``pytest.raises(Exception)``."""
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"), filename=__file__)
+    bare_hits: list[int] = []
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "raises"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "pytest"
+            and node.args
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id == "Exception"
+        ):
+            bare_hits.append(node.lineno)
+    assert not bare_hits, f"Bare pytest.raises(Exception) at line(s): {bare_hits}"

@@ -152,10 +152,8 @@ def _parse_param_names(params_str: str) -> list[str]:
             right = text.rsplit("*", 1)[1]
             tokens = [
                 t
-                for t in right.replace("__restrict__", " ")
-                .replace("restrict", " ")
-                .split()
-                if t and t != "const"
+                for t in right.split()
+                if t and t not in ("const", "restrict", "__restrict", "__restrict__")
             ]
             if not tokens:
                 raise ValueError(f"cannot parse C pointer parameter name from {raw!r}")
