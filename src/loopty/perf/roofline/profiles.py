@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any
+
+from loopty.backends.cuda.arch import resolve_cuda_arch
+
+_SM_ARCH_RE = re.compile(r"sm_[0-9]+[a-z]?")
 
 
 @dataclass(frozen=True)
@@ -46,6 +52,7 @@ class HardwareProfile:
     max_work_group_size: int = 1024
     v128_regs: int = 0
     relaxed_simd: bool = False
+    cuda_arch: str | None = None
 
     @property
     def bandwidth_delay_product_bytes(self) -> float:
@@ -84,6 +91,7 @@ _HOPPER_GPU = HardwareProfile(
     local_mem_bw_gb_s=18000.0,
     h2d_bw_gb_s=50.0,
     d2h_bw_gb_s=50.0,
+    cuda_arch="sm_90a",
 )
 
 
@@ -189,6 +197,7 @@ HARDWARE_PROFILES: dict[str, HardwareProfile] = {
         local_mem_bw_gb_s=32000.0,
         h2d_bw_gb_s=64.0,
         d2h_bw_gb_s=64.0,
+        cuda_arch="sm_100a",
     ),
     "generic_gpu": replace(
         _HOPPER_GPU,
@@ -215,6 +224,7 @@ HARDWARE_PROFILES: dict[str, HardwareProfile] = {
         local_mem_bw_gb_s=8000.0,
         h2d_bw_gb_s=24.0,
         d2h_bw_gb_s=24.0,
+        cuda_arch="sm_80",
     ),
     "cpu": _CPU_BASE,
     "avx512_cpu": replace(
@@ -257,22 +267,111 @@ _PROFILE_ALIASES: dict[str, str] = {
     "wasm_relaxed": "wasm_relaxed_simd",
     "hopper": "hopper_gpu",
     "h100": "hopper_gpu",
-    "sm_90": "hopper_gpu",
-    "sm_90a": "hopper_gpu",
     "h200": "h200_sxm",
     "hopper_h200": "h200_sxm",
     "blackwell": "blackwell_gpu",
     "b200": "blackwell_gpu",
-    "sm_100": "blackwell_gpu",
-    "sm_100a": "blackwell_gpu",
+    "b100": "blackwell_gpu",
+    "gb200": "blackwell_gpu",
     "volta": "generic_gpu",
-    "sm_70": "generic_gpu",
     "ampere": "generic_gpu",
-    "sm_80": "generic_gpu",
+    "ada": "generic_gpu",
     "gpu": "generic_gpu",
     "cuda": "hopper_gpu",
     "opencl": "generic_gpu",
 }
+
+_BUILTIN_HARDWARE_PROFILES: dict[str, HardwareProfile] = dict(HARDWARE_PROFILES)
+_BUILTIN_PROFILE_ALIASES: dict[str, str] = dict(_PROFILE_ALIASES)
+
+
+def register_hardware_profile(
+    name: str,
+    profile: HardwareProfile,
+    *,
+    aliases: Iterable[str] = (),
+    overwrite: bool = False,
+) -> HardwareProfile:
+    """Register a custom :class:`HardwareProfile` for roofline analysis."""
+    key = name.strip().lower()
+    if not key:
+        raise ValueError("hardware profile name must be non-empty")
+    if not isinstance(profile, HardwareProfile):
+        raise TypeError(
+            f"expected HardwareProfile, got {type(profile).__name__}"
+        )
+    if key in HARDWARE_PROFILES and not overwrite:
+        raise ValueError(
+            f"hardware profile {name!r} is already registered "
+            "(pass overwrite=True to replace)"
+        )
+    HARDWARE_PROFILES[key] = profile
+    for alias in aliases:
+        alias_key = alias.strip().lower()
+        if not alias_key:
+            continue
+        if alias_key in _PROFILE_ALIASES and not overwrite:
+            raise ValueError(
+                f"hardware profile alias {alias!r} is already registered "
+                "(pass overwrite=True to replace)"
+            )
+        _PROFILE_ALIASES[alias_key] = key
+    return profile
+
+
+def unregister_hardware_profile(name: str) -> None:
+    """Remove a custom hardware profile (restores shadowed built-ins)."""
+    key = name.strip().lower()
+    if key in _BUILTIN_HARDWARE_PROFILES:
+        HARDWARE_PROFILES[key] = _BUILTIN_HARDWARE_PROFILES[key]
+    else:
+        HARDWARE_PROFILES.pop(key, None)
+    for alias in [a for a, target in _PROFILE_ALIASES.items() if target == key]:
+        if alias in _BUILTIN_PROFILE_ALIASES:
+            _PROFILE_ALIASES[alias] = _BUILTIN_PROFILE_ALIASES[alias]
+        else:
+            _PROFILE_ALIASES.pop(alias, None)
+
+
+@contextmanager
+def temporary_hardware_profile(
+    name: str,
+    profile: HardwareProfile,
+    *,
+    aliases: Iterable[str] = (),
+    overwrite: bool = False,
+) -> Iterator[HardwareProfile]:
+    """Context manager registering a :class:`HardwareProfile` temporarily."""
+    key = name.strip().lower()
+    had_prev = key in HARDWARE_PROFILES
+    prev = HARDWARE_PROFILES.get(key)
+    alias_keys = [a.strip().lower() for a in aliases if a.strip()]
+    prev_aliases = {a: _PROFILE_ALIASES.get(a) for a in alias_keys}
+    register_hardware_profile(name, profile, aliases=alias_keys, overwrite=overwrite)
+    try:
+        yield profile
+    finally:
+        if had_prev and prev is not None:
+            HARDWARE_PROFILES[key] = prev
+        else:
+            HARDWARE_PROFILES.pop(key, None)
+        for alias_key, old_val in prev_aliases.items():
+            if old_val is not None:
+                _PROFILE_ALIASES[alias_key] = old_val
+            else:
+                _PROFILE_ALIASES.pop(alias_key, None)
+
+
+def _profile_key_for_cuda_arch(arch: str) -> str:
+    """Map a CUDA ``sm_*`` architecture to its canonical roofline profile key."""
+    spec = resolve_cuda_arch(arch)
+    key = spec.default_roofline_profile.strip().lower()
+    if key in HARDWARE_PROFILES:
+        return key
+    aliased = _PROFILE_ALIASES.get(key, "")
+    if aliased in HARDWARE_PROFILES:
+        return aliased
+    return "generic_gpu"
 
 
 def _select_base_profile(
@@ -283,11 +382,20 @@ def _select_base_profile(
         is_rel = "relaxed" in raw_target or "relaxed" in label_low
         return HARDWARE_PROFILES["wasm_relaxed_simd" if is_rel else "wasm_simd128"]
     if raw_target == "cuda" or raw_target.startswith("cuda:"):
+        arch_part = raw_target.split(":", 1)[1].strip() if ":" in raw_target else ""
+        if _SM_ARCH_RE.fullmatch(arch_part):
+            return HARDWARE_PROFILES[_profile_key_for_cuda_arch(arch_part)]
+        sm_match = _SM_ARCH_RE.search(label_low)
+        if sm_match is not None:
+            return HARDWARE_PROFILES[_profile_key_for_cuda_arch(sm_match.group(0))]
         if any(
-            t in raw_target or t in label_low for t in ("sm_100", "blackwell", "b200")
+            t in raw_target or t in label_low
+            for t in ("blackwell", "b200", "b100", "gb200")
         ):
             return HARDWARE_PROFILES["blackwell_gpu"]
-        if any(t in raw_target or t in label_low for t in ("sm_90", "hopper", "h100")):
+        if any(
+            t in raw_target or t in label_low for t in ("hopper", "h100", "h200")
+        ):
             return HARDWARE_PROFILES["hopper_gpu"]
         return HARDWARE_PROFILES["generic_gpu"]
     if raw_target in ("c", "cpu", "host") or (
@@ -449,18 +557,26 @@ def resolve_hardware_profile(
     if profile is None:
         t_low = target.strip().lower()
         if t_low.startswith("cuda:"):
+            arch_part = t_low.split(":", 1)[1].strip()
             key = (
-                "hopper_gpu"
-                if ("sm_90" in t_low or "sm_100" in t_low)
-                else "generic_gpu"
+                _profile_key_for_cuda_arch(arch_part)
+                if _SM_ARCH_RE.fullmatch(arch_part)
+                else _PROFILE_ALIASES.get(arch_part, "generic_gpu")
             )
         else:
             key = _PROFILE_ALIASES.get(t_low, "generic_gpu")
         return HARDWARE_PROFILES[key]
     if isinstance(profile, str):
-        key = _PROFILE_ALIASES.get(profile.strip().lower(), profile.strip().lower())
+        norm = profile.strip().lower()
+        key = _PROFILE_ALIASES.get(norm, norm)
         if key in HARDWARE_PROFILES:
             return HARDWARE_PROFILES[key]
+        if _SM_ARCH_RE.fullmatch(norm):
+            return HARDWARE_PROFILES[_profile_key_for_cuda_arch(norm)]
+        if norm.startswith("cuda:"):
+            arch_part = norm.split(":", 1)[1].strip()
+            if _SM_ARCH_RE.fullmatch(arch_part):
+                return HARDWARE_PROFILES[_profile_key_for_cuda_arch(arch_part)]
         raise ValueError(
             f"unknown hardware profile {profile!r}; expected one of: "
             f"{', '.join(sorted(HARDWARE_PROFILES))}"

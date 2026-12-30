@@ -15,7 +15,7 @@ from loopty.backends.cuda._ptx_common import (
     validate_in,
 )
 from loopty.backends.cuda._template_match import match_attention
-from loopty.backends.cuda.build import parse_cuda_sm as _parse_sm
+from loopty.backends.cuda.arch import resolve_cuda_arch
 from loopty.backends.cuda.mma_ptx import EmittedCudaKernel
 from loopty.verify.tcb_gate import verify_template_domain_contract
 
@@ -58,11 +58,11 @@ def emit_decode_fp16_gqa_cuda(
     )
 
     in_spec = resolve_half_dtype(dtype, context="decode")
-    min_sm = 80 if in_spec.name == "bfloat16" else 70
-    if _parse_sm(arch) < min_sm:
-        raise ValueError(
-            f"decode_fp16_gqa ({in_spec.name}) requires sm_{min_sm}+, got {arch!r}"
-        )
+    arch_spec = resolve_cuda_arch(arch)
+    arch_spec.require(
+        "bf16" if in_spec.name == "bfloat16" else "fp16",
+        context=f"decode_fp16_gqa ({in_spec.name})",
+    )
     validate_in("head_dim", head_dim, (64, 128, 256))
     validate_in("group_size", group_size, (1, 2, 4, 8))
     validate_in("n_warps", n_warps, (2, 4, 8))

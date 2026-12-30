@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from loopty.backends.cuda.arch import parse_cuda_sm, resolve_cuda_arch
+
 __all__ = [
     "Build",
     "build_cubin",
@@ -30,20 +32,9 @@ __all__ = [
 ]
 
 
-def parse_cuda_sm(arch: str) -> int:
-    """Return the numeric SM architecture version (e.g. ``'sm_90a' -> 90``)."""
-    match = re.fullmatch(r"sm_([0-9]+)[a-z]?", arch)
-    if match is None:
-        raise ValueError(f"invalid CUDA architecture {arch!r}")
-    return int(match.group(1))
-
-
 def supports_wgmma_arch(arch: str) -> bool:
     """Return ``True`` iff ``arch`` supports Hopper ``sm_90a`` WGMMA PTX."""
-    match = re.fullmatch(r"sm_([0-9]+)([a-z]?)", arch)
-    if match is None:
-        raise ValueError(f"invalid CUDA architecture {arch!r}")
-    return int(match.group(1)) == 90 and match.group(2) == "a"
+    return resolve_cuda_arch(arch).supports("wgmma")
 
 #: The flags of every build, before the architecture and the include paths.
 FLAGS = (
@@ -244,8 +235,17 @@ def build_cubin(source: str, *, arch: str, nvcc: str = "nvcc",
     ccbin, compat_flags = _select_host_compiler(nvcc_path)
     compat = tuple(f for f in compat_flags if f not in extra_flags)
     exact = contraction_flags(source, extra_flags)
-    flags = (*FLAGS, *compat, *exact, *extra_flags, f"-arch={arch}", "-ccbin", ccbin,
-             *(flag for root in roots for flag in ("-I", str(root))))
+    arch_spec = resolve_cuda_arch(arch)
+    flags = (
+        *FLAGS,
+        *compat,
+        *exact,
+        *extra_flags,
+        arch_spec.nvcc_arch_flag,
+        "-ccbin",
+        ccbin,
+        *(flag for root in roots for flag in ("-I", str(root))),
+    )
     name = key(source, flags, nvcc=nvcc_path, ccbin=ccbin, include_dirs=roots)
 
     root = _cache_root()

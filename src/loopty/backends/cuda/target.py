@@ -23,7 +23,8 @@ loopy's own CUDA vector type, which is what a 16-byte load wants anyway.
 from __future__ import annotations
 
 import functools
-import re
+import importlib
+from collections.abc import Iterable
 from typing import Any
 
 import loopy as lp
@@ -33,6 +34,11 @@ from loopy.kernel.function_interface import ScalarCallable
 from loopy.target.cuda import CUDACASTBuilder
 from loopy.types import NumpyType
 
+from loopty.backends.cuda.arch import (
+    CudaArchSpec,
+    format_compute_cap,
+    resolve_cuda_arch,
+)
 from loopty.backends.names import SafeNames, unless_declared
 from loopty.ir.operations import CODE_DIGEST
 
@@ -74,16 +80,48 @@ def _shfl_xor_preamble(preamble_info: Any) -> Any:
         )
 
 
+#: Declarative mapping from CUDA C++ storage typename to
+#: ``(required_capability, preamble_key, include_directive)``.
+_CUDA_TYPE_HEADERS: tuple[tuple[str, str, str, str], ...] = (
+    ("__half", "fp16", "00_loopty_cuda_fp16", "#include <cuda_fp16.h>"),
+    ("__nv_bfloat16", "bf16", "00_loopty_cuda_bf16", "#include <cuda_bf16.h>"),
+    ("__nv_fp8_e4m3", "fp8_e4m3", "00_loopty_cuda_fp8", "#include <cuda_fp8.h>"),
+    ("__nv_fp8_e5m2", "fp8_e5m2", "00_loopty_cuda_fp8", "#include <cuda_fp8.h>"),
+    ("__nv_fp4_e2m1", "fp4_e2m1", "00_loopty_cuda_fp4", "#include <cuda_fp4.h>"),
+)
+
+#: Capabilities that affect CUDA dtype registry entries.
+_CUDA_DTYPE_CAPS: frozenset[str] = frozenset(
+    {"fp16", "bf16", "fp8_e4m3", "fp8_e5m2", "fp4_e2m1"}
+)
+
+
+def cuda_type_headers_for_names(
+    arch: str | CudaArchSpec, typenames: Iterable[str]
+) -> tuple[tuple[str, str], ...]:
+    """Return required CUDA headers for ``typenames``, gated by ``CudaArchSpec``."""
+    spec = resolve_cuda_arch(arch)
+    seen_names = set(typenames)
+    headers: list[tuple[str, str]] = []
+    emitted_keys: set[str] = set()
+    for typename, req_cap, key, include in _CUDA_TYPE_HEADERS:
+        if typename in seen_names:
+            spec.require(req_cap, context=f"CUDA type {typename!r}")
+            if key not in emitted_keys:
+                emitted_keys.add(key)
+                headers.append((key, include))
+    return tuple(headers)
+
+
 def _half_type_headers(preamble_info: Any) -> Any:
-    """The CUDA headers of the half types, where a kernel names one."""
+    """The CUDA headers of half/FP8/FP4 storage types, gated by architecture."""
+    target = preamble_info.kernel.target
     names = {
-        preamble_info.kernel.target.dtype_to_typename(dtype)
+        target.dtype_to_typename(dtype)
         for dtype in preamble_info.seen_dtypes
     }
-    if "__half" in names:
-        yield ("00_loopty_cuda_fp16", "#include <cuda_fp16.h>")
-    if "__nv_bfloat16" in names:
-        yield ("00_loopty_cuda_bf16", "#include <cuda_bf16.h>")
+    arch_ref = getattr(target, "arch_spec", getattr(target, "arch", "sm_80"))
+    yield from cuda_type_headers_for_names(arch_ref, names)
 
 
 def vector_load_preamble() -> tuple[str, str]:
@@ -146,11 +184,7 @@ class _CudaCode(CUDACASTBuilder):
 
 def _format_compute_cap(major: int, minor: int) -> str:
     """Format a CUDA compute capability pair into an ``nvcc -arch`` target."""
-    if (major, minor) == (9, 0):
-        return "sm_90a"
-    if (major, minor) == (10, 0):
-        return "sm_100a"
-    return f"sm_{major}{minor}"
+    return format_compute_cap(major, minor)
 
 
 @functools.cache
@@ -211,34 +245,58 @@ class CudaTarget(SafeNames, lp.CudaTarget):
     language = "cuda"
     comparison_fields = (*lp.CudaTarget.comparison_fields, "arch")
 
-    def __init__(self, arch: str) -> None:
-        # nvcc decides whether the requested architecture is supported.
-        if not re.fullmatch(r"sm_[0-9]+[a-z]?", arch):
-            raise ValueError(f"invalid CUDA architecture {arch!r}")
-        self.arch = arch
+    def __init__(self, arch: str | CudaArchSpec) -> None:
+        # Validate syntax and normalize through the declarative CUDA arch registry.
+        spec = resolve_cuda_arch(arch)
+        self.arch = spec.arch
         super().__init__(extern_c=True)
+
+    @property
+    def arch_spec(self) -> CudaArchSpec:
+        """Declarative :class:`CudaArchSpec` for this target's SM architecture."""
+        return resolve_cuda_arch(self.arch)
 
     def get_device_ast_builder(self) -> Any:
         return _CudaCode(self)
 
     def get_dtype_registry(self) -> Any:
-        return _cuda_types()
+        return _cuda_types(self.arch_spec)
 
 
 @functools.cache
-def _cuda_types() -> Any:
-    """loopy's CUDA types (C types and vector types) and the half types."""
+def _cuda_types_for_capabilities(
+    dtype_caps: frozenset[str], ml_dtypes_mod: Any
+) -> Any:
+    """Build a Loopy ``DTypeRegistry`` gated by ``CudaArchSpec`` dtype capabilities."""
     from loopy.target.c.compyte.dtypes import DTypeRegistry, fill_registry_with_c_types
     from loopy.target.cuda import _register_vector_types
 
     registry = DTypeRegistry()
     fill_registry_with_c_types(registry, respect_windows=True)
     _register_vector_types(registry)
-    registry.get_or_register_dtype("__half", np.dtype(np.float16))
-    try:
-        import ml_dtypes
-    except ImportError:
-        pass
-    else:
-        registry.get_or_register_dtype("__nv_bfloat16", np.dtype(ml_dtypes.bfloat16))
+    if "fp16" in dtype_caps:
+        registry.get_or_register_dtype("__half", np.dtype(np.float16))
+    if ml_dtypes_mod is not None:
+        optional_types = (
+            ("bf16", "bfloat16", "__nv_bfloat16"),
+            ("fp8_e4m3", "float8_e4m3fn", "__nv_fp8_e4m3"),
+            ("fp8_e5m2", "float8_e5m2", "__nv_fp8_e5m2"),
+            ("fp4_e2m1", "float4_e2m1fn", "__nv_fp4_e2m1"),
+        )
+        for cap, attr, c_name in optional_types:
+            if cap in dtype_caps and hasattr(ml_dtypes_mod, attr):
+                registry.get_or_register_dtype(
+                    c_name, np.dtype(getattr(ml_dtypes_mod, attr))
+                )
     return registry
+
+
+def _cuda_types(arch: str | CudaArchSpec = "sm_80") -> Any:
+    """loopy's CUDA types (C/vector types plus arch-supported FP16/BF16/FP8/FP4)."""
+    spec = resolve_cuda_arch(arch)
+    dtype_caps = spec.capabilities & _CUDA_DTYPE_CAPS
+    try:
+        ml_dtypes_mod: Any = importlib.import_module("ml_dtypes")
+    except ImportError:
+        ml_dtypes_mod = None
+    return _cuda_types_for_capabilities(dtype_caps, ml_dtypes_mod)
