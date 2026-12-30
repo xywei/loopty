@@ -8,6 +8,12 @@ from typing import Any
 
 import numpy as np
 
+from loopty.backends._runtime_bounds_static import (
+    check_static_proof,
+    check_unguarded_fast,
+    eval_cast_call_vec,
+    eval_extra_call_vec,
+)
 from loopty.backends._runtime_bounds_vec import (
     _CHUNK_TARGET_POINTS,
     _SAFE_ADD_LIMIT,
@@ -821,6 +827,19 @@ def _eval_expr_vec(
 
     if isinstance(expr, CALL_TYPES) and isinstance(expr.function, VAR_TYPES):
         fname = expr.function.name
+        if fname == "cast" and len(expr.parameters) == 2:
+            v0 = _eval_expr_vec(
+                expr.parameters[0],
+                env,
+                n_pts,
+                ctx,
+                reflected_map,
+                rag_axis_map,
+                tables,
+                term_name,
+                stmt_id,
+            )
+            return eval_cast_call_vec(v0, expr.parameters[1], n_pts)
         vals = [
             _eval_expr_vec(
                 p,
@@ -847,6 +866,9 @@ def _eval_expr_vec(
             for v in vals[1:]:
                 acc = np.maximum(acc, v)
             return acc
+        extra = eval_extra_call_vec(fname, vals, n_pts)
+        if extra is not None:
+            return extra
         raise NeedConcreteFallback(f"unsupported call {fname!r}")
 
     if isinstance(expr, Cast):
@@ -1085,6 +1107,39 @@ def _run_axis_check(
             tgt_bound = int(tgt_arr.shape[chk.axis])
 
     if not chk.target_is_ragged:
+        # 2a. O(1) static self-guarded / self-clamped proof fast-accept!
+        if chk.static_proof is not None:
+            def _eval_sc(ex: Any) -> int:
+                if isinstance(ex, int) and not isinstance(ex, bool):
+                    return int(ex)
+                arr = _eval_expr_vec(
+                    ex,
+                    {},
+                    1,
+                    ctx,
+                    reflected_map,
+                    rag_axis_map,
+                    tables,
+                    term_name,
+                    chk.stmt_id,
+                )
+                return int(arr[0])
+
+            if check_static_proof(chk.static_proof, tgt_bound, _eval_sc):
+                return
+
+        # 2b. Sound unguarded superset fast-accept (affine bounds or direct slice).
+        if chk.unguarded_fast is not None:
+            if check_unguarded_fast(
+                chk.unguarded_fast, tgt_bound, ctx, tables, _eval_bound_scalar
+            ):
+                return
+
+        if chk.fallback_to_concrete:
+            raise NeedConcreteFallback(
+                f"static fast-accept did not prove {chk.target_array!r} axis {chk.axis}"
+            )
+
         # O(1) fast-accept when base_expr is an integer constant and every folded
         # additive loop bound is scalar: if the full unconditional range already
         # lies in [0, tgt_bound), no guarded subset can ever be out of bounds.
