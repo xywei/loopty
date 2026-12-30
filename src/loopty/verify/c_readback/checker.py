@@ -297,7 +297,7 @@ class _LIRReadbackChecker:
                 return
             init_loop = c_stmts[ci + 1]
             assert isinstance(init_loop, CLoop)
-            if init_loop.dtype != "i64":
+            if init_loop.dtype not in ("i64", "u64"):
                 self._fail(
                     "integer_width",
                     f"init loop for {spec.name!r} narrowed to {init_loop.dtype}",
@@ -642,7 +642,11 @@ class _LIRReadbackChecker:
         """Verify integer bound/stride/subscript expression & integer width."""
         spec_bits, _ = _INT_WIDTHS.get(spec.dtype.scalar, (64, True))
         if not (allow_const_i32 and isinstance(parsed, CConst)):
-            narrow = _has_narrow_int_subexpr(parsed, spec_bits)
+            allowed_narrow: dict[str, int] = {}
+            self._collect_spec_var_widths(spec, allowed_narrow)
+            narrow = _has_narrow_int_subexpr(
+                parsed, spec_bits, allowed_narrow_vars=allowed_narrow
+            )
             if narrow is not None:
                 self._fail("integer_width", f"{label}: {narrow}", line)
                 return
@@ -668,6 +672,28 @@ class _LIRReadbackChecker:
         # Non-polynomial index expression (e.g. //, %, min, max, indirect load):
         # fall back to exact structural check.
         self._check_expr(spec, parsed, label=label, line=line)
+
+    def _collect_spec_var_widths(self, expr: LIRExpr, out: dict[str, int]) -> None:
+        if isinstance(expr, LIRVar):
+            bits, _ = _INT_WIDTHS.get(expr.dtype.scalar, (64, True))
+            out[self._cid(expr.name)] = bits
+        elif isinstance(expr, LIRUnary):
+            self._collect_spec_var_widths(expr.operand, out)
+        elif isinstance(expr, LIRBinary):
+            self._collect_spec_var_widths(expr.left, out)
+            self._collect_spec_var_widths(expr.right, out)
+        elif isinstance(expr, LIRCast):
+            self._collect_spec_var_widths(expr.expr, out)
+        elif isinstance(expr, LIRSelect):
+            self._collect_spec_var_widths(expr.cond, out)
+            self._collect_spec_var_widths(expr.then_val, out)
+            self._collect_spec_var_widths(expr.else_val, out)
+        elif isinstance(expr, LIRLoad):
+            for idx in expr.indices:
+                self._collect_spec_var_widths(idx, out)
+        elif isinstance(expr, LIRCall):
+            for a in expr.args:
+                self._collect_spec_var_widths(a, out)
 
     def _check_expr(
         self,

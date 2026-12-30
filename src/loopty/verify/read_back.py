@@ -40,6 +40,18 @@ from loopty.ir.expr import (
     VAR_TYPES,
 )
 from loopty.verify import c_reader as c
+from loopty.verify._read_back_helpers import (
+    _REAL,
+    _example,
+    _function_uses_float,
+    _inside,
+    _narrows,
+    _negated,
+    _one_value,
+    _parts,
+    _typed,
+    _used_names_in_function,
+)
 from loopty.verify.named import as_isl_set
 
 __all__ = ["ReadBack", "read_back"]
@@ -116,7 +128,7 @@ def read_back(
         code = emit_code(obj) if isinstance(target, str) else emit_code(obj, "c")
     try:
         function = c.read_c(code, allow_lir_syntax=allow_lir_syntax)
-        kernel = _Scheduled(obj)
+        kernel = _Scheduled(obj, promote_temps=not allow_lir_syntax)
         name = kernel.name
         if c_names is not None:
             lmap = kernel.loopy_from_logical
@@ -129,6 +141,7 @@ def read_back(
                 function = c.remap_names(function, c_to_loopy)
         found = _Comparison(
             function, kernel, strict_param_order=strict_param_order,
+            allow_lir_syntax=allow_lir_syntax,
             expected_name=expected_name,
         )
         pairs = found.run()
@@ -173,7 +186,7 @@ _CALLED = {"abs": "fabs", "max": "fmax", "min": "fmin", "real": "creal",
 class _Scheduled:
     """The loopy kernel after loopy's scheduler, whose order the C has to keep."""
 
-    def __init__(self, obj: Any) -> None:
+    def __init__(self, obj: Any, *, promote_temps: bool = True) -> None:
         import loopy as lp
 
         from loopty.backends.executor import _off_the_stack, _resolve
@@ -183,7 +196,8 @@ class _Scheduled:
         from loopty.verify.isl_reading import declining
 
         term, unit, lowering, _ = _resolve(obj, None, running=False)
-        unit, _ = _off_the_stack(unit, term)
+        if promote_temps:
+            unit, _ = _off_the_stack(unit, term)
         with declining():
             self.unit = lp.linearize(lp.preprocess_program(unit))
         self.kernel = self.unit.default_entrypoint
@@ -690,7 +704,9 @@ class _Integers:
         # a size may stand in a coefficient or among the names: put it in one place
         out: _Sum = {}
         for names, coefficient in value.items():
-            split = self.linear(coefficient)
+            split = self.linear(coefficient.gist(self.points))
+            if split is None:
+                split = self.linear(coefficient)
             if split is None:
                 out = self.plus(out, {names: coefficient})
                 continue
@@ -915,24 +931,6 @@ class _Fitting:
         raise _NotTaken(f"{op} in a subscript")
 
 
-def _parts(node: c.Expr) -> tuple[c.Expr, ...]:
-    if isinstance(node, c.Op | c.Call):
-        return node.args
-    if isinstance(node, c.Cast):
-        return (node.arg,)
-    if isinstance(node, c.Choice):
-        return node.test, node.then, node.other
-    if isinstance(node, c.Read) and node.index is not None:
-        return (node.index,)
-    return ()
-
-
-def _inside(node: c.Expr) -> Iterator[c.Expr]:
-    yield node
-    for part in _parts(node):
-        yield from _inside(part)
-
-
 # }}}
 
 
@@ -1006,11 +1004,13 @@ class _Pair:
 class _Comparison:
     def __init__(
         self, function: c.Function, kernel: _Scheduled, *,
-        strict_param_order: bool = True, expected_name: str | None = None,
+        strict_param_order: bool = True, allow_lir_syntax: bool = False,
+        expected_name: str | None = None,
     ) -> None:
         self.function = function
         self.kernel = kernel
         self.strict_param_order = strict_param_order
+        self.allow_lir_syntax = allow_lir_syntax
         self.expected_name = expected_name
         self.needs: dict[str, None] = {}
         self.sizes = {}
@@ -1105,7 +1105,11 @@ class _Comparison:
                 (len(found), len(wanted)),
             )
             raise _Differs(f"the parameters differ: {unlike[0]} for {unlike[1]}")
-        if not self.kernel.contraction and not function.contraction_off:
+        if (
+            not self.kernel.contraction
+            and not function.contraction_off
+            and (not self.allow_lir_syntax or _function_uses_float(function))
+        ):
             raise _Differs("the C lets a * b + c be rounded once")
         declared = {local.name: local for local in function.locals}
         tables = {table.name: table for table in function.tables}
@@ -1393,99 +1397,6 @@ class _Comparison:
         )
 
     # }}}
-
-
-def _used_names_in_function(function: c.Function) -> set[str]:
-    """Return every identifier referenced in ``function``'s locals and body."""
-    names: set[str] = set()
-
-    def _visit_expr(expr: c.Expr | None) -> None:
-        if expr is None:
-            return
-        for part in _inside(expr):
-            if isinstance(part, c.Var | c.Read):
-                names.add(part.name)
-
-    def _visit_stmts(stmts: Sequence[c.Stmt]) -> None:
-        for st in stmts:
-            if isinstance(st, c.Assign):
-                _visit_expr(st.target)
-                _visit_expr(st.value)
-            elif isinstance(st, c.If):
-                _visit_expr(st.test)
-                _visit_stmts(st.body)
-            elif isinstance(st, c.Loop):
-                _visit_expr(st.low)
-                _visit_expr(st.high)
-                _visit_stmts(st.body)
-
-    for loc in function.locals:
-        _visit_expr(loc.size)
-    _visit_stmts(function.body)
-    return names
-
-
-def _one_value(a: Any, b: Any) -> bool:
-    """Whether two literals are one value: ``-0.0`` is not ``0.0``."""
-    return repr(a) == repr(b) if isinstance(a, float) and isinstance(b, float) else (
-        a == b
-    )
-
-
-def _narrows(node: c.Expr) -> bool:
-    """Whether the kernel itself asks for an integer type that may cut a value."""
-    if not isinstance(node, c.Cast) or node.type not in c.RANGES:
-        return False
-    least, most = c.RANGES.get(node.arg.type, (-1 << 64, 1 << 64))
-    return least < c.RANGES[node.type][0] or most > c.RANGES[node.type][1]
-
-
-def _negated(node: c.Expr) -> c.Expr:
-    """Normalize exact IEEE-754/signed-int negation and subtraction forms."""
-    if isinstance(node, c.Cast):
-        inside = _negated(node.arg)
-        return c.convert(inside, node.type) if isinstance(inside, c.Num) else node
-    signed = node.type in _REAL or node.type in ("int32", "int64")
-    if not (isinstance(node, c.Op) and signed):
-        return node
-    if node.op == "*":
-        one, other = node.args
-        if isinstance(one, c.Num) and one.value == -1:
-            return _negated(c.Op(node.type, "neg", (other,)))
-    elif node.op == "neg":
-        arg = _negated(node.args[0])
-        if isinstance(arg, c.Num):
-            return c.Num(node.type, -arg.value)
-        if isinstance(arg, c.Op) and arg.op == "neg":
-            return arg.args[0]
-        if isinstance(arg, c.Op) and arg.op == "*":
-            u, v = arg.args
-            if isinstance(u, c.Num) and u.value != 0 and u.value == u.value:
-                return _negated(c.Op(node.type, "*", (c.Num(node.type, -u.value), v)))
-        return c.Op(node.type, "neg", (arg,))
-    elif node.op == "-":
-        lhs, rhs = node.args
-        return c.Op(node.type, "+", (lhs, _negated(c.Op(node.type, "neg", (rhs,)))))
-    return node
-
-
-_REAL = ("float32", "float64")
-
-
-def _typed(node: c.Expr) -> str:
-    text = c.show(node)
-    return f"{text if len(text) < 200 else text[:200] + '...'} ({node.type})"
-
-
-def _example(points: isl.Set) -> str:
-    """One point of a set, with the sizes."""
-    point = points.sample_point()
-    space = point.get_space()
-    return ", ".join(
-        f"{space.get_dim_name(kind, k)} = {point.get_coordinate_val(kind, k)}"
-        for kind in (isl.dim_type.param, isl.dim_type.set)
-        for k in range(space.dim(kind))
-    ) or "its one point"
 
 
 # }}}

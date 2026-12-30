@@ -140,11 +140,18 @@ def _c_to_int_poly(expr: CExpr) -> _Poly | None:
     return None
 
 
-def _has_narrow_int_subexpr(expr: CExpr, min_bits: int) -> str | None:
+def _has_narrow_int_subexpr(
+    expr: CExpr,
+    min_bits: int,
+    *,
+    allowed_narrow_vars: dict[str, int] | None = None,
+) -> str | None:
     """Return a diagnostic if any subexpr in ``expr`` narrows below ``min_bits``."""
     if isinstance(expr, CVar):
         bits, _ = _INT_WIDTHS.get(expr.dtype, (64, True))
         if bits < min_bits:
+            if allowed_narrow_vars and allowed_narrow_vars.get(expr.name) == bits:
+                return None
             return (
                 f"variable {expr.name!r} has narrowed type "
                 f"{expr.dtype} (< {min_bits}-bit)"
@@ -157,9 +164,13 @@ def _has_narrow_int_subexpr(expr: CExpr, min_bits: int) -> str | None:
                 f"explicit cast to narrowed integer type "
                 f"{expr.dtype} (< {min_bits}-bit)"
             )
-        return _has_narrow_int_subexpr(expr.expr, min_bits)
+        return _has_narrow_int_subexpr(
+            expr.expr, min_bits, allowed_narrow_vars=allowed_narrow_vars
+        )
     if isinstance(expr, CUnary):
-        return _has_narrow_int_subexpr(expr.operand, min_bits)
+        return _has_narrow_int_subexpr(
+            expr.operand, min_bits, allowed_narrow_vars=allowed_narrow_vars
+        )
     if isinstance(expr, CBinary):
         bits, _ = _INT_WIDTHS.get(expr.dtype, (64, True))
         # Allow pure constant expressions like `0 + 1` in i32 when promoted,
@@ -171,15 +182,21 @@ def _has_narrow_int_subexpr(expr: CExpr, min_bits: int) -> str | None:
                 f"binary {expr.op!r} evaluated in narrowed integer type "
                 f"{expr.dtype} (< {min_bits}-bit)"
             )
-        return _has_narrow_int_subexpr(expr.left, min_bits) or _has_narrow_int_subexpr(
-            expr.right, min_bits
+        return _has_narrow_int_subexpr(
+            expr.left, min_bits, allowed_narrow_vars=allowed_narrow_vars
+        ) or _has_narrow_int_subexpr(
+            expr.right, min_bits, allowed_narrow_vars=allowed_narrow_vars
         )
     if isinstance(expr, CLoad):
-        return _has_narrow_int_subexpr(expr.index, min_bits)
+        return _has_narrow_int_subexpr(
+            expr.index, min_bits, allowed_narrow_vars=allowed_narrow_vars
+        )
     if isinstance(expr, CSelect):
         return _has_narrow_int_subexpr(
-            expr.then_expr, min_bits
-        ) or _has_narrow_int_subexpr(expr.else_expr, min_bits)
+            expr.then_expr, min_bits, allowed_narrow_vars=allowed_narrow_vars
+        ) or _has_narrow_int_subexpr(
+            expr.else_expr, min_bits, allowed_narrow_vars=allowed_narrow_vars
+        )
     return None
 
 

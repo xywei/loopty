@@ -147,6 +147,66 @@ def _schedule_has_transforms(schedule: Any) -> bool:
     )
 
 
+def _term_stmt_read_arrays(stmt: Any) -> set[str]:
+    """Iteratively collect all array names read anywhere in ``stmt`` (DAG-safe)."""
+    from loopty.ir.expr import SUBSCRIPT_TYPES, VAR_TYPES
+
+    found: set[str] = set()
+    stack: list[Any] = [*stmt.assignee.indices, stmt.expr, stmt.guard]
+    seen: set[int] = set()
+    while stack:
+        node = stack.pop()
+        if node is None or isinstance(node, (str, bytes, int, float, bool)):
+            continue
+        nid = id(node)
+        if nid in seen:
+            continue
+        seen.add(nid)
+        if isinstance(node, SUBSCRIPT_TYPES):
+            agg = node.aggregate
+            if isinstance(agg, VAR_TYPES):
+                found.add(agg.name)
+            idx_t = getattr(node, "index_tuple", None)
+            if idx_t is not None:
+                stack.extend(idx_t)
+            else:
+                stack.append(getattr(node, "index", None))
+            continue
+        if type(node).__name__ == "Reduction":
+            stack.append(getattr(node, "body", None))
+            stack.append(getattr(node, "clause", None))
+            continue
+        for attr in ("children", "arguments", "parameters"):
+            kids = getattr(node, attr, None)
+            if callable(kids):
+                try:
+                    kids = kids()
+                except TypeError:
+                    kids = None
+            if isinstance(kids, (tuple, list)):
+                stack.extend(kids)
+        for attr in (
+            "operand",
+            "argument",
+            "child",
+            "numerator",
+            "denominator",
+            "base",
+            "exponent",
+            "left",
+            "right",
+            "condition",
+            "then",
+            "else_",
+            "shiftee",
+            "shift",
+        ):
+            sub = getattr(node, attr, None)
+            if sub is not None:
+                stack.append(sub)
+    return found
+
+
 def _check_parsed_against_original_term(
     term: Term,
     parsed: CKernel,
@@ -159,7 +219,6 @@ def _check_parsed_against_original_term(
     uninitialized local buffers, or missing reads of input parameters) that a
     pure ``C == LIR`` check would otherwise rubber-stamp.
     """
-    from loopty.ir.lir import _stmt_read_arrays
     from loopty.ir.term import ArrType
 
     mismatches: list[str] = []
@@ -261,7 +320,7 @@ def _check_parsed_against_original_term(
     while worklist:
         arr = worklist.pop()
         for stmt in writers_of.get(arr, ()):
-            for r_arr in _stmt_read_arrays(stmt):
+            for r_arr in _term_stmt_read_arrays(stmt):
                 if r_arr in param_arrays and r_arr not in term_written_params:
                     required_input_params.add(r_arr)
                 if r_arr not in needed_arrays:

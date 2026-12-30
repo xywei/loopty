@@ -58,9 +58,14 @@ class _C99Parser:
         self.pos = 0
         self.fp_contract_off = fp_contract_off
         self.helpers: set[str] = set()
+        self.heap_alloc_helpers: bool = False
         self.tampered_helpers: list[tuple[str, int]] = []
         # Scoped symbol tables: name -> (dtype, is_buffer, is_const)
         self._scopes: list[dict[str, tuple[str, bool, bool]]] = []
+        # Verified heap-allocation count temps: __alloc_n_k -> i64 size expr
+        self._heap_count_vars: dict[str, CExpr] = {}
+        # Active heap allocations per block that must be freed before block exit
+        self._heap_allocs_stack: list[list[tuple[str, int]]] = []
 
     def _peek(self, offset: int = 0) -> _Tok:
         idx = self.pos + offset
@@ -107,6 +112,17 @@ class _C99Parser:
         kernel: CKernel | None = None
         while self._peek().kind != "EOF":
             tok = self._peek()
+            if tok.kind == "MARKER" and tok.text == "heap_alloc_helpers":
+                self._next()
+                self.heap_alloc_helpers = True
+                self.helpers.update(
+                    {
+                        "loopty_dim_to_size",
+                        "loopty_checked_mul_size",
+                        "loopty_heap_alloc",
+                    }
+                )
+                continue
             if tok.kind == "IDENT" and tok.text == "static":
                 self._parse_helper()
                 continue
@@ -334,9 +350,101 @@ class _C99Parser:
 
     def _parse_block_stmts(self) -> tuple[CStmt, ...]:
         stmts: list[CStmt] = []
-        while self._peek().kind != "EOF" and self._peek().text != "}":
-            stmts.append(self._parse_stmt())
+        self._heap_allocs_stack.append([])
+        try:
+            while self._peek().kind != "EOF" and self._peek().text != "}":
+                tok = self._peek()
+                if (
+                    self.heap_alloc_helpers
+                    and tok.kind == "IDENT"
+                    and tok.text == "const"
+                    and self._peek(1).text == "size_t"
+                ):
+                    self._parse_heap_count_decl()
+                    continue
+                if (
+                    self.heap_alloc_helpers
+                    and tok.kind == "IDENT"
+                    and tok.text == "free"
+                    and self._peek(1).text == "("
+                ):
+                    self._parse_heap_free()
+                    continue
+                stmts.append(self._parse_stmt())
+            unfreed = self._heap_allocs_stack[-1]
+            if unfreed:
+                buf_name, alloc_line = unfreed[0]
+                raise CReadbackMismatch(
+                    "heap_leak",
+                    f"heap-allocated local buffer {buf_name!r} is never freed",
+                    alloc_line,
+                )
+        finally:
+            self._heap_allocs_stack.pop()
         return tuple(stmts)
+
+    def _parse_heap_size_expr(self) -> CExpr:
+        """Parse verified ``loopty_dim_to_size`` / ``loopty_checked_mul_size`` tree."""
+        tok = self._peek()
+        if tok.kind == "IDENT" and tok.text == "loopty_dim_to_size":
+            self._next()
+            self._expect("(", "loopty_dim_to_size")
+            inner = self._parse_expr()
+            self._expect(")", "loopty_dim_to_size")
+            return inner
+        if tok.kind == "IDENT" and tok.text == "loopty_checked_mul_size":
+            self._next()
+            self._expect("(", "loopty_checked_mul_size")
+            lhs = self._parse_heap_size_expr()
+            self._expect(",", "loopty_checked_mul_size")
+            rhs = self._parse_heap_size_expr()
+            self._expect(")", "loopty_checked_mul_size")
+            return CBinary("*", lhs, rhs, "i64")
+        raise CReadbackParseError(
+            "heap allocation size",
+            f"expected loopty_dim_to_size or loopty_checked_mul_size, "
+            f"found {tok.text!r}",
+            tok.line,
+        )
+
+    def _parse_heap_count_decl(self) -> None:
+        self._expect("const", "heap count declaration")
+        self._expect("size_t", "heap count declaration")
+        name_tok = self._peek()
+        if name_tok.kind != "IDENT":
+            raise CReadbackParseError(
+                "heap count declaration",
+                f"expected count variable name, found {name_tok.text!r}",
+                name_tok.line,
+            )
+        self._next()
+        self._expect("=", "heap count declaration")
+        size_expr = self._parse_heap_size_expr()
+        self._expect(";", "heap count declaration")
+        self._heap_count_vars[name_tok.text] = size_expr
+
+    def _parse_heap_free(self) -> None:
+        line = self._expect("free", "heap free").line
+        self._expect("(", "heap free")
+        buf_tok = self._peek()
+        if buf_tok.kind != "IDENT":
+            raise CReadbackParseError(
+                "memory management call free",
+                f"expected heap buffer identifier in free(), found {buf_tok.text!r}",
+                buf_tok.line,
+            )
+        self._next()
+        self._expect(")", "heap free")
+        self._expect(";", "heap free")
+        pending = self._heap_allocs_stack[-1]
+        idx = next((k for k, (nm, _ln) in enumerate(pending) if nm == buf_tok.text), -1)
+        if idx < 0:
+            raise CReadbackParseError(
+                "memory management call free",
+                f"free({buf_tok.text!r}) does not match an active local heap buffer",
+                line,
+            )
+        pending.pop(idx)
 
     def _parse_stmt(self) -> CStmt:
         tok = self._peek()
@@ -532,11 +640,13 @@ class _C99Parser:
         dtype, is_const = self._parse_type_spec(allow_void=False, allow_const=True)
         assert dtype is not None
         if self._peek().text == "*":
-            raise CReadbackParseError(
-                "local pointer declaration",
-                "local pointer variables are outside the plain-C99 readback subset",
-                self._peek().line,
-            )
+            if not self.heap_alloc_helpers or is_const:
+                raise CReadbackParseError(
+                    "local pointer declaration",
+                    "local pointer variables are outside the plain-C99 readback subset",
+                    self._peek().line,
+                )
+            return self._parse_heap_buffer_decl(dtype, line)
         name_tok = self._peek()
         if name_tok.kind != "IDENT":
             raise CReadbackParseError(
@@ -581,6 +691,70 @@ class _C99Parser:
         self._expect(";", "scalar declaration")
         self._bind(name, dtype, is_buffer=False, is_const=False)
         return CAlloc(name=name, dtype=dtype, size=None, init=init_expr, line=line)
+
+    def _parse_heap_buffer_decl(self, dtype: str, line: int) -> CAlloc:
+        """Parse ``T *[__restrict__] name = (T *)loopty_heap_alloc(...);``."""
+        self._expect("*", "heap buffer declaration")
+        while self._peek().kind == "IDENT" and self._peek().text in (
+            "restrict",
+            "__restrict",
+            "__restrict__",
+        ):
+            self._next()
+        name_tok = self._peek()
+        if name_tok.kind != "IDENT":
+            raise CReadbackParseError(
+                "declaration name",
+                f"expected variable name, found {name_tok.text!r}",
+                name_tok.line,
+            )
+        name = self._next().text
+        self._expect("=", "heap buffer declaration")
+        self._expect("(", "heap buffer cast")
+        cast_dtype, _ = self._parse_type_spec(allow_void=False, allow_const=False)
+        self._expect("*", "heap buffer cast")
+        self._expect(")", "heap buffer cast")
+        self._expect("loopty_heap_alloc", "heap buffer allocation")
+        self._expect("(", "loopty_heap_alloc")
+        count_tok = self._peek()
+        if count_tok.kind == "IDENT" and count_tok.text in self._heap_count_vars:
+            self._next()
+            size_expr = self._heap_count_vars[count_tok.text]
+        else:
+            raw_count = self._parse_expr()
+            if (
+                isinstance(raw_count, CCast)
+                and raw_count.dtype == "u64"
+                and isinstance(raw_count.expr, CConst)
+                and isinstance(raw_count.expr.value, int)
+            ):
+                size_expr = CConst(raw_count.expr.value, "i64")
+            elif isinstance(raw_count, CConst) and isinstance(raw_count.value, int):
+                size_expr = CConst(raw_count.value, "i64")
+            else:
+                raise CReadbackParseError(
+                    "heap allocation count",
+                    f"unsupported count argument to loopty_heap_alloc: {raw_count!r}",
+                    line,
+                )
+        self._expect(",", "loopty_heap_alloc")
+        self._expect("sizeof", "loopty_heap_alloc")
+        self._expect("(", "sizeof")
+        sizeof_dtype, _ = self._parse_type_spec(allow_void=False, allow_const=False)
+        self._expect(")", "sizeof")
+        self._expect(")", "loopty_heap_alloc")
+        self._expect(";", "heap buffer declaration")
+        if cast_dtype != dtype or sizeof_dtype != dtype:
+            raise CReadbackMismatch(
+                "alloc",
+                f"heap buffer {name!r} type mismatch: decl={dtype}, "
+                f"cast={cast_dtype}, sizeof={sizeof_dtype}",
+                line,
+            )
+        self._bind(name, dtype, is_buffer=True, is_const=False)
+        if self._heap_allocs_stack:
+            self._heap_allocs_stack[-1].append((name, line))
+        return CAlloc(name=name, dtype=dtype, size=size_expr, init=None, line=line)
 
     def _parse_assign_or_store(self) -> CStore:
         name_tok = self._next()
@@ -717,10 +891,31 @@ class _C99Parser:
             line=line,
         )
 
-    # --- Expressions (C99 precedence) ---
+    # --- Expressions (C99 precedence via precedence climbing) ---
+
+    _BINOP_PREC: dict[str, int] = {
+        "||": 1,
+        "&&": 2,
+        "|": 3,
+        "^": 4,
+        "&": 5,
+        "==": 6,
+        "!=": 6,
+        "<": 7,
+        "<=": 7,
+        ">": 7,
+        ">=": 7,
+        "<<": 8,
+        ">>": 8,
+        "+": 9,
+        "-": 9,
+        "*": 10,
+        "/": 10,
+        "%": 10,
+    }
 
     def _parse_expr(self) -> CExpr:
-        expr = self._parse_or()
+        expr = self._parse_binop(1)
         if self._peek().text == "?":
             self._next()
             then_expr = self._parse_expr()
@@ -730,58 +925,43 @@ class _C99Parser:
             return CSelect(expr, then_expr, else_expr, dtype)
         return expr
 
-    def _parse_or(self) -> CExpr:
-        left = self._parse_and()
-        while self._peek().text == "||":
-            self._next()
-            right = self._parse_and()
-            left = CBinary("||", left, right, "bool")
-        return left
-
-    def _parse_and(self) -> CExpr:
-        left = self._parse_equality()
-        while self._peek().text == "&&":
-            self._next()
-            right = self._parse_equality()
-            left = CBinary("&&", left, right, "bool")
-        return left
-
-    def _parse_equality(self) -> CExpr:
-        left = self._parse_relational()
-        while self._peek().text in ("==", "!="):
-            op = self._next().text
-            right = self._parse_relational()
-            left = CBinary(op, left, right, "bool")
-        return left
-
-    def _parse_relational(self) -> CExpr:
-        left = self._parse_additive()
-        while self._peek().text in ("<", "<=", ">", ">="):
-            op = self._next().text
-            right = self._parse_additive()
-            left = CBinary(op, left, right, "bool")
-        return left
-
-    def _parse_additive(self) -> CExpr:
-        left = self._parse_multiplicative()
-        while self._peek().text in ("+", "-"):
-            op = self._next().text
-            right = self._parse_multiplicative()
-            dtype = _usual_arith_type(left.dtype, right.dtype)
-            left = CBinary(op, left, right, dtype)
-        return left
-
-    def _parse_multiplicative(self) -> CExpr:
+    def _parse_binop(self, min_prec: int) -> CExpr:
         left = self._parse_unary()
-        while self._peek().text in ("*", "/", "%"):
+        while True:
+            tok = self._peek()
+            prec = self._BINOP_PREC.get(tok.text)
+            if prec is None or prec < min_prec:
+                break
             op = self._next().text
-            right = self._parse_unary()
-            dtype = _usual_arith_type(left.dtype, right.dtype)
-            if op == "%" and dtype not in _FLOAT_SCALARS:
-                # Distinguish raw C truncating integer % from Euclidean floor mod.
-                left = CBinary("c_rem", left, right, dtype)
+            right = self._parse_binop(prec + 1)
+            if op in ("||", "&&", "==", "!=", "<", "<=", ">", ">="):
+                left = CBinary(op, left, right, "bool")
+            elif op in ("|", "^", "&"):
+                if left.dtype not in _INT_SCALARS or right.dtype not in _INT_SCALARS:
+                    raise CReadbackParseError(
+                        f"bitwise operator {op}",
+                        f"bitwise {op!r} requires integer operands, "
+                        f"got {left.dtype}, {right.dtype}",
+                        tok.line,
+                    )
+                res_ty = _usual_arith_type(left.dtype, right.dtype)
+                left = CBinary(op, left, right, res_ty)
+            elif op in ("<<", ">>"):
+                if left.dtype not in _INT_SCALARS or right.dtype not in _INT_SCALARS:
+                    raise CReadbackParseError(
+                        f"shift operator {op}",
+                        f"shift {op!r} requires integer operands, "
+                        f"got {left.dtype}, {right.dtype}",
+                        tok.line,
+                    )
+                left = CBinary(op, left, right, _usual_arith_type(left.dtype, "i32"))
             else:
-                left = CBinary(op, left, right, dtype)
+                dtype = _usual_arith_type(left.dtype, right.dtype)
+                if op == "%" and dtype not in _FLOAT_SCALARS:
+                    # Distinguish raw C truncating integer % from Euclidean floor mod.
+                    left = CBinary("c_rem", left, right, dtype)
+                else:
+                    left = CBinary(op, left, right, dtype)
         return left
 
     def _is_cast_ahead(self) -> bool:
@@ -884,6 +1064,8 @@ class _C99Parser:
                 self._expect(")", f"call to {name}")
                 return self._build_call(name, tuple(args), tok.line)
 
+            if name in self._heap_count_vars:
+                return self._heap_count_vars[name]
             dtype, is_buffer, _is_const = self._lookup(name, tok.line)
             if self._peek().text == "[":
                 if not is_buffer:
