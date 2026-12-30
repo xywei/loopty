@@ -983,3 +983,82 @@ def test_runtime_bounds_checker_accepts_rows_with_undecided_fact() -> None:
     out = np.zeros(2, dtype=np.float64)
     b["f"].bind(cols=cols, x=x, out=out)()
     np.testing.assert_allclose(out, [30.0, 30.0])
+
+
+# ---------------------------------------------------------------------------
+# 11. CachedLIRCKernel.checking_once & auto_checking_once on StageBundle
+# ---------------------------------------------------------------------------
+
+
+def test_cached_lir_c_kernel_checking_once_and_auto_checking_once() -> None:
+    """checking_once / auto_checking_once preserve StageBundle ragged metadata."""
+    from unittest.mock import patch
+
+    import loopty.backends._lir_call_plan as lcp
+
+    n, m = dims("n m")
+    r = Ragged("r")
+
+    @kernel
+    def gather_rag(
+        idx: Arr[Fin[n], r, Fin[m]],  # noqa: F821
+        x: Arr[Fin[m], Real],  # noqa: F821
+        out: Arr[Fin[n], Real],  # noqa: F821
+    ):
+        for i in out.dom:
+            out[i] = 0.0
+            for j in idx.dom[i]:
+                out[i] += x[idx[i, j]]
+
+    bundle = StageBundle(
+        {"g": Schedule(gather_rag, target="c", sizes={"n": 2})},
+        name="repro_checking_once",
+        openmp=False,
+        cache=False,
+    ).compile()
+
+    idx = Rows(
+        np.array([0, 1, 1], dtype=np.int32),
+        offsets=np.array([0, 2, 3], dtype=np.int64),
+    )
+    x = np.array([1.0, 2.0], dtype=np.float64)
+
+    # 1. Explicit checking_once("idx") preserves ragged map & size hints
+    g_once = bundle["g"].checking_once("idx")
+    assert getattr(g_once, "_ragged_offsets_map", None) == {"idx": "off_r"}
+    assert getattr(g_once, "_size_hints", None) == {"n": 2}
+    assert g_once._call_plan._has_active_value_checks is False
+    out1 = np.zeros(2, dtype=np.float64)
+    bound_once = g_once.bind(idx=idx, x=x, out=out1)
+    assert bound_once._has_value_checks is False
+    with patch.object(
+        lcp, "_run_slow_lir_validation", wraps=lcp._run_slow_lir_validation
+    ) as spy:
+        bound_once()
+        bound_once()
+        assert spy.call_count == 0
+    np.testing.assert_allclose(out1, [3.0, 2.0])
+
+    # 2. auto_checking_once() memoizes read-only checked inputs & still catches OOB
+    g_auto = bundle["g"].auto_checking_once()
+    assert getattr(g_auto, "_ragged_offsets_map", None) == {"idx": "off_r"}
+    assert getattr(g_auto, "_size_hints", None) == {"n": 2}
+    assert g_auto._call_plan._has_active_value_checks is False
+    assert "out" not in g_auto._static_inputs
+    out2 = np.zeros(2, dtype=np.float64)
+    bound_auto = g_auto.bind(idx=idx, x=x, out=out2)
+    assert bound_auto._has_value_checks is False
+    with patch.object(
+        lcp, "_run_slow_lir_validation", wraps=lcp._run_slow_lir_validation
+    ) as spy:
+        bound_auto()
+        bound_auto()
+        assert spy.call_count == 0
+    np.testing.assert_allclose(out2, [3.0, 2.0])
+
+    bad_idx = Rows(
+        np.array([0, 99, 1], dtype=np.int32),
+        offsets=np.array([0, 2, 3], dtype=np.int64),
+    )
+    with pytest.raises(ValueError):
+        g_auto.bind(idx=bad_idx, x=x, out=out2)
