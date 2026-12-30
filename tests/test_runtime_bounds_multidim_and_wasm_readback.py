@@ -25,9 +25,12 @@ from loopty import (
     Schedule,
     dims,
     kernel,
+    reduce_max,
+    reduce_min,
     reduce_sum,
     scratch,
 )
+from loopty import math as lm
 from loopty.backends.lir_lower import lower_schedule_to_lir
 from loopty.ir.lir import emit_c
 from loopty.verify.c_readback import verify_c_readback
@@ -205,6 +208,97 @@ def _scratch_target_ragged_indirect(
                 for j in col_idx.dom[r]:
                     for d in Fin.loop(4):
                         out[b, r, d] += tmp[col_idx[r, j], d]
+
+
+@kernel(non_polyhedral=True)
+def _reduce_where_clamped_p2p(
+    starts: Arr[Fin[_n_i], Fin[_n_j], Int],
+    ends: Arr[Fin[_n_i], Fin[_n_j], Int],
+    charges: Arr[Fin[_n_a], np.float64],
+    out_sum: Arr[Fin[_n_i], np.float64],
+    out_max: Arr[Fin[_n_i], np.float64],
+    out_min: Arr[Fin[_n_i], np.float64],
+    max_ppl: Nat,
+    fb_idx: Int,
+) -> None:
+    for i in out_sum.dom:
+        for j in starts.dom[i]:
+            s0 = starts[i, j]
+            s1 = ends[i, j]
+            out_sum[i] = out_sum[i] + reduce_sum(
+                lm.where(
+                    s0 + si < s1,
+                    charges[
+                        lm.where((s0 + si >= 0) & (s0 + si < _n_a), s0 + si, fb_idx)
+                    ],
+                    0.0,
+                )
+                for si in Fin[max_ppl]
+            )
+            if max_ppl > 0:
+                out_max[i] = out_max[i] + reduce_max(
+                    lm.where(
+                        s0 + si < s1,
+                        charges[
+                            lm.where(
+                                (s0 + si >= 0) & (s0 + si < _n_a), s0 + si, fb_idx
+                            )
+                        ],
+                        -1e30,
+                    )
+                    for si in Fin[max_ppl]
+                )
+                out_min[i] = out_min[i] + reduce_min(
+                    lm.where(
+                        s0 + si < s1,
+                        charges[
+                            lm.where(
+                                (s0 + si >= 0) & (s0 + si < _n_a), s0 + si, fb_idx
+                            )
+                        ],
+                        1e30,
+                    )
+                    for si in Fin[max_ppl]
+                )
+
+
+@kernel(non_polyhedral=True)
+def _scratch_self_clamped_reduce(
+    raw_idx: Arr[Fin[_n_i], Fin[_n_j], Int],
+    vals: Arr[Fin[_n_a], np.float64],
+    out: Arr[Fin[_n_i], np.float64],
+    fb_idx: Int,
+) -> None:
+    cand = scratch((raw_idx.dom, Fin[_n_j]), dtype=np.int64)
+    for i in raw_idx.dom:
+        for j in raw_idx.dom[i]:
+            cand[i, j] = raw_idx[i, j]
+        out[i] = reduce_sum(
+            vals[
+                lm.where((cand[i, j] >= 0) & (cand[i, j] < _n_a), cand[i, j], fb_idx)
+            ]
+            * lm.where((cand[i, j] >= 0) & (cand[i, j] < _n_a), 1.0, 0.0)
+            for j in raw_idx.dom[i]
+        )
+
+
+@kernel(non_polyhedral=True)
+def _self_guarded_and_bitwise_index(
+    keys: Arr[Fin[_n_i], np.uint64],
+    coords: Arr[Fin[_n_i], np.float64],
+    lut: Arr[Fin[_n_a], np.float64],
+    out: Arr[Fin[_n_i], np.float64],
+    shift_bits: np.uint64,
+) -> None:
+    for i in out.dom:
+        b = lm.cast(
+            lm.bit_and(lm.rshift(keys[i], shift_bits), np.uint64(255)),
+            np.int64,
+        )
+        c = lm.cast(lm.floor(coords[i]), np.int64)
+        c_clamped = lm.where(c < 0, 0, lm.where(c > 255, 255, c))
+        if (b >= 0) & (b < _n_a):
+            out[i] = lut[b] + lut[c_clamped % 256]
 
 
 class TestRuntimeBoundsMultiDimAndPerf:
@@ -498,6 +592,159 @@ class TestRuntimeBoundsMultiDimAndPerf:
             fn(col_idx=bad_rows, src=src, out=out_bad)
         assert np.all(out_bad == 0.0)
 
+    def test_reduce_where_clamped_indirect_fast_and_oob_sound(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _poison_concrete_interpreter(monkeypatch)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fn = Schedule(_reduce_where_clamped_p2p, target="c").compile_c()
+
+        bc = fn._call_gate.bounds_checker
+        assert bc is not None and bc._vec_plan is not None
+
+        # 512 * 32 * 16 = 262,144 reduction iterations -> must complete < 50 ms!
+        n_i, n_j, n_a, max_ppl = 512, 32, 64, 16
+        starts = np.full((n_i, n_j), 4, dtype=np.int64)
+        ends = np.full((n_i, n_j), 12, dtype=np.int64)
+        charges = np.arange(1, n_a + 1, dtype=np.float64)
+        out_sum = np.zeros(n_i, dtype=np.float64)
+        out_max = np.zeros(n_i, dtype=np.float64)
+        out_min = np.zeros(n_i, dtype=np.float64)
+
+        sup = {
+            "starts": starts,
+            "ends": ends,
+            "charges": charges,
+            "out_sum": out_sum,
+            "out_max": out_max,
+            "out_min": out_min,
+            "max_ppl": max_ppl,
+            "fb_idx": 0,
+        }
+        sz = {"n_i": n_i, "n_j": n_j, "n_a": n_a, "max_ppl": max_ppl}
+        bc.check(sup, sz)
+        t0 = time.perf_counter()
+        bc.check(sup, sz)
+        dt_ms = (time.perf_counter() - t0) * 1e3
+        assert dt_ms < 50.0, f"reduce+where bounds check too slow: {dt_ms:.2f} ms"
+
+        fn(**sup)
+        # charges[4..11] = [5..12], sum=68, max=12, min=5, summed over n_j=32 boxes
+        np.testing.assert_allclose(out_sum, 32.0 * 68.0)
+        np.testing.assert_allclose(out_max, 32.0 * 12.0)
+        np.testing.assert_allclose(out_min, 32.0 * 5.0)
+
+        # Invalid fallback (fb_idx = n_a) when an iteration clamps (s0 + si >= n_a)
+        # MUST raise IndexError BEFORE writing a single byte to output (still 0
+        # Python-interpreter fallbacks!).
+        starts_clamp = np.full((8, 4), n_a - 2, dtype=np.int64)
+        ends_clamp = np.full((8, 4), n_a + 4, dtype=np.int64)
+        out_s_bad = np.zeros(8, dtype=np.float64)
+        out_mx_bad = np.zeros(8, dtype=np.float64)
+        out_mn_bad = np.zeros(8, dtype=np.float64)
+        with pytest.raises(IndexError):
+            fn(
+                starts=starts_clamp,
+                ends=ends_clamp,
+                charges=charges,
+                out_sum=out_s_bad,
+                out_max=out_mx_bad,
+                out_min=out_mn_bad,
+                max_ppl=8,
+                fb_idx=n_a,
+            )
+        assert np.all(out_s_bad == 0.0)
+        assert np.all(out_mx_bad == 0.0)
+        assert np.all(out_mn_bad == 0.0)
+
+        # Negative fallback when an iteration clamps MUST also raise IndexError!
+        with pytest.raises(IndexError):
+            fn(
+                starts=starts_clamp,
+                ends=ends_clamp,
+                charges=charges,
+                out_sum=out_s_bad,
+                out_max=out_mx_bad,
+                out_min=out_mn_bad,
+                max_ppl=8,
+                fb_idx=-1,
+            )
+        assert np.all(out_s_bad == 0.0)
+
+    def test_self_clamped_written_scratch_and_bitwise_index(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _poison_concrete_interpreter(monkeypatch)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fn_sc = Schedule(_scratch_self_clamped_reduce, target="c").compile_c()
+            fn_bw = Schedule(_self_guarded_and_bitwise_index, target="c").compile_c()
+
+        assert fn_sc._call_gate.bounds_checker._vec_plan is not None
+        assert fn_bw._call_gate.bounds_checker._vec_plan is not None
+
+        # 4096 * 32 = 131,072 iterations over self-clamped written scratch array!
+        n_i, n_j, n_a = 4096, 32, 16
+        raw_idx = np.full((n_i, n_j), 3, dtype=np.int64)
+        raw_idx[:, -1] = -5  # clamped to fallback 0 and masked out
+        vals = np.arange(1, n_a + 1, dtype=np.float64)
+        out = np.zeros(n_i, dtype=np.float64)
+
+        t0 = time.perf_counter()
+        fn_sc._call_gate.bounds_checker.check(
+            {"raw_idx": raw_idx, "vals": vals, "out": out, "fb_idx": 0},
+            {"n_i": n_i, "n_j": n_j, "n_a": n_a},
+        )
+        assert (time.perf_counter() - t0) * 1e3 < 50.0
+        fn_sc(raw_idx=raw_idx, vals=vals, out=out, fb_idx=0)
+        np.testing.assert_allclose(out, 31.0 * 4.0)
+
+        # Empty outer loop with empty target array still succeeds without fallback.
+        fn_sc(
+            raw_idx=np.zeros((0, 4), dtype=np.int64),
+            vals=np.zeros(0, dtype=np.float64),
+            out=np.zeros(0, dtype=np.float64),
+            fb_idx=0,
+        )
+
+        # Bitwise/rshift/floor/cast + self-guarded index: valid + OOB refusal!
+        keys = np.array(
+            [0x123456789ABCDEF0, 0xFEDCBA9876543210, 42, 7], dtype=np.uint64
+        )
+        coords = np.array([-3.5, 0.2, 12.9, 500.0], dtype=np.float64)
+        lut = np.arange(256, dtype=np.float64)
+        out_bw = np.zeros(4, dtype=np.float64)
+        fn_bw(keys=keys, coords=coords, lut=lut, out=out_bw, shift_bits=np.uint64(8))
+        expected_b = (keys >> np.uint64(8)) & np.uint64(255)
+        expected_c = np.clip(np.floor(coords).astype(np.int64), 0, 255)
+        np.testing.assert_allclose(out_bw, lut[expected_b] + lut[expected_c])
+
+        # lut smaller than 256 -> c_clamped % 256 = 255 is OOB -> IndexError!
+        out_bw_bad = np.zeros(4, dtype=np.float64)
+        with pytest.raises(IndexError):
+            fn_bw(
+                keys=keys,
+                coords=coords,
+                lut=np.arange(100, dtype=np.float64),
+                out=out_bw_bad,
+                shift_bits=np.uint64(8),
+            )
+        assert np.all(out_bw_bad == 0.0)
+
+        # Unpoison concrete fallback and verify invalid fallback on written scratch
+        # STILL raises IndexError without mutating output!
+        monkeypatch.undo()
+        out_sc_bad = np.zeros(4, dtype=np.float64)
+        with pytest.raises(IndexError):
+            fn_sc(
+                raw_idx=np.full((4, 2), -1, dtype=np.int64),
+                vals=vals,
+                out=out_sc_bad,
+                fb_idx=n_a,
+            )
+        assert np.all(out_sc_bad == 0.0)
+
 
 # ---------------------------------------------------------------------------
 # Issue 2: Proof L3 plain-C99 readback on 2D copy kernel (WASM AOT & term_readback)
@@ -576,3 +823,22 @@ class TestProofL3Wasm2DCopyReadback:
         )
         assert rep.refused, str(rep)
         assert rep.evidence_label == "refused"
+
+    @pytest.mark.parametrize("dt", [np.int8, np.uint8, np.int16, np.uint16])
+    def test_c_readback_subint_ternary_select_promotion(self, dt: type) -> None:
+        @kernel
+        def _subint_sel(
+            a: Arr[Fin[_n_i], dt],  # type: ignore[valid-type]
+            b: Arr[Fin[_n_i], dt],  # type: ignore[valid-type]
+            out: Arr[Fin[_n_i], dt],  # type: ignore[valid-type]
+        ) -> None:
+            for i in out.dom:
+                out[i] = lm.where(a[i] > b[i], a[i], b[i])
+
+        sched = Schedule(_subint_sel, target="c")
+        lir_k = lower_schedule_to_lir(sched)
+        plain_c = emit_c(lir_k)
+        rep = verify_c_readback(
+            lir_k, code=plain_c, original_term=_subint_sel.term, schedule=sched
+        )
+        assert rep.accepted, str(rep)

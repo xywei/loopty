@@ -1025,7 +1025,13 @@ class _LIRReadbackChecker:
                     line,
                 )
                 return
-            if parsed.dtype != spec.dtype.scalar:
+            narrow_promoted = (
+                spec.dtype.scalar in ("i8", "i16", "u8", "u16")
+                and parsed.dtype == "i32"
+                and parsed.then_expr.dtype == spec.dtype.scalar
+                and parsed.else_expr.dtype == spec.dtype.scalar
+            )
+            if not narrow_promoted and parsed.dtype != spec.dtype.scalar:
                 self._fail(
                     "type",
                     f"{label}: select dtype mismatch: "

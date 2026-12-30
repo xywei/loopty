@@ -178,6 +178,9 @@ class _VectorizedAxisCheck:
     inner_scalar_bounds: tuple[_LoopAxisBound | None, ...]
     direct_slice: _DirectSliceSpec | None = None
     target_bound_expr: Any | None = None  # Shape expr for scratch/temp targets
+    static_proof: Any | None = None
+    unguarded_fast: Any | None = None
+    fallback_to_concrete: bool = False
 
 
 @dataclass(frozen=True)
@@ -333,7 +336,20 @@ def _expr_vars_and_arrays(
             continue
         if isinstance(node, CALL_TYPES):
             fn = node.function
-            if not isinstance(fn, VAR_TYPES) or fn.name not in ("abs", "min", "max"):
+            if not isinstance(fn, VAR_TYPES) or fn.name not in (
+                "abs",
+                "min",
+                "max",
+                "bit_and",
+                "bit_or",
+                "bit_xor",
+                "lshift",
+                "rshift",
+                "floor",
+                "ceil",
+                "trunc",
+                "cast",
+            ):
                 return None
             stack.extend(node.parameters)
             continue
@@ -807,12 +823,29 @@ def _build_axis_check(
     dense_ro_arrays: Mapping[str, Any],
     tables: tuple[tuple[str, np.ndarray], ...],
     target_bound_expr: Any | None = None,
+    static_proof: Any | None = None,
+    unguarded_fast: Any | None = None,
 ) -> _VectorizedAxisCheck | None:
     """Compile one axis check with irrelevant-iname projection and additive folding."""
+    from loopty.backends._runtime_bounds_static import (
+        build_unguarded_fast_check,
+        match_static_bound_proof,
+    )
+
     extracted = _extract_isl_bounds(dom, inames)
     if extracted is None:
         return None
     all_bounds, param_conds = extracted
+
+    if not target_is_ragged:
+        if static_proof is None:
+            static_proof = match_static_bound_proof(
+                axis_expr, guards, reflected_map, set(inames), all_bounds
+            )
+        if unguarded_fast is None:
+            unguarded_fast = build_unguarded_fast_check(
+                axis_expr, all_bounds, reflected_map, dense_ro_arrays
+            )
 
     # Collect variables used by guards, param constraints, and axis_expr.
     guard_vars: set[str] = set()
@@ -1008,6 +1041,83 @@ def _build_axis_check(
         inner_scalar_bounds=tuple(inner_scalar_bounds),
         direct_slice=direct_slice,
         target_bound_expr=target_bound_expr,
+        static_proof=static_proof,
+        unguarded_fast=unguarded_fast,
+    )
+
+
+def _build_static_only_axis_check(
+    *,
+    stmt_id: str,
+    target_array: str,
+    axis: int,
+    axis_expr: Any,
+    inames: tuple[str, ...],
+    dom: Any,
+    guards: tuple[Any, ...],
+    reflected_map: Mapping[str, Any],
+    ragged_axis_to_array: Mapping[str, str],
+    dense_ro_arrays: Mapping[str, Any],
+    tables: tuple[tuple[str, np.ndarray], ...],
+    target_bound_expr: Any | None = None,
+) -> _VectorizedAxisCheck | None:
+    """Build a static-proof or unguarded-fast check when written arrays are read."""
+    from loopty.backends._runtime_bounds_static import (
+        build_unguarded_fast_check,
+        match_static_bound_proof,
+    )
+
+    extracted = _extract_isl_bounds(dom, inames)
+    if extracted is None:
+        return None
+    all_bounds, param_conds = extracted
+    all_iname_set = set(inames)
+
+    static_proof = match_static_bound_proof(
+        axis_expr, guards, reflected_map, all_iname_set, all_bounds
+    )
+    unguarded_fast = build_unguarded_fast_check(
+        axis_expr, all_bounds, reflected_map, dense_ro_arrays
+    )
+    if static_proof is None and unguarded_fast is None:
+        return None
+
+    scalar_nonempty: list[_LoopAxisBound] = []
+    for b in all_bounds:
+        bvars = _bound_vars(b, reflected_map)
+        if not (bvars & all_iname_set) and not any(v in reflected_map for v in bvars):
+            scalar_nonempty.append(b)
+    scalar_pcs = tuple(
+        (lin, is_eq)
+        for lin, is_eq in param_conds
+        if not any(
+            nm in reflected_map or nm in all_iname_set for nm, _ in lin.terms
+        )
+    )
+    return _VectorizedAxisCheck(
+        stmt_id=stmt_id,
+        target_array=target_array,
+        axis=axis,
+        target_is_ragged=False,
+        base_expr=axis_expr,
+        scalar_nonempty=tuple(scalar_nonempty),
+        scalar_pcs=scalar_pcs,
+        deferred_pc_reqs=(),
+        active_bounds=(),
+        extra_ne_reqs=(),
+        folded_adds=(),
+        folded_all_scalar=True,
+        guard_reqs=(),
+        reflected_map={},
+        rag_axis_map=dict(ragged_axis_to_array),
+        tables_map=dict(tables),
+        outer_chunkable=False,
+        inner_scalar_bounds=(),
+        direct_slice=None,
+        target_bound_expr=target_bound_expr,
+        static_proof=static_proof,
+        unguarded_fast=unguarded_fast,
+        fallback_to_concrete=True,
     )
 
 
@@ -1166,21 +1276,23 @@ def extract_vectorized_checks(
             if rendered != fact_access_text and rendered != target_subject:
                 continue
 
-            # Verify every array read in sc_guards and idxs is read-only.
+            # Check whether all guards are pure read-only and supported.
+            guards_ro = True
             for g in sc_guards:
                 va = _expr_vars_and_arrays(g, reflected_map)
                 if va is None or not va[1].issubset(allowed_read_arrays):
-                    return None
-            for ix in idxs:
-                va = _expr_vars_and_arrays(ix, reflected_map)
-                if va is None or not va[1].issubset(allowed_read_arrays):
-                    return None
+                    guards_ro = False
+                    break
 
             ptyp = temp_arrays[arr_name] if is_temp_target else arr_params[arr_name]
             is_rag_target = bool(any(ptyp.ragged))
             if is_rag_target:
-                if len(idxs) != 2:
+                if not guards_ro or len(idxs) != 2:
                     return None
+                for ix in idxs:
+                    va = _expr_vars_and_arrays(ix, reflected_map)
+                    if va is None or not va[1].issubset(allowed_read_arrays):
+                        return None
                 chk = _build_axis_check(
                     stmt_id=stmt_id,
                     target_array=arr_name,
@@ -1211,21 +1323,42 @@ def extract_vectorized_checks(
                         va_tb = _expr_vars_and_arrays(tb_expr, reflected_map)
                         if va_tb is None or va_tb[1]:
                             return None
-                    chk = _build_axis_check(
-                        stmt_id=stmt_id,
-                        target_array=arr_name,
-                        axis=ax_i,
-                        target_is_ragged=False,
-                        axis_expr=ax_expr,
-                        inames=sc_inames,
-                        dom=sc_dom,
-                        guards=sc_guards,
-                        reflected_map=reflected_map,
-                        ragged_axis_to_array=ragged_axis_to_array,
-                        dense_ro_arrays=dense_ro_arrays,
-                        tables=tables_tuple,
-                        target_bound_expr=tb_expr,
+                    va_ax = _expr_vars_and_arrays(ax_expr, reflected_map)
+                    ax_ro = (
+                        va_ax is not None
+                        and va_ax[1].issubset(allowed_read_arrays)
                     )
+                    if guards_ro and ax_ro:
+                        chk = _build_axis_check(
+                            stmt_id=stmt_id,
+                            target_array=arr_name,
+                            axis=ax_i,
+                            target_is_ragged=False,
+                            axis_expr=ax_expr,
+                            inames=sc_inames,
+                            dom=sc_dom,
+                            guards=sc_guards,
+                            reflected_map=reflected_map,
+                            ragged_axis_to_array=ragged_axis_to_array,
+                            dense_ro_arrays=dense_ro_arrays,
+                            tables=tables_tuple,
+                            target_bound_expr=tb_expr,
+                        )
+                    else:
+                        chk = _build_static_only_axis_check(
+                            stmt_id=stmt_id,
+                            target_array=arr_name,
+                            axis=ax_i,
+                            axis_expr=ax_expr,
+                            inames=sc_inames,
+                            dom=sc_dom,
+                            guards=sc_guards,
+                            reflected_map=reflected_map,
+                            ragged_axis_to_array=ragged_axis_to_array,
+                            dense_ro_arrays=dense_ro_arrays,
+                            tables=tables_tuple,
+                            target_bound_expr=tb_expr,
+                        )
                     if chk is None:
                         return None
                     key = (
