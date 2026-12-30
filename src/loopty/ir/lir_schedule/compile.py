@@ -207,9 +207,11 @@ class _CompileAndBridgeMixin:
                 "return the transformed Schedule"
             )
 
-        # Lower back to LIR via loopty.backends.lir_lower.lower_schedule_to_lir.
+        # Lower back to LIR and capture whether Lean certified >= 1 step.
         lir_lower_mod = importlib.import_module("loopty.backends.lir_lower")
-        lowered_sub: LIRKernel = lir_lower_mod.lower_schedule_to_lir(
+        lowered_sub: LIRKernel
+        lean_proved: bool
+        lowered_sub, lean_proved = lir_lower_mod._lower_schedule_to_lir_with_cert(
             transformed_sched,
             check_soundness=True,
             strict_soundness=strict_soundness,
@@ -233,7 +235,7 @@ class _CompileAndBridgeMixin:
 
         # Classify evidence honestly.
         evidence: str
-        if certify:
+        if certify and lean_proved:
             evidence = "Lean-proved"
         elif getattr(transformed_sched, "_steps", ()) or getattr(
             transformed_sched, "_records", ()

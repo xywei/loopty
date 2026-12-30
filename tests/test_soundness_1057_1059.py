@@ -31,12 +31,14 @@ from loopty import (
     Arr,
     DType,
     Fin,
+    Nat,
     Real,
     Schedule,
     aot,
     dims,
     kernel,
     reduce_sum,
+    region,
 )
 from loopty.backends.compiled import PolymorphicCompiled
 from loopty.backends.native_c import NativeCUnavailableError, find_c_compiler
@@ -417,3 +419,68 @@ class TestIssue1059LeanProvedEvidenceHonesty:
         )
         c_ok = DisjointWriteContract.from_lanky(cert_fact, loop_var="i")
         assert c_ok.evidence == "Lean-proved"
+
+    def test_on_region_zero_step_certify_without_lean_never_claims_lean_proved(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        real_which = shutil.which
+
+        def no_lean(cmd: str, *args, **kwargs):
+            if cmd == "lean":
+                return None
+            return real_which(cmd, *args, **kwargs)
+
+        monkeypatch.setattr(shutil, "which", no_lean)
+        assert shutil.which("lean") is None
+
+        @kernel(non_polyhedral=True)
+        def double_it(x: Arr[Fin[_n], Real], y: Arr[Fin[_n], Real]):
+            for i in x.dom:
+                y[i] = 2.0 * x[i]
+
+        @kernel(non_polyhedral=True)
+        def double_region(
+            n: Nat,
+            x: Arr[Fin[n], Real],  # noqa: F821
+            y: Arr[Fin[n], Real],  # noqa: F821
+        ) -> None:
+            with region("core"):
+                for i in Fin[n]:
+                    y[i] = 2.0 * x[i]
+
+        x = np.array([1.5, -2.0, 4.0], dtype=np.float64)
+
+        # Exact reproducer: auto-discovered region with outline=True, 0 steps, lean=None
+        fn_auto = (
+            Schedule(double_it)
+            .on_region("i:y", lambda sub: sub, certify=True, outline=True)
+            .compile(openmp=False, cache=False)
+        )
+        assert "Lean-proved" not in fn_auto.evidence
+        assert "structural-checked" in fn_auto.evidence
+        y = np.zeros_like(x)
+        fn_auto(x=x, y=y)
+        np.testing.assert_allclose(y, 2.0 * x)
+
+        # Explicit named region: both outline=False and outline=True, 0 steps, lean=None
+        for outline in (False, True):
+            fn_reg = (
+                Schedule(double_region)
+                .on_region("core", lambda sub: sub, certify=True, outline=outline)
+                .compile(openmp=False, cache=False)
+            )
+            assert "Lean-proved" not in fn_reg.evidence
+            assert "structural-checked" in fn_reg.evidence
+            y = np.zeros_like(x)
+            fn_reg(x=x, y=y)
+            np.testing.assert_allclose(y, 2.0 * x)
+
+            # With an actual step and no Lean on PATH, certify=True MUST raise.
+            with pytest.raises(RuntimeError, match="Lean certification"):
+                Schedule(double_region).on_region(
+                    "core",
+                    lambda sub: sub.split(sub.i, 4),
+                    certify=True,
+                    outline=outline,
+                )
