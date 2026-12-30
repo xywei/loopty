@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import importlib.metadata
 import platform as _stdlib_platform
+import subprocess
+from pathlib import Path
 
 #: The packages whose versions are part of a platform's identity.
 _PACKAGES = ("loopty", "loopy", "islpy", "pymbolic", "numpy", "lanky", "codepy")
@@ -29,6 +32,28 @@ def compiler_kind(version: str) -> str:
     if "gcc" in text or "free software foundation" in text or "(gcc)" in text:
         return "gcc"
     return "cc"
+
+
+@functools.lru_cache(maxsize=32)
+def detect_compiler_kind(cc: str) -> str:
+    """Detect ``"clang"``, ``"gcc"``, or ``"cc"`` from executable or ``--version``."""
+    base = Path(str(cc)).name.lower()
+    if "clang" in base:
+        return "clang"
+    if "gcc" in base or "g++" in base:
+        return "gcc"
+    try:
+        proc = subprocess.run(
+            [cc, "--version"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        first = ((proc.stdout or proc.stderr or "").strip().splitlines() or [""])[0]
+        return compiler_kind(first)
+    except (OSError, subprocess.SubprocessError):
+        return "cc"
 
 
 def compiler_workarounds(cc: str) -> tuple[str, ...]:

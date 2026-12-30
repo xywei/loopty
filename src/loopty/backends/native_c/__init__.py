@@ -103,6 +103,9 @@ from .build import (
     _FOUND_AGAIN as _FOUND_AGAIN,
 )
 from .build import (
+    _LOADED_DIAG_META as _LOADED_DIAG_META,
+)
+from .build import (
     _LOADED_LIB_CACHE as _LOADED_LIB_CACHE,
 )
 from .build import (

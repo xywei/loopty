@@ -32,6 +32,7 @@ ALLOWED_ROOT_PY_FILES: frozenset[str] = frozenset(
         "__init__.py",
         "_skill.py",
         "cli.py",
+        "diagnostics.py",
         "math.py",
         "plugin.py",
         "testing.py",

@@ -97,6 +97,7 @@ class CompiledStageBundle:
         prepared_entries: tuple[_PreparedStageEntry, ...],
         precision_report: Any = None,
         numeric_lint_report: Any = None,
+        diagnostics: Any = None,
     ) -> None:
         self.name = name
         self._shared = shared
@@ -116,6 +117,7 @@ class CompiledStageBundle:
         self._prepared_entries = prepared_entries
         self.precision_report: Any = precision_report
         self.numeric_lint_report: Any = numeric_lint_report
+        self.diagnostics: Any = diagnostics
 
     @property
     def precision_floor(self) -> float:
@@ -278,6 +280,7 @@ class StageBundle:
         target_tol: float | None = None,
         precision_budget: Any = None,
         check_cancellation: bool = False,
+        diagnostics: Any = None,
     ) -> None:
         if not _IDENT_RE.match(name):
             raise ValueError(
@@ -334,6 +337,7 @@ class StageBundle:
         self._target_tol = target_tol
         self._precision_budget = precision_budget
         self._check_cancellation = bool(check_cancellation)
+        self._diagnostics = diagnostics
         self._prepared_cache: tuple[_PreparedStageEntry, ...] | None = None
         self._compiled_cache: CompiledStageBundle | None = None
 
@@ -402,6 +406,7 @@ class StageBundle:
             target_tol=eff_budget.target_tol,
             precision_budget=eff_budget,
             check_cancellation=self._check_cancellation,
+            diagnostics=self._diagnostics,
         )
 
     def precision_report(
@@ -559,6 +564,7 @@ class StageBundle:
         target_tol: float | None = None,
         precision_budget: Any = None,
         check_cancellation: bool | None = None,
+        diagnostics: Any = None,
     ) -> CompiledStageBundle:
         """Compile all stages into **1 C99 TU -> 1 ``.so``** with **1 ``cc`` call**."""
         t0 = time.perf_counter()
@@ -779,6 +785,12 @@ class StageBundle:
         tu_lines.extend(body_sections)
         full_c_source = "\n".join(tu_lines)
 
+        from loopty.diagnostics import build_kernel_diagnostics, resolve_diagnostics
+
+        eff_diag = resolve_diagnostics(
+            self._diagnostics if diagnostics is None else diagnostics
+        )
+
         # 4. Compile ONCE into ONE cached .so (1 cc invocation on cold miss, 0 on hit).
         shared = compile_c_source_cached(
             full_c_source,
@@ -790,8 +802,36 @@ class StageBundle:
             link_flags=tuple(merged_links),
             explicit_cc=eff_cc,
             cache=eff_cache,
+            diagnostics=eff_diag,
         )
         cc_invocations = 0 if shared.cache_hit else 1
+
+        prec_floor = (
+            float(prec_report.worst_error_bound) if prec_report is not None else None
+        )
+        lint_count = (
+            len(lint_report.findings) if lint_report is not None else None
+        )
+        compiler_path = shared.compiler_id.split("|", 1)[0]
+        evidence_map_pre: dict[str, tuple[str, ...]] = {
+            e.export_name: e.evidence for e in entries
+        }
+        bundle_diagnostics = build_kernel_diagnostics(
+            kernel_name=self.name,
+            backend="stage_bundle",
+            compiler=compiler_path,
+            compile_flags=shared.compile_flags,
+            compile_time_ms=shared.load_time_ms,
+            config=eff_diag,
+            source_path=shared.source_path,
+            binary_path=shared.so_path,
+            compiler_stderr=shared.compiler_stderr,
+            evidence=evidence_map_pre,
+            precision_floor=prec_floor,
+            numeric_lint_count=lint_count,
+            cache_hit=shared.cache_hit,
+            cache_tier=shared.cache_tier,
+        )
 
         # 5. Bind unified CallPlan-checked handles onto the ONE shared CDLL.
         handles: dict[str, Any] = {}
@@ -817,6 +857,26 @@ class StageBundle:
                     compiler_id=shared.compiler_id,
                     isa_tag=shared.isa_tag,
                     load_time_ms=shared.load_time_ms,
+                    source_path=shared.source_path,
+                    compiler_stderr=shared.compiler_stderr,
+                    diagnostics_config=eff_diag,
+                )
+                stage_diag = build_kernel_diagnostics(
+                    kernel_name=entry.export_name,
+                    backend="stage_bundle",
+                    compiler=compiler_path,
+                    compile_flags=shared.compile_flags,
+                    compile_time_ms=shared.load_time_ms,
+                    config=eff_diag,
+                    source_path=shared.source_path,
+                    binary_path=shared.so_path,
+                    compiler_stderr=shared.compiler_stderr,
+                    evidence=entry.evidence,
+                    precision_floor=prec_floor,
+                    numeric_lint_count=lint_count,
+                    cache_hit=shared.cache_hit,
+                    cache_tier=shared.cache_tier,
+                    parent_telemetry=bundle_diagnostics.telemetry,
                 )
                 handle = CachedLIRCKernel(
                     name=entry.export_name,
@@ -835,6 +895,7 @@ class StageBundle:
                     callees=entry.callees,
                     bounds_checker=entry.bounds_checker,
                     call_gate=entry.call_gate,
+                    diagnostics=stage_diag,
                 )
                 if entry.size_hints:
                     handle._size_hints = dict(entry.size_hints)
@@ -875,6 +936,7 @@ class StageBundle:
             primary_name = next(iter(handles))
 
         compile_ms = (time.perf_counter() - t0) * 1000.0
+        bundle_diagnostics.compile_time_ms = compile_ms
         compiled = CompiledStageBundle(
             name=self.name,
             shared=shared,
@@ -889,6 +951,7 @@ class StageBundle:
             prepared_entries=entries,
             precision_report=prec_report,
             numeric_lint_report=lint_report,
+            diagnostics=bundle_diagnostics,
         )
         self._compiled_cache = compiled
         return compiled

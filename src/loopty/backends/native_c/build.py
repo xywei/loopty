@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass
 from pathlib import Path
@@ -43,6 +44,7 @@ if TYPE_CHECKING:
     from loopty.verify.decided import Basis
 
 _LOADED_LIB_CACHE: dict[tuple[Any, ...], tuple[Any, Any, Path, tuple[str, ...]]] = {}
+_LOADED_DIAG_META: dict[tuple[Any, ...], tuple[Path | None, str, float, str]] = {}
 _SCHEDULE_KERNEL_CACHE: dict[tuple[Any, ...], NativeCKernel] = {}
 
 
@@ -107,6 +109,7 @@ def _resolve_compile_flags(
     fast_math: bool | None,
     math_policy: Any,
     extra_flags: Sequence[str],
+    diagnostics: Any = None,
 ) -> tuple[str, ...]:
     """Compute validated C99 compiler flags honoring exactness and host capabilities."""
     from loopty.backends.fast_math import (
@@ -196,9 +199,13 @@ def _resolve_compile_flags(
         s = str(flag)
         if s and s not in flags:
             flags.append(s)
-    refuse_fast_math(sched, sched.term.name, flags)
+    from loopty.diagnostics import apply_c_diagnostic_flags, resolve_diagnostics
 
-    return tuple(flags)
+    diag_cfg = resolve_diagnostics(diagnostics)
+    resolved_flags = apply_c_diagnostic_flags(flags, caps.compiler, diag_cfg)
+    refuse_fast_math(sched, sched.term.name, resolved_flags)
+
+    return resolved_flags
 
 
 def _constants_of(sched: Schedule) -> dict[str, Any]:
@@ -255,6 +262,8 @@ class _Unit:
     key: str
     #: Companion compiled entry-check + uniform-ABI trampoline artifact (optional).
     entry_check_artifact: Any = None
+    #: Resolved unified diagnostics configuration for this build.
+    diagnostics_config: Any = None
 
 
 #: A loaded library, its function, its file, and the flags it was built with.
@@ -275,6 +284,7 @@ def _unit_of(
     explicit_cc: str | None = None,
     env_vars: Sequence[str] = ("LOOPTY_CC", "CC"),
     backend: str = "loopy",
+    diagnostics: Any = None,
 ) -> _Unit:
     """Check and print a schedule, and choose its flags."""
     pkg = _pkg()
@@ -323,6 +333,9 @@ def _unit_of(
         from loopty.ir.lir._ftz_c import wrap_c_ftz_daz
 
         c_source = wrap_c_ftz_daz(c_source)
+    from loopty.diagnostics import resolve_diagnostics
+
+    diag_cfg = resolve_diagnostics(diagnostics)
     name, c_params = pkg.parse_c_entrypoint(c_source)
     flags = pkg._resolve_compile_flags(
         sched,
@@ -335,6 +348,7 @@ def _unit_of(
         fast_math=fast_math,
         math_policy=math_policy,
         extra_flags=extra_flags,
+        diagnostics=diag_cfg,
     )
     symbol, shim, argtypes = pkg._called(name, c_params)
 
@@ -354,6 +368,19 @@ def _unit_of(
     )
     compiled_source = c_source + shim + "\n" + ec_artifact.c_source
 
+    key_extra: dict[str, Any] = {
+        "cpu": (
+            pkg.host_cpu_fingerprint()
+            if "-march=native" in flags
+            else "generic"
+        ),
+        "backend": backend,
+        "ftz": ftz_enabled,
+    }
+    diag_key = diag_cfg.cache_key()
+    if diag_key != "off":
+        key_extra["diagnostics"] = diag_key
+
     return _Unit(
         schedule=sched,
         compiler=caps,
@@ -371,17 +398,10 @@ def _unit_of(
             libraries=("m",),
             fn_name=symbol,
             kind="native_c_so",
-            extra={
-                "cpu": (
-                    pkg.host_cpu_fingerprint()
-                    if "-march=native" in flags
-                    else "generic"
-                ),
-                "backend": backend,
-                "ftz": ftz_enabled,
-            },
+            extra=key_extra,
         ),
         entry_check_artifact=ec_artifact,
+        diagnostics_config=diag_cfg,
     )
 
 
@@ -429,24 +449,45 @@ def _hold(
 def _from_disk(unit: _Unit) -> _Loaded | None:
     """The library an earlier process built for ``unit`` alone."""
     from loopty.backends.disk_cache import cache_root, get_native_lib
+    from loopty.diagnostics import (
+        ensure_sanitizer_loadable,
+        read_cached_diag_meta,
+        resolve_diagnostics,
+    )
 
+    t0 = time.perf_counter()
     if cache_root() is None:
         return None
     path = get_native_lib(unit.key, suffix=_SHARED_LIB_SUFFIX)
     if path is None:
         return None
     flags = unit.flags
+    diag_cfg = unit.diagnostics_config or resolve_diagnostics(None)
+    meta_path = path.with_suffix(".meta.json")
     try:
-        lib = ctypes.CDLL(str(path))
-        meta_path = path.with_suffix(".meta.json")
         if meta_path.is_file():
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
             if isinstance(meta.get("effective_flags"), list):
                 flags = tuple(str(f) for f in meta["effective_flags"])
+        ensure_sanitizer_loadable(flags, unit.compiler.compiler, so_path=path)
+        lib = ctypes.CDLL(str(path))
     except OSError:
         with contextlib.suppress(OSError):
             path.unlink(missing_ok=True)
         return None
+    src_p, c_stderr = read_cached_diag_meta(meta_path, diag_cfg)
+    if diag_cfg.keep_source and src_p is None:
+        cand = path.with_suffix(".c")
+        with contextlib.suppress(OSError):
+            cand.write_text(unit.compiled_source, encoding="utf-8")
+            src_p = cand
+    with _pkg()._CACHE_LOCK:
+        _LOADED_DIAG_META[_place(unit)] = (
+            src_p,
+            c_stderr,
+            (time.perf_counter() - t0) * 1000.0,
+            "disk",
+        )
     return _pkg()._hold(unit, lib, unit.symbol, path, flags)
 
 
@@ -507,12 +548,32 @@ def _stored(
 
 def _build_alone(unit: _Unit) -> _Loaded:
     """Compile ``unit`` into a library of its own."""
+    from loopty.backends.disk_cache import cache_root
+    from loopty.diagnostics import ensure_sanitizer_loadable, resolve_diagnostics
+
+    t0 = time.perf_counter()
     pkg = _pkg()
     name = _file_name(unit)
+    diag_cfg = unit.diagnostics_config or resolve_diagnostics(None)
+    kept_src: Path | None = None
+    if diag_cfg.keep_source:
+        root = cache_root()
+        if root is not None:
+            cand_dir = root / "native_libs"
+            with contextlib.suppress(OSError):
+                cand_dir.mkdir(parents=True, exist_ok=True)
+                kept_src = cand_dir / f"{unit.key}.c"
+        if kept_src is None:
+            kept_src = _ephemeral_build_dir() / f"{name}_{unit.key[:16]}.c"
+        kept_src.write_text(unit.compiled_source, encoding="utf-8")
+
     with tempfile.TemporaryDirectory(prefix="loopty_native_c_") as build_dir:
-        source = Path(build_dir) / f"{name}.c"
+        if kept_src is not None:
+            source = kept_src
+        else:
+            source = Path(build_dir) / f"{name}.c"
+            source.write_text(unit.compiled_source, encoding="utf-8")
         built = Path(build_dir) / f"{name}{_SHARED_LIB_SUFFIX}"
-        source.write_text(unit.compiled_source, encoding="utf-8")
         done, flags = pkg._run_compiler(
             unit,
             lambda flags: [
@@ -525,15 +586,23 @@ def _build_alone(unit: _Unit) -> _Loaded:
                 f"Native-C compilation failed for {unit.name!r} "
                 f"with {' '.join(done.args)}:\n{done.stderr}"
             )
-        lib, path = pkg._stored(
-            unit.key,
-            built,
-            name,
-            {
-                "fn_name": unit.symbol,
-                "cc": unit.compiler.compiler,
-                "effective_flags": list(flags),
-            },
+        ensure_sanitizer_loadable(flags, unit.compiler.compiler, so_path=built)
+        meta: dict[str, Any] = {
+            "fn_name": unit.symbol,
+            "cc": unit.compiler.compiler,
+            "effective_flags": list(flags),
+        }
+        if kept_src is not None:
+            meta["source_path"] = str(kept_src)
+        if done.stderr:
+            meta["compiler_stderr"] = done.stderr
+        lib, path = pkg._stored(unit.key, built, name, meta)
+    with pkg._CACHE_LOCK:
+        _LOADED_DIAG_META[_place(unit)] = (
+            kept_src,
+            done.stderr,
+            (time.perf_counter() - t0) * 1000.0,
+            "miss",
         )
     return pkg._hold(unit, lib, unit.symbol, path, flags)
 
@@ -609,6 +678,36 @@ def _handle(
     if getattr(sched, "ftz_enabled", False):
         made.evidence = (*made.evidence, "fp_relaxed")
     made._unit = unit
+    from loopty.diagnostics import (
+        build_kernel_diagnostics,
+        extract_schedule_precision_floor,
+        resolve_diagnostics,
+    )
+
+    diag_cfg = unit.diagnostics_config or resolve_diagnostics(None)
+    with _pkg()._CACHE_LOCK:
+        diag_meta = _LOADED_DIAG_META.get(_place(unit))
+    src_p, c_stderr, c_ms, tier = (
+        diag_meta if diag_meta is not None else (None, "", 0.0, "memory")
+    )
+    made.diagnostics = build_kernel_diagnostics(
+        kernel_name=unit.name,
+        backend="native_c",
+        compiler=unit.compiler.compiler,
+        compile_flags=eff_flags,
+        compile_time_ms=c_ms,
+        config=diag_cfg,
+        source_path=src_p,
+        binary_path=so_path,
+        compiler_stderr=c_stderr,
+        evidence=made.evidence or ("ISL-decided",),
+        precision_floor=extract_schedule_precision_floor(sched),
+        cache_hit=(tier != "miss"),
+        cache_tier=tier,
+    )
+    made._record_telemetry = (
+        made.diagnostics.telemetry if made.diagnostics.telemetry.enabled else None
+    )
     if cross_check_asked():
         from loopty.backends.cross_check import InUse, at_first_call
 
@@ -638,6 +737,7 @@ def compile_native_c(
     explicit_cc: str | None = None,
     env_vars: Sequence[str] = ("LOOPTY_CC", "CC"),
     backend: str = "loopy",
+    diagnostics: Any = None,
 ) -> NativeCKernel:
     """Compile a checked Loopty ``target='c'`` :class:`~loopty.Schedule` to native C.
 
@@ -699,6 +799,7 @@ def compile_native_c(
         explicit_cc=explicit_cc,
         env_vars=env_vars,
         backend=backend,
+        diagnostics=diagnostics,
     )
     loaded = (
         pkg._in_this_process(unit)
@@ -726,11 +827,20 @@ def cached_native_c_kernel(
     extra_flags: Sequence[str] = (),
     explicit_cc: str | None = None,
     env_vars: Sequence[str] = ("LOOPTY_CC", "CC"),
+    diagnostics: Any = None,
 ) -> NativeCKernel:
     """Look up or compile a :class:`NativeCKernel` keyed by *cache_key*."""
+    from loopty.diagnostics import resolve_diagnostics
+
     pkg = _pkg()
+    diag_cfg = resolve_diagnostics(diagnostics)
+    eff_key = (
+        (*cache_key, ("_diag", diag_cfg.cache_key()))
+        if diag_cfg.cache_key() != "off"
+        else cache_key
+    )
     with pkg._CACHE_LOCK:
-        existing = pkg._SCHEDULE_KERNEL_CACHE.get(cache_key)
+        existing = pkg._SCHEDULE_KERNEL_CACHE.get(eff_key)
     if existing is not None:
         _check_basis_again(existing)
         return existing
@@ -749,9 +859,10 @@ def cached_native_c_kernel(
         extra_flags=extra_flags,
         explicit_cc=explicit_cc,
         env_vars=env_vars,
+        diagnostics=diag_cfg,
     )
     with pkg._CACHE_LOCK:
-        pkg._SCHEDULE_KERNEL_CACHE[cache_key] = compiled
+        pkg._SCHEDULE_KERNEL_CACHE[eff_key] = compiled
     return compiled
 
 
@@ -782,12 +893,19 @@ def compile_kernel(
         env_vars=options.get("env_vars", ("LOOPTY_CC", "CC")),
     )
 
+    from loopty.diagnostics import resolve_diagnostics
+
+    diag_cfg = resolve_diagnostics(options.get("diagnostics"))
+    key_opts = dict(options)
+    if diag_cfg.cache_key() != "off":
+        key_opts["_diagnostics"] = diag_cfg.cache_key()
+
     def key() -> str:
         if cache_root() is None:
             raise NoKey("the disk cache is off")
         if cc is None:
             raise NoKey("there is no C compiler")
-        return kernel_key(kernel, schedule, options, cc)
+        return kernel_key(kernel, schedule, key_opts, cc)
 
     why = "nothing was kept for it yet"
     entry: str | None = None
@@ -972,6 +1090,24 @@ def _load_kept(entry: str) -> NativeCKernel | None:
         return None
     kernel.startup = "loaded: an earlier process checked and compiled it"
     kernel.basis = basis
+    from loopty.diagnostics import build_kernel_diagnostics, resolve_diagnostics
+
+    cfg = resolve_diagnostics(None)
+    kernel.diagnostics = build_kernel_diagnostics(
+        kernel_name=kernel.name,
+        backend="native_c",
+        compiler="cc",
+        compile_flags=kernel.compile_flags,
+        compile_time_ms=0.0,
+        config=cfg,
+        binary_path=kernel.so_path,
+        evidence=kernel.evidence or ("ISL-decided",),
+        cache_hit=True,
+        cache_tier="disk",
+    )
+    kernel._record_telemetry = (
+        kernel.diagnostics.telemetry if kernel.diagnostics.telemetry.enabled else None
+    )
     return kernel
 
 

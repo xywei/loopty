@@ -14,6 +14,7 @@ Design invariants:
 from __future__ import annotations
 
 import ctypes
+import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -274,6 +275,8 @@ class _CachedCKernelMixin:
         return bind_lir_kernel(self, args, kwargs)
 
     def __call__(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        rec = getattr(self, "_record_telemetry", None)
+        t0 = time.perf_counter() if rec is not None else 0.0
         fast = self._fast_try_call
         fast_rc: int | None = None
         if fast is not None and self._contract_sink.get() is None:
@@ -284,6 +287,8 @@ class _CachedCKernelMixin:
                 if plan._has_active_value_checks:
                     plan._record_value_check_runs()
                 self.call_count += 1
+                if rec is not None:
+                    rec.record((time.perf_counter() - t0) * 1000.0)
                 sw = self._single_written
                 if sw is not None:
                     nm, pos = sw
@@ -295,6 +300,8 @@ class _CachedCKernelMixin:
                 }
         result = execute_lir_kernel(self, args, kwargs, fast_rc=fast_rc)
         self.call_count += 1
+        if rec is not None:
+            rec.record((time.perf_counter() - t0) * 1000.0)
         return result
 
     def launch(

@@ -163,6 +163,7 @@ class _ScheduleCompileMixin:
         auto_check_once: bool = False,
         strict_soundness: bool | None = None,
         minimum_proof: str | None = None,
+        diagnostics: Any = None,
         **preset_overrides: Any,
     ) -> Compiled | Any:
         """Compile this schedule (disk-cached ``loopy`` C99 default for affine).
@@ -212,7 +213,7 @@ class _ScheduleCompileMixin:
                 verify_readback=verify_readback, static_inputs=static_inputs,
                 checking_once=checking_once, auto_check_once=auto_check_once,
                 strict_soundness=strict_soundness, minimum_proof=minimum_proof,
-                preset_overrides=preset_overrides,
+                diagnostics=diagnostics, preset_overrides=preset_overrides,
             )
 
         sched: Any = self
@@ -340,6 +341,7 @@ class _ScheduleCompileMixin:
                     certify=eff_certify, verify_readback=eff_readback,
                     static_inputs=static_inputs, checking_once=checking_once,
                     auto_check_once=auto_check_once, preset_record=preset_report,
+                    diagnostics=diagnostics,
                 )
             )
 
@@ -385,6 +387,7 @@ class _ScheduleCompileMixin:
                         certify=eff_certify, verify_readback=eff_readback,
                         static_inputs=static_inputs, checking_once=checking_once,
                         auto_check_once=auto_check_once, preset_record=preset_report,
+                        diagnostics=diagnostics,
                     )
                 )
             except LoopyCCacheFallbackNeeded as exc:
@@ -456,6 +459,7 @@ class _ScheduleCompileMixin:
         shape_hints: Mapping[str, int] | None = None,
         sizes: Mapping[str, int] | None = None,
         alignment: int | None = None,
+        diagnostics: Any = None,
     ) -> Any:
         """Compile this schedule into a zero-copy native host C shared library.
 
@@ -509,6 +513,7 @@ class _ScheduleCompileMixin:
                 extra_flags=extra_flags,
                 explicit_cc=explicit_cc,
                 strict_soundness=strict_soundness,
+                diagnostics=diagnostics,
             )
 
         eff_strict = (
@@ -552,6 +557,7 @@ class _ScheduleCompileMixin:
                 extra_flags=extra_flags,
                 explicit_cc=explicit_cc,
                 backend=backend,
+                diagnostics=diagnostics,
             )
             return taking_arguments(compiled, self)
 

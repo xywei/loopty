@@ -135,6 +135,8 @@ class CachedLoopyCKernel(_CachedCKernelMixin):
         preset: Any = None,
         bounds_checker: Any = None,
         call_gate: CheckedCallGate | None = None,
+        diagnostics: Any = None,
+        precision_floor: float | None = None,
     ) -> None:
         self.name = name
         self.c_source = c_source
@@ -175,6 +177,30 @@ class CachedLoopyCKernel(_CachedCKernelMixin):
         )
         self._bounds_checker = self._call_gate.bounds_checker
         self.call_count: int = 0
+        from loopty.diagnostics import build_kernel_diagnostics
+
+        self.diagnostics = (
+            diagnostics
+            if diagnostics is not None
+            else build_kernel_diagnostics(
+                kernel_name=name,
+                backend="loopy_c",
+                compiler=shared.compiler_id.split("|", 1)[0],
+                compile_flags=shared.compile_flags,
+                compile_time_ms=shared.load_time_ms,
+                config=shared.diagnostics_config,
+                source_path=shared.source_path,
+                binary_path=shared.so_path,
+                compiler_stderr=shared.compiler_stderr,
+                evidence=self.evidence,
+                precision_floor=precision_floor,
+                cache_hit=shared.cache_hit,
+                cache_tier=shared.cache_tier,
+            )
+        )
+        self._record_telemetry = (
+            self.diagnostics.telemetry if self.diagnostics.telemetry.enabled else None
+        )
         self._c_param_names = frozenset(p.name for p in self._c_params)
         self._allowed_kw_names = (
             frozenset(self._user_param_names)
@@ -300,6 +326,7 @@ class CachedLoopyCKernel(_CachedCKernelMixin):
             preset=self.preset,
             bounds_checker=self._bounds_checker,
             call_gate=self._call_gate,
+            diagnostics=self.diagnostics,
         )
 
     def _run_slow_validation(
@@ -609,6 +636,7 @@ def compile_loopy_c_cached(
     checking_once: Any = (),
     auto_check_once: bool = False,
     preset_record: Any = None,
+    diagnostics: Any = None,
 ) -> CachedLoopyCKernel:
     """Lower an affine ``Schedule`` via ``loopy`` and compile with ``c_cache``."""
     global _LOOPY_CLEAR_HOOK_REGISTERED
@@ -691,7 +719,10 @@ def compile_loopy_c_cached(
                     explicit_cc=explicit_cc,
                     cache=cache,
                     fp_contract=art["fp_contract"],
+                    diagnostics=diagnostics,
                 )
+                from loopty.diagnostics import extract_schedule_precision_floor
+
                 return CachedLoopyCKernel(
                     name=art["entry_name"],
                     c_source=art["c_source"],
@@ -713,6 +744,7 @@ def compile_loopy_c_cached(
                     plain_readback_report=art["plain_readback_report"],
                     preset=preset_record,
                     bounds_checker=art.get("bounds_checker"),
+                    precision_floor=extract_schedule_precision_floor(schedule),
                 )
 
     strict_ctx = (
@@ -853,9 +885,11 @@ def compile_loopy_c_cached(
         explicit_cc=explicit_cc,
         cache=cache,
         fp_contract=fp_contract,
+        diagnostics=diagnostics,
     )
 
     from loopty.backends._runtime_bounds import build_runtime_bounds_checker
+    from loopty.diagnostics import extract_schedule_precision_floor
 
     bounds_checker = build_runtime_bounds_checker(schedule, basis)
 
@@ -905,4 +939,5 @@ def compile_loopy_c_cached(
         plain_readback_report=plain_readback_report,
         preset=preset_record,
         bounds_checker=bounds_checker,
+        precision_floor=extract_schedule_precision_floor(schedule),
     )

@@ -343,6 +343,10 @@ def __getattr__(name: str) -> _TypingAny:
         mod = importlib.import_module("loopty.backends.aot")
         globals()[name] = mod
         return mod
+    if name == "diagnostics":
+        mod = importlib.import_module("loopty.diagnostics")
+        globals()[name] = mod
+        return mod
     if name == "methods":
         mod = importlib.import_module("loopty.methods")
         globals()[name] = mod
@@ -382,6 +386,7 @@ def __dir__() -> list[str]:
             *_EXPORTS,
             *_ALIASES,
             "aot",
+            "diagnostics",
             "linalg",
             "methods",
             "special",
@@ -508,6 +513,7 @@ if TYPE_CHECKING:
     type Nat = int
     type Real = float
 
+    from loopty import diagnostics as diagnostics
     from loopty._skill import skill_path
     from loopty.backends import aot as aot
     from loopty.backends.aot import (
