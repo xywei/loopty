@@ -313,7 +313,7 @@ class TestRuntimeBoundsMultiDimAndPerf:
 
         bc_guarded = fn_guarded._call_gate.bounds_checker
         assert bc_guarded is not None
-        assert bc_guarded._vec_plan is not None
+        assert bc_guarded._c_plan is not None
 
         n_lam, rl_each, n_ch, n_boxes = 32, 20, 16, 1500
         n_exp = n_lam * rl_each
@@ -386,7 +386,7 @@ class TestRuntimeBoundsMultiDimAndPerf:
         d_ring = np.zeros((n_boxes, n_lam, n_ch), dtype=np.float64)
 
         bc = fn._call_gate.bounds_checker
-        assert bc is not None and bc._vec_plan is not None
+        assert bc is not None and bc._c_plan is not None
         t0 = time.perf_counter()
         bc.check(
             {
@@ -419,7 +419,7 @@ class TestRuntimeBoundsMultiDimAndPerf:
 
         for fn in fns:
             bc = fn._call_gate.bounds_checker
-            assert bc is not None and bc._vec_plan is not None
+            assert bc is not None and bc._c_plan is not None
             out = np.zeros((n_i, n_k), dtype=np.float64)
 
             t0 = time.perf_counter()
@@ -466,7 +466,7 @@ class TestRuntimeBoundsMultiDimAndPerf:
         out = np.zeros((n_b, n_i, n_j), dtype=np.float64)
 
         bc = fn._call_gate.bounds_checker
-        assert bc is not None and bc._vec_plan is not None
+        assert bc is not None and bc._c_plan is not None
         t0 = time.perf_counter()
         bc.check(
             {"idx": idx, "src": src, "out": out},
@@ -571,7 +571,7 @@ class TestRuntimeBoundsMultiDimAndPerf:
             fn = Schedule(_scratch_target_ragged_indirect, target="c").compile_c()
 
         bc = fn._call_gate.bounds_checker
-        assert bc is not None and bc._vec_plan is not None
+        assert bc is not None and bc._c_plan is not None
 
         n_b, n_i = 64, 16
         col_rows = Rows(
@@ -601,7 +601,7 @@ class TestRuntimeBoundsMultiDimAndPerf:
             fn = Schedule(_reduce_where_clamped_p2p, target="c").compile_c()
 
         bc = fn._call_gate.bounds_checker
-        assert bc is not None and bc._vec_plan is not None
+        assert bc is not None and bc._c_plan is not None
 
         # 512 * 32 * 16 = 262,144 reduction iterations -> must complete < 50 ms!
         n_i, n_j, n_a, max_ppl = 512, 32, 64, 16
@@ -681,8 +681,8 @@ class TestRuntimeBoundsMultiDimAndPerf:
             fn_sc = Schedule(_scratch_self_clamped_reduce, target="c").compile_c()
             fn_bw = Schedule(_self_guarded_and_bitwise_index, target="c").compile_c()
 
-        assert fn_sc._call_gate.bounds_checker._vec_plan is not None
-        assert fn_bw._call_gate.bounds_checker._vec_plan is not None
+        assert fn_sc._call_gate.bounds_checker._c_plan is not None
+        assert fn_bw._call_gate.bounds_checker._c_plan is not None
 
         # 4096 * 32 = 131,072 iterations over self-clamped written scratch array!
         n_i, n_j, n_a = 4096, 32, 16
