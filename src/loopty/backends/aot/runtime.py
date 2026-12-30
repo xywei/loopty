@@ -531,6 +531,11 @@ class AOTLibrary:
         handles = object.__getattribute__(self, "_handles")
         if name in handles:
             return handles[name]
+        from loopty.ir.lir._c_ident import sanitize_c_kernel_name
+
+        san = sanitize_c_kernel_name(name)
+        if san != name and san in handles:
+            return handles[san]
         raise AttributeError(
             f"AOTLibrary {self._manifest.name!r} has no kernel {name!r}"
         )

@@ -1001,6 +1001,41 @@ def verify_flash_attention_body(
                             matched_v = v_nm
                             matched_shifted = w_match.shifted_by_max
                             break
+                elif (
+                    b_flat is not None
+                    and b_flat[0] == 1.0
+                    and len(b_flat[1]) == 2
+                    and len(b_flat[2]) == 1
+                ):
+                    # Form C: O = reduce_sum(exp(s) / reduce_sum(exp(s)) * V)
+                    f0, f1 = b_flat[1]
+                    den_expr = b_flat[2][0]
+                    for w_cand, v_cand in ((f0, f1), (f1, f0)):
+                        w_match = _match_exp_weight(
+                            w_cand,
+                            o_red_subst,
+                            o_key_sentinel,
+                            o_dom,
+                            frozenset(),
+                        )
+                        if w_match is None:
+                            continue
+                        v_nm = _match_v_subscript(
+                            v_cand, o_red_subst, o_key_sentinel, w_match.score
+                        )
+                        if v_nm is None:
+                            continue
+                        if _match_denom(
+                            den_expr,
+                            out_subst,
+                            o_dom,
+                            w_match,
+                            frozenset(),
+                        ):
+                            matched_score = w_match.score
+                            matched_v = v_nm
+                            matched_shifted = w_match.shifted_by_max
+                            break
 
     if matched_score is None or matched_v is None:
         raise _fail(

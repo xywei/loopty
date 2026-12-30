@@ -17,7 +17,7 @@ What the reader takes for granted about the machine: ``int`` has 32 bits and
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Any
@@ -27,7 +27,7 @@ import numpy as np
 __all__ = [
     "Assign", "Call", "Cast", "Choice", "Expr", "Function", "If", "Loop", "NotRead",
     "Num", "Op", "Param", "Read", "Stmt", "Table", "Var", "binary", "convert",
-    "library", "read_c", "show", "truth", "usual",
+    "library", "parse_alias_comment", "read_c", "remap_names", "show", "truth", "usual",
 ]
 
 
@@ -947,3 +947,102 @@ def show(node: Expr) -> str:
 def _inner(node: Expr) -> str:
     text = show(node)
     return f"({text})" if isinstance(node, Op | Choice | Cast) else text
+
+
+def parse_alias_comment(text: str) -> dict[str, str]:
+    """Parse ``// (c_name is logical_name; ...)`` into ``{logical: c_name}``."""
+    out: dict[str, str] = {}
+    inner = text.strip().removeprefix("//").strip()
+    if inner.startswith("(") and inner.endswith(")"):
+        for pair in inner[1:-1].split(";"):
+            new_nm, sep, old_nm = pair.strip().partition(" is ")
+            if sep:
+                out[old_nm.strip()] = new_nm.strip()
+    return out
+
+
+def remap_names(function: Function, mapping: Mapping[str, str]) -> Function:
+    """Simultaneously rename declared C identifiers in ``function`` per ``mapping``.
+
+    Refuses with :class:`NotRead` if renaming would merge two distinct declared
+    names in ``function`` (preserving injectivity).
+    """
+    if not mapping:
+        return function
+    declared = [
+        *(p.name for p in function.params),
+        *(t.name for t in function.tables),
+        *(loc.name for loc in function.locals),
+    ]
+    mapped = [mapping.get(name, name) for name in declared]
+    if len(set(mapped)) != len(set(declared)):
+        raise NotRead("identifier remap would collide with an existing declaration")
+
+    def _expr(node: Expr) -> Expr:
+        if isinstance(node, Var):
+            return Var(node.type, mapping.get(node.name, node.name))
+        if isinstance(node, Read):
+            idx = None if node.index is None else _expr(node.index)
+            return Read(node.type, mapping.get(node.name, node.name), idx)
+        if isinstance(node, Op):
+            return Op(node.type, node.op, tuple(_expr(a) for a in node.args))
+        if isinstance(node, Cast):
+            return Cast(node.type, _expr(node.arg))
+        if isinstance(node, Choice):
+            return Choice(
+                node.type, _expr(node.test), _expr(node.then), _expr(node.other)
+            )
+        if isinstance(node, Call):
+            return Call(node.type, node.name, tuple(_expr(a) for a in node.args))
+        return node
+
+    def _stmt(stmt: Stmt) -> Stmt:
+        if isinstance(stmt, Loop):
+            return Loop(
+                mapping.get(stmt.var, stmt.var),
+                stmt.type,
+                _expr(stmt.low),
+                _expr(stmt.high),
+                tuple(_stmt(s) for s in stmt.body),
+                stmt.line,
+            )
+        if isinstance(stmt, If):
+            return If(
+                _expr(stmt.test), tuple(_stmt(s) for s in stmt.body), stmt.line
+            )
+        target = _expr(stmt.target)
+        assert isinstance(target, Read)
+        return Assign(target, _expr(stmt.value), stmt.line)
+
+    params = tuple(
+        Param(
+            mapping.get(p.name, p.name),
+            p.type,
+            p.pointer,
+            p.const,
+            None if p.size is None else _expr(p.size),
+        )
+        for p in function.params
+    )
+    tables = tuple(
+        Table(mapping.get(t.name, t.name), t.type, t.size, t.values)
+        for t in function.tables
+    )
+    locals_ = tuple(
+        Param(
+            mapping.get(loc.name, loc.name),
+            loc.type,
+            loc.pointer,
+            loc.const,
+            None if loc.size is None else _expr(loc.size),
+        )
+        for loc in function.locals
+    )
+    return Function(
+        function.name,
+        params,
+        tables,
+        locals_,
+        tuple(_stmt(s) for s in function.body),
+        function.contraction_off,
+    )

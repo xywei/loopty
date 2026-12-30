@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -150,6 +150,8 @@ def _schedule_has_transforms(schedule: Any) -> bool:
 def _check_parsed_against_original_term(
     term: Term,
     parsed: CKernel,
+    *,
+    c_names: Mapping[str, str] | None = None,
 ) -> list[str]:
     """Verify parsed C99 preserves the original ``Term``'s I/O & producer invariants.
 
@@ -235,17 +237,19 @@ def _check_parsed_against_original_term(
     term_written_params = term_written & param_arrays
     term_ro_params = param_arrays - term_written_params
 
+    cmap = c_names or {}
     for out_arr in sorted(term_written_params):
-        if out_arr not in written_bufs:
+        if cmap.get(out_arr, out_arr) not in written_bufs:
             mismatches.append(
                 f"[term_invariant] output parameter {out_arr!r} written by original "
                 f"Term {term.name!r} is never written in emitted C"
             )
-    for ro_arr in sorted(term_ro_params & written_bufs):
-        mismatches.append(
-            f"[term_invariant] read-only parameter {ro_arr!r} of original Term "
-            f"{term.name!r} is written in emitted C"
-        )
+    for ro_arr in sorted(term_ro_params):
+        if cmap.get(ro_arr, ro_arr) in written_bufs:
+            mismatches.append(
+                f"[term_invariant] read-only parameter {ro_arr!r} of original Term "
+                f"{term.name!r} is written in emitted C"
+            )
 
     # Transitive backward slice from output parameters to input parameters.
     writers_of: dict[str, list[Any]] = {}
@@ -265,7 +269,7 @@ def _check_parsed_against_original_term(
                     worklist.append(r_arr)
 
     for inp_arr in sorted(required_input_params):
-        if inp_arr not in read_bufs:
+        if cmap.get(inp_arr, inp_arr) not in read_bufs:
             mismatches.append(
                 f"[term_invariant] input parameter {inp_arr!r} required by original "
                 f"Term {term.name!r} is never read in emitted C (dropped computation)"
@@ -296,6 +300,7 @@ def _verify_c_against_origin(
     lir_kernel: LIRKernel,
     eff_schedule: Any | None,
     eff_term: Term | None,
+    c_names: Mapping[str, str] | None = None,
 ) -> tuple[str, list[str], str]:
     """Cross-check emitted C against the original ``Schedule`` / ``Term``.
 
@@ -304,11 +309,6 @@ def _verify_c_against_origin(
     """
     rb_not_read_reason = ""
     if eff_schedule is not None:
-        rb_code = c_source
-        if eff_term is not None and parsed.name == lir_kernel.name:
-            rb_code = _rename_c_entrypoint_for_readback(
-                c_source, lir_kernel.name, eff_term.name
-            )
         try:
             from loopty.verify.read_back import read_back as _term_read_back
 
@@ -318,9 +318,11 @@ def _verify_c_against_origin(
             rb_sched = _untagged_schedule_for_readback(eff_schedule) or eff_schedule
             rb = _term_read_back(
                 rb_sched,
-                code=rb_code,
+                code=c_source,
                 strict_param_order=False,
                 allow_lir_syntax=True,
+                expected_name=lir_kernel.name,
+                c_names={} if c_names is None else c_names,
             )
             if rb.verdict == "accepted":
                 return "accepted", [], ""
@@ -513,11 +515,16 @@ def verify_c_readback(
             mismatches=(str(exc),),
         )
 
+    from loopty.ir.lir._c_ident import build_lir_c_ident_map
+
+    c_names = build_lir_c_ident_map(lir_kernel)
     checker = _LIRReadbackChecker(lir_kernel, parsed)
     checker.run()
     mismatches = list(checker.mismatches)
     if eff_term is not None:
-        mismatches.extend(_check_parsed_against_original_term(eff_term, parsed))
+        mismatches.extend(
+            _check_parsed_against_original_term(eff_term, parsed, c_names=c_names)
+        )
     reads, writes, loop_vars, red_ops, stmt_count = _analyze_parsed_kernel(parsed)
 
     # When verifying a Schedule-lowered LIRKernel (e.g. backend="lir" or AOT),
@@ -536,6 +543,7 @@ def verify_c_readback(
                 lir_kernel=lir_kernel,
                 eff_schedule=eff_schedule,
                 eff_term=eff_term,
+                c_names=c_names,
             )
         )
         if origin_status == "refused":
