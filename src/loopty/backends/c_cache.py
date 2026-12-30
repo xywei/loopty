@@ -580,10 +580,13 @@ def compile_c_source_cached(
     wants_native = bool(native and supports_native)
     isa_tag = _host_isa_tag(native=wants_native)
 
+    from loopty.backends.toolchain import build_flags
+
     opt_flag = f"-O{max(0, min(3, int(opt_level)))}"
     cflags_list: list[str] = [
         "-std=c99",
         opt_flag,
+        *build_flags(resolved_cc),
         "-fPIC",
         "-shared",
         "-Wno-unused-parameter",
@@ -598,7 +601,7 @@ def compile_c_source_cached(
     if wants_omp:
         cflags_list.append("-fopenmp")
     cflags_list.extend(str(f) for f in extra_flags)
-    cflags = tuple(cflags_list)
+    cflags = tuple(dict.fromkeys(cflags_list))
     links = tuple(str(lf) for lf in link_flags if str(lf))
 
     key = c_cache_key(

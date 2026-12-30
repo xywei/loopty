@@ -135,6 +135,35 @@ def scheduled(schedule: Schedule, kernel: Any) -> Schedule:
     return out
 
 
+def _rebuild_with_term(
+    schedule: Schedule,
+    kernel: Any,
+    *,
+    term: Term | None,
+    target: str,
+    sizes: dict[str, int],
+    layouts: dict[str, str] | None = None,
+    names_from: Any = None,
+    parent_source: Any = None,
+    force_loopy: bool = False,
+    preserve_assumptions: bool = True,
+) -> Schedule:
+    """Authorized ``rewrites/`` choke-point for ``Schedule(..., _term=...)``."""
+    out = type(schedule)(
+        kernel,
+        target=target,
+        sizes=sizes,
+        strict_soundness=getattr(schedule, "_strict_soundness", None),
+        _layouts=layouts,
+        _term=term,
+        _names_from=names_from,
+        _parent_source=parent_source,
+        _force_loopy=force_loopy,
+    )
+    schedule._transfer_soundness_to(out, preserve_assumptions=preserve_assumptions)
+    return out
+
+
 def rescheduled(
     schedule: Schedule,
     term: Term,
@@ -149,7 +178,8 @@ def rescheduled(
 
     _checked(term)
     state = schedule.__dict__
-    out = schedule._rebuild(
+    out = _rebuild_with_term(
+        schedule,
         schedule._source,
         target=state.get("_raw_target", schedule._target) if target is None else target,
         sizes=dict(schedule._sizes),
@@ -183,7 +213,8 @@ def rescheduled(
 
 def _ensure_loopy_base(schedule: Schedule, skip: int) -> Schedule:
     """Build the eager-``loopy`` base schedule for :meth:`Schedule._ensure_loopy`."""
-    return schedule._rebuild(
+    return _rebuild_with_term(
+        schedule,
         schedule._source if skip else schedule._first_source,
         target=schedule._raw_target,
         sizes=dict(schedule._sizes),

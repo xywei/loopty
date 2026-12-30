@@ -195,7 +195,7 @@ class _ScheduleReductionMixin:
             + walk.stmts,
         )
         del loops
-        out = self._derive(after, text, recipe, array, step, kept)
+        out = self._derive_term(after, text, recipe, array, step, kept)
         out._blocks = blocks
         out._walk = walk
         out._made_by = made
@@ -326,7 +326,7 @@ class _ScheduleReductionMixin:
             ),
         )
         states = {state.name for state in walk.states}
-        out = self._derive(
+        out = self._derive_term(
             after, text, recipe, walk.array, step, kept, remade=states
         )
         out._blocks = self.__dict__.get("_blocks")
@@ -499,7 +499,7 @@ class _ScheduleReductionMixin:
         merged = zip(
             (*sr.rows, *sr.rest), (*sr.stage2_rows, *sr.stage2_rest), strict=True
         )
-        out = self._derive(
+        out = self._derive_term(
             after,
             text,
             recipe,
