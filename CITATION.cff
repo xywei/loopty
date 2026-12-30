@@ -7,8 +7,8 @@ authors:
   - family-names: "Wei"
     given-names: "Xiaoyu"
     email: "xywei@illinois.edu"
-version: "0.20.1"
-date-released: "2026-12-29"
+version: "0.21.0"
+date-released: "2026-12-30"
 doi: "10.5281/zenodo.25638406"
 license: MIT
 repository-code: "https://github.com/xywei/loopty"
