@@ -345,6 +345,10 @@ def __getattr__(name: str) -> _TypingAny:
         mod = importlib.import_module("loopty.special")
         globals()[name] = mod
         return mod
+    if name == "testing":
+        mod = importlib.import_module("loopty.testing")
+        globals()[name] = mod
+        return mod
     exported = _ALIASES.get(name, name)
     module = _EXPORTS.get(exported)
     if module is None:
@@ -363,7 +367,16 @@ def __getattr__(name: str) -> _TypingAny:
 
 def __dir__() -> list[str]:
     return sorted(
-        {*globals(), *_EXPORTS, *_ALIASES, "aot", "linalg", "methods", "special"}
+        {
+            *globals(),
+            *_EXPORTS,
+            *_ALIASES,
+            "aot",
+            "linalg",
+            "methods",
+            "special",
+            "testing",
+        }
     )
 
 
