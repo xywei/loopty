@@ -960,13 +960,12 @@ class CachedLIRCKernel(_CachedCKernelMixin):
             ]
         )
 
-    def checking_once(self, *names: str) -> CachedLIRCKernel:
-        """Return a view checking ``names`` once per live buffer."""
-        if self._contract is None:
-            return self
-        target_names = tuple(names) if names else tuple(self._term_params.keys())
-        new_contract = self._contract.checking_once(target_names)
-        return CachedLIRCKernel(
+    def _clone_with_contract(
+        self,
+        new_contract: Any,
+        static_names: Sequence[str],
+    ) -> CachedLIRCKernel:
+        clone = CachedLIRCKernel(
             name=self.name,
             lir_kernel=self.lir_kernel,
             c_source=self.c_source,
@@ -975,7 +974,7 @@ class CachedLIRCKernel(_CachedCKernelMixin):
             term_params=self._term_params,
             written_names=self._written_names,
             contract=new_contract,
-            static_inputs=self._static_inputs | frozenset(target_names),
+            static_inputs=self._static_inputs | frozenset(static_names),
             size_conditions=self._size_conditions,
             const_values=self._const_values,
             entry_check_artifact=self._entry_check_artifact,
@@ -986,6 +985,40 @@ class CachedLIRCKernel(_CachedCKernelMixin):
             preset=self.preset,
             callees=self.callees,
             bounds_checker=self._bounds_checker,
+        )
+        size_hints = getattr(self, "_size_hints", None)
+        if size_hints:
+            clone._size_hints = dict(size_hints)
+        ragged_offsets_map = getattr(self, "_ragged_offsets_map", None)
+        if ragged_offsets_map:
+            clone._ragged_offsets_map = dict(ragged_offsets_map)
+        return clone
+
+    def checking_once(self, *names: str) -> CachedLIRCKernel:
+        """Return a view checking ``names`` once per live buffer."""
+        if self._contract is None:
+            return self
+        target_names = tuple(names) if names else tuple(self._term_params.keys())
+        new_contract = self._contract.checking_once(target_names)
+        return self._clone_with_contract(new_contract, target_names)
+
+    def auto_checking_once(self) -> CachedLIRCKernel:
+        """Return a view memoizing value checks for all read-only checked inputs."""
+        if self._contract is None:
+            return self
+        written = self._written_names | frozenset(
+            m[0] for m in self._param_meta if m[1] and not m[4]
+        )
+        ro_checked = tuple(
+            n
+            for n in self._term_params
+            if n not in written and self._contract.properties(n)
+        )
+        if not ro_checked:
+            return self
+        return self._clone_with_contract(
+            self._contract.checking_once(ro_checked),
+            ro_checked,
         )
 
 

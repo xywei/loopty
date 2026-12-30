@@ -36,6 +36,8 @@ All notable changes to loopty are recorded here. The format follows
   - Caught `UnsupportedExpressionError` / `ExpressionToAffineConversionError` around `simplify_using_aff` so `TypeCast` subscripts inside ragged loops lower cleanly (**structural-checked**, **numerically tested**).
 - **`RuntimeBoundsChecker._check_concrete` handling of `Rows` with `UndecidedFact`** (#1069):
   - Converted `Rows` arguments via `.numpy()` before passing them into `_executor_copy` and `_check_concrete_values` so `StageBundle`-compiled kernels with both `Ragged` (`Rows`) parameters and open `UndecidedFact`s check concrete bounds without raising `InterpretError` (**structural-checked**, **numerically tested**).
+- **`CachedLIRCKernel.checking_once` ragged metadata preservation and `auto_checking_once()` parity** (#1070):
+  - Preserved `_ragged_offsets_map` and `_size_hints` when cloning `CachedLIRCKernel` in `checking_once(...)` (fixing `TypeError: missing required buffer argument 'off_<ragged>'` on `StageBundle` ragged stages) and added `CachedLIRCKernel.auto_checking_once()` matching `NativeCKernel.auto_checking_once()` so warm `.bind()` calls skip repeated per-call Python validation on read-only checked buffers (**structural-checked**, **numerically tested**).
 
 ## [0.20.0] - 2026-12-29
 
