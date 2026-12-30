@@ -475,6 +475,18 @@ def build_library(
             staged_commits, manifest_pair=(staged_manifest, manifest_path)
         )
 
+    runtime_checkers = {
+        item.evidence.name: item.bounds_checker
+        for item in prepared
+        if item.bounds_checker is not None
+    }
+    if shared_lib_path is not None and runtime_checkers:
+        from loopty.backends.aot.runtime import _register_live_bounds_checkers
+
+        _register_live_bounds_checkers(
+            shared_lib_path, manifest.kernels, runtime_checkers
+        )
+
     return AOTBuildArtifact(
         name=name,
         target="c",
@@ -486,6 +498,7 @@ def build_library(
         source_path=source_path,
         shared_lib_path=shared_lib_path,
         static_lib_path=static_lib_path,
+        _runtime_bounds_checkers=runtime_checkers,
     )
 
 

@@ -33,6 +33,16 @@ def apply_preset(
     :class:`PresetReport` attached (accessible via ``.preset`` and ``.explain()``).
     """
     spec = get_preset(preset)
+    if overrides:
+        from loopty.schedule.helpers import _KNOWN_PRESET_OVERRIDE_KEYS
+
+        allowed_ov = _KNOWN_PRESET_OVERRIDE_KEYS | set(spec.default_overrides)
+        unknown_ov = sorted(k for k in overrides if k not in allowed_ov)
+        if unknown_ov:
+            raise TypeError(
+                f"apply_preset({spec.name!r}) got unexpected override(s): "
+                f"{', '.join(repr(k) for k in unknown_ov)}"
+            )
     opts: dict[str, Any] = {**dict(spec.default_overrides), **overrides}
     steps: list[PresetStepRecord] = []
 

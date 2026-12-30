@@ -1088,6 +1088,93 @@ def _dim_names(mapping: isl.Map, kind: Any) -> tuple[str, ...]:
     return tuple(names)
 
 
+_KNOWN_COMPILE_KWARGS: frozenset[str] = frozenset(
+    {
+        "target",
+        "queue",
+        "preset",
+        "cache",
+        "backend",
+        "openmp",
+        "native",
+        "opt_level",
+        "extra_flags",
+        "explicit_cc",
+        "certify",
+        "verify_readback",
+        "static_inputs",
+        "checking_once",
+        "auto_check_once",
+        "strict_soundness",
+        "minimum_proof",
+    }
+)
+
+_KNOWN_PRESET_OVERRIDE_KEYS: frozenset[str] = frozenset(
+    {
+        "tile_size",
+        "mr",
+        "nr",
+        "kc",
+        "vector_width",
+        "chunk_size",
+        "parity",
+        "fold_axes",
+        "matrix",
+        "local_size",
+        "prefetch_arrays",
+        "disjoint_contract",
+        "gather_loop",
+        "gather_array",
+        "ragged_loop",
+        "parallel_loop",
+        "lib_name",
+        "output_dir",
+        "arena_bytes",
+        "external_modules",
+        "openmp",
+        "certify",
+        "verify_readback",
+        "strict_soundness",
+        "minimum_proof",
+    }
+)
+
+
+def _validate_compile_overrides(
+    *,
+    preset: Any,
+    target: str | None,
+    backend: str | None,
+    preset_overrides: Mapping[str, Any],
+) -> None:
+    """Reject unknown or misspelled keyword arguments to ``Schedule.compile()``."""
+    if not preset_overrides:
+        return
+    import difflib
+
+    allow_preset_keys = (
+        preset is not None
+        or backend == "aot"
+        or target in ("aot_native", "aot_wasm")
+    )
+    allowed = _KNOWN_PRESET_OVERRIDE_KEYS if allow_preset_keys else frozenset()
+    unknown = sorted(k for k in preset_overrides if k not in allowed)
+    if not unknown:
+        return
+    candidates = sorted(_KNOWN_COMPILE_KWARGS | allowed)
+    hints: list[str] = []
+    for key in unknown:
+        close = difflib.get_close_matches(key, candidates, n=1, cutoff=0.6)
+        if close:
+            hints.append(f"{key!r} (did you mean {close[0]!r}?)")
+        else:
+            hints.append(repr(key))
+    raise TypeError(
+        f"compile() got unexpected keyword argument(s): {', '.join(hints)}"
+    )
+
+
 def _refuse_compiled_fallback_if_options_dropped(
     sched: Any,
     *,
@@ -1097,6 +1184,11 @@ def _refuse_compiled_fallback_if_options_dropped(
     eff_certify: bool,
     extra_flags: Sequence[str],
     explicit_cc: str | None,
+    openmp: bool | None = None,
+    native: bool | None = True,
+    opt_level: int = 3,
+    cache: bool = True,
+    minimum_proof: str | None = None,
 ) -> None:
     """Refuse silent fallback to ``compiled()`` when options would be dropped."""
     dropped: list[str] = []
@@ -1104,6 +1196,16 @@ def _refuse_compiled_fallback_if_options_dropped(
         dropped.append(f"verify_readback={eff_readback!r}")
     if eff_certify:
         dropped.append("certify=True")
+    if minimum_proof is not None:
+        dropped.append(f"minimum_proof={minimum_proof!r}")
+    if openmp is not None:
+        dropped.append(f"openmp={openmp!r}")
+    if native is False:
+        dropped.append("native=False")
+    if opt_level != 3:
+        dropped.append(f"opt_level={opt_level!r}")
+    if cache is False:
+        dropped.append("cache=False")
     if extra_flags:
         dropped.append(f"extra_flags={tuple(extra_flags)!r}")
     if explicit_cc is not None:

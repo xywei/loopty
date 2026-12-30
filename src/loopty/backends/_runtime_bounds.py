@@ -38,6 +38,7 @@ class FastIndirectCheck:
     axis: int
     index_array: str
     offset: int = 0
+    scale: int = 1
 
 
 def has_unproved_in_bounds(basis: Any) -> bool:
@@ -62,9 +63,12 @@ def _match_indirect_index(
     expr: Any,
     loop_var: str,
     ro_1d_arrays: Mapping[str, Any],
-) -> tuple[str, int] | None:
-    """Match ``idx[i]`` or ``idx[i] + c`` for a read-only 1D array ``idx``."""
-    from loopty.ir.expr import ADD_TYPES, SUBSCRIPT_TYPES, VAR_TYPES
+) -> tuple[str, int, int] | None:
+    """Match ``idx[i]``, ``idx[i] + c``, or ``a * idx[i] + c`` for a 1D RO array.
+
+    Returns ``(index_array_name, offset, scale)`` or ``None``.
+    """
+    from loopty.ir.expr import ADD_TYPES, PRODUCT_TYPES, SUBSCRIPT_TYPES, VAR_TYPES
 
     def _is_sub(node: Any) -> str | None:
         if not isinstance(node, SUBSCRIPT_TYPES):
@@ -81,24 +85,45 @@ def _match_indirect_index(
             return agg.name
         return None
 
-    direct = _is_sub(expr)
+    def _is_scaled_sub(node: Any) -> tuple[str, int] | None:
+        sub = _is_sub(node)
+        if sub is not None:
+            return sub, 1
+        if isinstance(node, PRODUCT_TYPES):
+            found: str | None = None
+            coeff = 1
+            for ch in node.children:
+                if isinstance(ch, int) and not isinstance(ch, bool):
+                    coeff *= int(ch)
+                    continue
+                s = _is_sub(ch)
+                if s is not None and found is None:
+                    found = s
+                    continue
+                return None
+            if found is not None and coeff != 0:
+                return found, coeff
+        return None
+
+    direct = _is_scaled_sub(expr)
     if direct is not None:
-        return direct, 0
+        return direct[0], 0, direct[1]
 
     if isinstance(expr, ADD_TYPES):
         found_arr: str | None = None
+        scale = 1
         offset = 0
         for ch in expr.children:
             if isinstance(ch, int) and not isinstance(ch, bool):
                 offset += int(ch)
                 continue
-            sub = _is_sub(ch)
-            if sub is not None and found_arr is None:
-                found_arr = sub
+            scaled = _is_scaled_sub(ch)
+            if scaled is not None and found_arr is None:
+                found_arr, scale = scaled
                 continue
             return None
         if found_arr is not None:
-            return found_arr, offset
+            return found_arr, offset, scale
     return None
 
 
@@ -131,9 +156,14 @@ def _extract_fast_checks(
 
     Returns ``None`` if any open fact requires the full concrete-value checker.
     """
+    from lanky.terms import render as _render_term
+
     from loopty.ir.expr import SUBSCRIPT_TYPES, VAR_TYPES
     from loopty.ir.term import Access, ArrType
     from loopty.verify.refusal.core import walk
+
+    def _render_access(arr_name: str, idxs: tuple[Any, ...]) -> str:
+        return f"{arr_name}[{', '.join(_render_term(i) for i in idxs)}]"
 
     if (
         getattr(term, "evaluations", ())
@@ -166,6 +196,8 @@ def _extract_fast_checks(
         if len(parts) < 5:
             return None
         stmt_id = parts[2]
+        role = parts[3]
+        fact_access_text = parts[4]
         stmt = stmts_by_id.get(stmt_id)
         if stmt is None or stmt.guard is not None or stmt.path:
             return None
@@ -174,33 +206,57 @@ def _extract_fast_checks(
         iname = stmt.inames[0]
         target_subject = fact.statement.partition(" is in bounds")[0].strip()
 
-        # Collect candidate accesses in this statement (assignee + RHS).
-        matched_this_fact = False
-        accesses: list[tuple[str, tuple[Any, ...], str]] = [
-            (stmt.assignee.array, tuple(stmt.assignee.indices), str(stmt.assignee))
-        ]
-        for node in walk(stmt.expr):
-            if isinstance(node, Access):
-                accesses.append((node.array, tuple(node.indices), str(node)))
-            elif isinstance(node, SUBSCRIPT_TYPES) and isinstance(
-                node.aggregate, VAR_TYPES
-            ):
-                idxs = node.index if isinstance(node.index, tuple) else (node.index,)
-                accesses.append((node.aggregate.name, tuple(idxs), str(node)))
+        # Collect candidate accesses for the matching role (assignee for write,
+        # RHS expression tree for read) rendered identically to fact IDs.
+        accesses: list[tuple[str, tuple[Any, ...], str]] = []
+        if role in ("write", "acc"):
+            a_idxs = tuple(stmt.assignee.indices)
+            accesses.append(
+                (
+                    stmt.assignee.array,
+                    a_idxs,
+                    _render_access(stmt.assignee.array, a_idxs),
+                )
+            )
+        elif role == "read":
+            for node in walk(stmt.expr):
+                if isinstance(node, Access):
+                    n_idxs = tuple(node.indices)
+                    accesses.append(
+                        (node.array, n_idxs, _render_access(node.array, n_idxs))
+                    )
+                elif isinstance(node, SUBSCRIPT_TYPES) and isinstance(
+                    node.aggregate, VAR_TYPES
+                ):
+                    idxs = (
+                        node.index if isinstance(node.index, tuple) else (node.index,)
+                    )
+                    n_idxs = tuple(idxs)
+                    accesses.append(
+                        (
+                            node.aggregate.name,
+                            n_idxs,
+                            _render_access(node.aggregate.name, n_idxs),
+                        )
+                    )
+        else:
+            return None
 
+        # Require an exact match against this fact's access text so multiple
+        # distinct indirect accesses on the same array (e.g. x[p[i]] + x[q[i]])
+        # each produce their own FastIndirectCheck.
+        matched_this_fact = False
         for arr_name, idxs, rendered in accesses:
             if arr_name not in dense_params:
                 continue
-            if rendered != target_subject and not target_subject.startswith(
-                f"{arr_name}["
-            ):
+            if rendered != fact_access_text and rendered != target_subject:
                 continue
             if len(idxs) != 1:
                 continue
             matched = _match_indirect_index(idxs[0], iname, ro_1d_arrays)
             if matched is None:
                 continue
-            idx_name, offset = matched
+            idx_name, offset, scale = matched
             idx_extent = ro_1d_arrays[idx_name].axes[0]
             if not _domain_matches_1d_extent(stmt.domain, iname, idx_extent):
                 continue
@@ -210,6 +266,7 @@ def _extract_fast_checks(
                 axis=0,
                 index_array=idx_name,
                 offset=offset,
+                scale=scale,
             )
             if chk not in seen:
                 seen.add(chk)
@@ -248,14 +305,21 @@ class RuntimeBoundsChecker:
 
     def serialize_fast(
         self,
-    ) -> tuple[str, tuple[tuple[str, str, int, str, int], ...]] | None:
+    ) -> tuple[str, tuple[tuple[str, str, int, str, int, int], ...]] | None:
         """Return a pickle/digest-safe descriptor when fast checks cover all facts."""
         if self._fast_checks is None:
             return None
         return (
             self._term_name,
             tuple(
-                (c.stmt_id, c.target_array, c.axis, c.index_array, c.offset)
+                (
+                    c.stmt_id,
+                    c.target_array,
+                    c.axis,
+                    c.index_array,
+                    c.offset,
+                    c.scale,
+                )
                 for c in self._fast_checks
             ),
         )
@@ -263,7 +327,7 @@ class RuntimeBoundsChecker:
     @classmethod
     def from_serialized_fast(
         cls,
-        data: tuple[str, tuple[tuple[str, str, int, str, int], ...]],
+        data: tuple[str, tuple[tuple[Any, ...], ...]],
     ) -> RuntimeBoundsChecker:
         """Reconstruct a fast-only checker from :meth:`serialize_fast`."""
         term_name, rows = data
@@ -292,14 +356,20 @@ class RuntimeBoundsChecker:
                     continue
                 bound = int(tgt_arr.shape[chk.axis])
                 off = chk.offset
-                mn = int(idx_arr.min()) + off
-                mx = int(idx_arr.max()) + off
+                scale = chk.scale
+                v_lo = int(idx_arr.min())
+                v_hi = int(idx_arr.max())
+                a = v_lo * scale + off
+                b = v_hi * scale + off
+                mn = a if a <= b else b
+                mx = b if a <= b else a
                 if mn < 0 or mx >= bound:
-                    flat = idx_arr.reshape(-1)
-                    bad_positions = np.flatnonzero(
-                        (flat + off < 0) | (flat + off >= bound)
-                    )
-                    bad_val = int(flat[int(bad_positions[0])]) + off
+                    bad_val = mn if mn < 0 else mx
+                    for raw_v in idx_arr.reshape(-1):
+                        cand = int(raw_v) * scale + off
+                        if cand < 0 or cand >= bound:
+                            bad_val = cand
+                            break
                     raise IndexError(
                         f"{self._term_name}, {chk.stmt_id}: index {bad_val} is out "
                         f"of bounds for axis {chk.axis} with size {bound}"

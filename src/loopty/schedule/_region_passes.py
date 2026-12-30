@@ -346,6 +346,8 @@ class _ScheduleRegionMixin:
             return lir_sched
         from loopty.ir.lir_schedule import LIRSchedule
 
+        ftz_mode = str(getattr(self, "_ftz_mode", "off"))
+        ftz_enabled = bool(getattr(self, "_ftz_enabled", False))
         source = getattr(self, "_source", None)
         if (
             not getattr(self, "_steps", ())
@@ -355,13 +357,20 @@ class _ScheduleRegionMixin:
         ):
             try:
                 lowered = source.to_lir()
-                return LIRSchedule(lowered.kernel, _callees=lowered.callees)
+                return LIRSchedule(
+                    lowered.kernel,
+                    _callees=lowered.callees,
+                    _ftz_mode=ftz_mode,
+                    _ftz_enabled=ftz_enabled,
+                )
             except Exception:  # noqa: BLE001
                 pass
 
         lir_lower_mod = importlib.import_module("loopty.backends.lir_lower")
         lir_knl = lir_lower_mod.lower_schedule_to_lir(self, check_soundness=False)
-        return LIRSchedule(lir_knl)
+        return LIRSchedule(
+            lir_knl, _ftz_mode=ftz_mode, _ftz_enabled=ftz_enabled
+        )
 
     def _wrap_lir_schedule(self, lir_sched: Any) -> Any:
         cls = type(self)

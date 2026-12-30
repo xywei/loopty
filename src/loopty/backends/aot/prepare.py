@@ -18,6 +18,7 @@ from loopty.backends.aot.models import (
     AOTKernelEvidence,
     AOTKernelSpec,
     AOTParamSpec,
+    AOTRuntimeBoundsCheck,
     AOTVerificationError,
     _sha256_text,
 )
@@ -66,7 +67,12 @@ def _format_shape_expr(expr: LIRExpr) -> str:
     return str(expr)
 
 
-def _param_specs_from_lir(kernel: LIRKernel) -> tuple[AOTParamSpec, ...]:
+def _param_specs_from_lir(
+    kernel: LIRKernel,
+    *,
+    term_params: Mapping[str, Any] | None = None,
+) -> tuple[AOTParamSpec, ...]:
+    tparams = dict(term_params or {})
     out: list[AOTParamSpec] = []
     for p in kernel.params:
         np_dt = _LIR_SCALAR_TO_NUMPY.get(p.dtype.scalar)
@@ -75,6 +81,22 @@ def _param_specs_from_lir(kernel: LIRKernel) -> tuple[AOTParamSpec, ...]:
                 f"Unsupported LIR scalar type {p.dtype.scalar!r} on parameter "
                 f"{p.name!r} of kernel {kernel.name!r}"
             )
+        vkind = "none"
+        vbound: str | None = None
+        if p.is_buffer and p.name in tparams:
+            from loopty.backends.entry_check import _classify_param_value_check
+            from loopty.ir.expr import render_expr
+
+            ck, bound = _classify_param_value_check(
+                p.name,
+                tparams[p.name],
+                wide_indices=frozenset(),
+                static_inputs=frozenset(),
+            )
+            if ck in ("fin", "nat", "distinct"):
+                vkind = ck
+                if bound is not None:
+                    vbound = render_expr(bound)
         out.append(
             AOTParamSpec(
                 name=p.name,
@@ -85,6 +107,8 @@ def _param_specs_from_lir(kernel: LIRKernel) -> tuple[AOTParamSpec, ...]:
                 readonly=bool(p.readonly or p.address_space is AddressSpace.CONSTANT),
                 rank=len(p.shape),
                 shape_exprs=tuple(_format_shape_expr(s) for s in p.shape),
+                value_check_kind=vkind,
+                value_bound_expr=vbound,
             )
         )
     return tuple(out)
@@ -277,16 +301,17 @@ class _PreparedKernel:
     entry_check_fn_name: str = ""
     entry_check_c: str = ""
     entry_check_wasm_c: str = ""
+    bounds_checker: Any = None
 
 
 def _collect_soundness_metrics(
     source: Any,
     *,
     strict_soundness: bool | None,
-) -> tuple[bool, int, tuple[str, ...], int, int]:
-    """Return ``(checked, undecided, waived_ids, isl_decided, isl_refuted)``."""
+) -> tuple[bool, int, tuple[str, ...], int, int, Any]:
+    """Return ``(checked, undecided, waived_ids, isl_decided, isl_refuted, basis)``."""
     if isinstance(source, LIRKernel):
-        return False, 0, (), 0, 0
+        return False, 0, (), 0, 0, None
 
     from loopty.schedule.schedule import _SKIP_LOOPY_BUILDABLE_CTX
     from loopty.verify.decided import basis_of
@@ -325,7 +350,7 @@ def _collect_soundness_metrics(
     finally:
         _SKIP_LOOPY_BUILDABLE_CTX.reset(_skip_tok)
 
-    return True, undecided_cnt, waived_ids, decided_cnt, refuted_cnt
+    return True, undecided_cnt, waived_ids, decided_cnt, refuted_cnt, basis
 
 
 def _prepare_kernel(
@@ -427,6 +452,7 @@ def _prepare_kernel(
         s2_waived,
         isl_decided_cnt,
         isl_refuted_cnt,
+        s2_basis,
     ) = _collect_soundness_metrics(soundness_src, strict_soundness=eff_strict)
 
     if isl_refuted_cnt != 0:
@@ -574,6 +600,41 @@ def _prepare_kernel(
         if readback_label == "readback-checked":
             labels.append("readback-checked")
 
+    # 4b. Collect runtime call-time guards (size conditions + undecided bounds).
+    from loopty.backends._runtime_bounds import build_runtime_bounds_checker
+
+    ec_term = getattr(soundness_src, "_term", None) or getattr(
+        soundness_src, "term", None
+    )
+    ec_term_params = dict(ec_term.params) if ec_term is not None else {}
+    ec_written = frozenset(
+        p.name for p in lir_kernel.params if p.is_buffer and not p.readonly
+    )
+    ec_raw_sc = getattr(soundness_src, "_size_conditions", None)
+    if ec_raw_sc:
+        ec_size_conds = tuple(ec_raw_sc)
+    elif ec_term is not None and hasattr(soundness_src, "assumptions"):
+        from loopty.ir.size_conditions import assumed as _assumed_size_conds
+
+        ec_size_conds = tuple(_assumed_size_conds(ec_term, soundness_src.assumptions))
+    elif ec_term is not None and getattr(ec_term, "size_conditions", ()):
+        ec_size_conds = tuple(ec_term.size_conditions)
+    else:
+        ec_size_conds = ()
+    size_condition_texts = tuple(c.text for c in ec_size_conds)
+
+    bounds_checker = build_runtime_bounds_checker(soundness_src, s2_basis)
+    runtime_bounds_checks: tuple[AOTRuntimeBoundsCheck, ...] = ()
+    requires_concrete_bounds_check = False
+    if bounds_checker is not None:
+        ser = bounds_checker.serialize_fast()
+        if ser is not None:
+            runtime_bounds_checks = tuple(
+                AOTRuntimeBoundsCheck(*row) for row in ser[1]
+            )
+        else:
+            requires_concrete_bounds_check = True
+
     lean_label = (
         "Lean-proved"
         if (eff_certify and lean_proved)
@@ -583,7 +644,7 @@ def _prepare_kernel(
     evidence = AOTKernelEvidence(
         name=lir_kernel.name,
         source_kind=_source_kind(spec.source),
-        params=_param_specs_from_lir(lir_kernel),
+        params=_param_specs_from_lir(lir_kernel, term_params=ec_term_params),
         return_type=(
             None if lir_kernel.return_type is None else lir_kernel.return_type.scalar
         ),
@@ -607,26 +668,13 @@ def _prepare_kernel(
         plain_c99_readback_verdict=plain_rb_verdict,
         plain_c99_readback_label=plain_rb_label,
         description=spec.description,
+        size_conditions=size_condition_texts,
+        runtime_bounds_checks=runtime_bounds_checks,
+        requires_concrete_bounds_check=requires_concrete_bounds_check,
     )
     # 5. Generate companion freestanding C99/WASM entry-check function.
     from loopty.backends.entry_check import build_entry_check_lir
 
-    ec_term = getattr(soundness_src, "_term", None) or getattr(
-        soundness_src, "term", None
-    )
-    ec_term_params = dict(ec_term.params) if ec_term is not None else {}
-    ec_written = frozenset(
-        p.name for p in lir_kernel.params if p.is_buffer and not p.readonly
-    )
-    ec_raw_sc = getattr(soundness_src, "_size_conditions", None)
-    if ec_raw_sc:
-        ec_size_conds = tuple(ec_raw_sc)
-    elif ec_term is not None and hasattr(soundness_src, "assumptions"):
-        from loopty.ir.size_conditions import assumed as _assumed_size_conds
-
-        ec_size_conds = tuple(_assumed_size_conds(ec_term, soundness_src.assumptions))
-    else:
-        ec_size_conds = ()
     ec_art_c = build_entry_check_lir(
         lir_kernel.name,
         lir_kernel,
@@ -659,5 +707,6 @@ def _prepare_kernel(
         entry_check_fn_name=ec_art_c.check_fn_name,
         entry_check_c=ec_art_c.c_source,
         entry_check_wasm_c=ec_wasm_code,
+        bounds_checker=bounds_checker,
     )
 
