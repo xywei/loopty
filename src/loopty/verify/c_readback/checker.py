@@ -196,6 +196,183 @@ class _LIRReadbackChecker:
             acc = LIRBinary("*", acc, dim, LIRType.i64())
         return acc
 
+    def _remap_poly(
+        self, poly: dict[tuple[str, ...], int] | None
+    ) -> dict[tuple[str, ...], int] | None:
+        if poly is None or not self.c_names:
+            return poly
+        remapped: dict[tuple[str, ...], int] = {}
+        for mono, coeff in poly.items():
+            key = tuple(sorted(self._cid(v) for v in mono))
+            remapped[key] = remapped.get(key, 0) + coeff
+        return {k: v for k, v in remapped.items() if v != 0}
+
+    @staticmethod
+    def _poly_sub(
+        a: dict[tuple[str, ...], int], b: dict[tuple[str, ...], int]
+    ) -> dict[tuple[str, ...], int]:
+        out = dict(a)
+        for k, v in b.items():
+            nv = out.get(k, 0) - v
+            if nv == 0:
+                out.pop(k, None)
+            else:
+                out[k] = nv
+        return out
+
+    @staticmethod
+    def _poly_add_const(
+        p: dict[tuple[str, ...], int], c: int
+    ) -> dict[tuple[str, ...], int]:
+        out = dict(p)
+        nv = out.get((), 0) + c
+        if nv == 0:
+            out.pop((), None)
+        else:
+            out[()] = nv
+        return out
+
+    @staticmethod
+    def _poly_vars(p: dict[tuple[str, ...], int]) -> set[str]:
+        vs: set[str] = set()
+        for mono in p:
+            vs.update(mono)
+        return vs
+
+    def _lir_strict_pos_conjuncts(
+        self, expr: LIRExpr
+    ) -> list[dict[tuple[str, ...], int]] | None:
+        """Decompose ``expr`` into polynomials ``P`` representing ``AND(P >= 1)``."""
+        if isinstance(expr, LIRBinary):
+            if expr.op == "&&":
+                lhs = self._lir_strict_pos_conjuncts(expr.left)
+                rhs = self._lir_strict_pos_conjuncts(expr.right)
+                if lhs is None or rhs is None:
+                    return None
+                return [*lhs, *rhs]
+            if expr.op in (">=", ">", "<=", "<"):
+                lp = self._remap_poly(_lir_to_int_poly(expr.left))
+                rp = self._remap_poly(_lir_to_int_poly(expr.right))
+                if lp is None or rp is None:
+                    return None
+                if expr.op == ">=":
+                    return [self._poly_add_const(self._poly_sub(lp, rp), 1)]
+                if expr.op == ">":
+                    return [self._poly_sub(lp, rp)]
+                if expr.op == "<=":
+                    return [self._poly_add_const(self._poly_sub(rp, lp), 1)]
+                return [self._poly_sub(rp, lp)]
+        return None
+
+    def _c_strict_pos_conjuncts(
+        self, expr: CExpr
+    ) -> list[dict[tuple[str, ...], int]] | None:
+        """Decompose parsed C ``expr`` into polynomials ``P`` for ``AND(P >= 1)``."""
+        if isinstance(expr, CBinary):
+            if expr.op == "&&":
+                lhs = self._c_strict_pos_conjuncts(expr.left)
+                rhs = self._c_strict_pos_conjuncts(expr.right)
+                if lhs is None or rhs is None:
+                    return None
+                return [*lhs, *rhs]
+            if expr.op in (">=", ">", "<=", "<"):
+                lp = _c_to_int_poly(expr.left)
+                rp = _c_to_int_poly(expr.right)
+                if lp is None or rp is None:
+                    return None
+                if expr.op == ">=":
+                    return [self._poly_add_const(self._poly_sub(lp, rp), 1)]
+                if expr.op == ">":
+                    return [self._poly_sub(lp, rp)]
+                if expr.op == "<=":
+                    return [self._poly_add_const(self._poly_sub(rp, lp), 1)]
+                return [self._poly_sub(rp, lp)]
+        return None
+
+    def _lir_pure_loop_nest_ranges(
+        self, stmts: Sequence[LIRStmt]
+    ) -> list[dict[tuple[str, ...], int]]:
+        """Return ``(stop - start)`` polynomials of a pure nested loop chain."""
+        ranges: list[dict[tuple[str, ...], int]] = []
+        outer_vars: set[str] = set()
+        cur = stmts
+        while len(cur) == 1:
+            st = cur[0]
+            if isinstance(st, LIRFor):
+                step_p = _lir_to_int_poly(st.step)
+                if (
+                    step_p is None
+                    or len(step_p) != 1
+                    or () not in step_p
+                    or step_p[()] <= 0
+                ):
+                    break
+                sp = self._remap_poly(_lir_to_int_poly(st.start))
+                ep = self._remap_poly(_lir_to_int_poly(st.stop))
+                if sp is not None and ep is not None:
+                    diff = self._poly_sub(ep, sp)
+                    if self._poly_vars(diff).isdisjoint(outer_vars):
+                        ranges.append(diff)
+                outer_vars.add(self._cid(st.var))
+                cur = st.body
+            elif isinstance(st, LIRIf) and not st.else_body:
+                cur = st.then_body
+            else:
+                break
+        return ranges
+
+    def _c_pure_loop_nest_ranges(
+        self, stmts: Sequence[CStmt]
+    ) -> list[dict[tuple[str, ...], int]]:
+        """Return ``(stop - start)`` polynomials of a pure C nested loop chain."""
+        ranges: list[dict[tuple[str, ...], int]] = []
+        outer_vars: set[str] = set()
+        cur = stmts
+        while len(cur) == 1:
+            st = cur[0]
+            if isinstance(st, CLoop):
+                step_p = _c_to_int_poly(st.step)
+                if (
+                    step_p is None
+                    or len(step_p) != 1
+                    or () not in step_p
+                    or step_p[()] <= 0
+                ):
+                    break
+                sp = _c_to_int_poly(st.start)
+                ep = _c_to_int_poly(st.stop)
+                if sp is not None and ep is not None:
+                    if st.inclusive:
+                        ep = self._poly_add_const(ep, 1)
+                    diff = self._poly_sub(ep, sp)
+                    if self._poly_vars(diff).isdisjoint(outer_vars):
+                        ranges.append(diff)
+                outer_vars.add(st.var)
+                cur = st.body
+            elif isinstance(st, CIf) and not st.else_body:
+                cur = st.then_body
+            else:
+                break
+        return ranges
+
+    def _is_redundant_lir_guard(self, st: LIRStmt) -> bool:
+        if not isinstance(st, LIRIf) or st.else_body:
+            return False
+        conj = self._lir_strict_pos_conjuncts(st.cond)
+        if not conj:
+            return False
+        ranges = self._lir_pure_loop_nest_ranges(st.then_body)
+        return bool(ranges) and all(p in ranges for p in conj)
+
+    def _is_redundant_c_guard(self, st: CStmt) -> bool:
+        if not isinstance(st, CIf) or st.else_body:
+            return False
+        conj = self._c_strict_pos_conjuncts(st.cond)
+        if not conj:
+            return False
+        ranges = self._c_pure_loop_nest_ranges(st.then_body)
+        return bool(ranges) and all(p in ranges for p in conj)
+
     def _check_block(
         self,
         spec_stmts: Sequence[LIRStmt],
@@ -203,27 +380,53 @@ class _LIRReadbackChecker:
         *,
         context: str,
     ) -> None:
+        s_list = list(spec_stmts)
+        c_list = list(c_stmts)
         si = 0
         ci = 0
-        ns = len(spec_stmts)
-        nc = len(c_stmts)
 
-        while si < ns and ci < nc:
-            s_stmt = spec_stmts[si]
-            c_stmt = c_stmts[ci]
+        while si < len(s_list) and ci < len(c_list):
+            s_stmt = s_list[si]
+            c_stmt = c_list[ci]
+
+            # Unwrap provably redundant loop-emptiness guards (e.g. ISL's
+            # hoisted ``if (nrows >= 1 && ncols >= 1)`` vs Loopy's inner
+            # ``if (-1 + ncols >= 0)``) only when the two sides disagree on
+            # guard placement, preserving exact guard/loop-bound diagnostics
+            # when both sides carry matching guards.
+            if not isinstance(c_stmt, CIf) and self._is_redundant_lir_guard(s_stmt):
+                assert isinstance(s_stmt, LIRIf)
+                s_list[si : si + 1] = list(s_stmt.then_body)
+                continue
+            if not isinstance(s_stmt, LIRIf) and self._is_redundant_c_guard(c_stmt):
+                assert isinstance(c_stmt, CIf)
+                c_list[ci : ci + 1] = list(c_stmt.then_body)
+                continue
+            if (
+                isinstance(s_stmt, LIRIf)
+                and isinstance(c_stmt, CIf)
+                and self._is_redundant_lir_guard(s_stmt)
+                and self._is_redundant_c_guard(c_stmt)
+            ):
+                s_conj = self._lir_strict_pos_conjuncts(s_stmt.cond)
+                c_conj = self._c_strict_pos_conjuncts(c_stmt.cond)
+                if s_conj != c_conj:
+                    s_list[si : si + 1] = list(s_stmt.then_body)
+                    c_list[ci : ci + 1] = list(c_stmt.then_body)
+                    continue
 
             # LIRAlloc(buffer, init=...) expands into CAlloc + init CLoop.
             if isinstance(s_stmt, LIRAlloc) and s_stmt.is_buffer:
                 self.buffer_shapes[s_stmt.name] = s_stmt.shape
                 self.buffer_dtypes[s_stmt.name] = s_stmt.dtype.scalar
-                self._check_buffer_alloc(s_stmt, c_stmts, ci, context=context)
+                self._check_buffer_alloc(s_stmt, c_list, ci, context=context)
                 si += 1
                 ci += 2 if s_stmt.init is not None else 1
                 continue
 
             # LIRAtomic with result_var expands into CLet + CAtomic.
             if isinstance(s_stmt, LIRAtomic) and s_stmt.result_var is not None:
-                self._check_atomic_with_result(s_stmt, c_stmts, ci, context=context)
+                self._check_atomic_with_result(s_stmt, c_list, ci, context=context)
                 si += 1
                 ci += 2
                 continue
@@ -232,19 +435,20 @@ class _LIRReadbackChecker:
             si += 1
             ci += 1
 
-        if si < ns:
-            dropped = [type(x).__name__ for x in spec_stmts[si:]]
+        if si < len(s_list):
+            dropped = [type(x).__name__ for x in s_list[si:]]
             self._fail(
                 "dropped_statement",
-                f"in {context}: {ns - si} statement(s) missing from C99 ({dropped})",
+                f"in {context}: {len(s_list) - si} statement(s) missing "
+                f"from C99 ({dropped})",
             )
-        elif ci < nc:
-            extra = [type(x).__name__ for x in c_stmts[ci:]]
+        elif ci < len(c_list):
+            extra = [type(x).__name__ for x in c_list[ci:]]
             self._fail(
                 "extra_statement",
-                f"in {context}: {nc - ci} unexpected extra statement(s) "
+                f"in {context}: {len(c_list) - ci} unexpected extra statement(s) "
                 f"in C99 ({extra})",
-                getattr(c_stmts[ci], "line", None),
+                getattr(c_list[ci], "line", None),
             )
 
     def _check_buffer_alloc(
