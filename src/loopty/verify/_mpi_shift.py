@@ -703,6 +703,98 @@ def _has_divided_reduction(
     return False
 
 
+def _is_integer_arr_type(arr_type: Any) -> bool:
+    """Return True if ``arr_type`` (or scalar sort) has an exact integer dtype."""
+    if arr_type is None:
+        return False
+    dtype = getattr(arr_type, "dtype", arr_type)
+    if dtype is None:
+        return False
+    if hasattr(dtype, "bound"):  # FinType
+        return True
+    name = getattr(dtype, "name", None)
+    if isinstance(name, str):
+        return name in ("Int", "Nat", "Bool") or name.startswith(
+            ("Int", "UInt", "int", "uint")
+        )
+    kind = getattr(dtype, "kind", None)
+    return kind in ("i", "u", "b")
+
+
+def _expr_is_exact_integer(expr: Any, all_arrays: Mapping[str, Any]) -> bool:
+    """Return True iff ``expr`` produces an exact integer (no float truncation)."""
+    from loopty.ir.expr import (
+        ADD_TYPES,
+        FLOORDIV_TYPES,
+        IF_TYPES,
+        PRODUCT_TYPES,
+        QUOTIENT_TYPES,
+        REMAINDER_TYPES,
+        VAR_TYPES,
+    )
+    from loopty.ir.term import Reduction
+
+    if isinstance(expr, bool | int):
+        return True
+    if isinstance(expr, float | complex):
+        return False
+    if isinstance(expr, QUOTIENT_TYPES):
+        return False
+    if isinstance(expr, Reduction):
+        return _expr_is_exact_integer(expr.body, all_arrays)
+    acc = _extract_array_access(expr)
+    if acc is not None:
+        return _is_integer_arr_type(all_arrays.get(acc[0]))
+    if isinstance(expr, VAR_TYPES):
+        typ = all_arrays.get(expr.name)
+        if typ is None:
+            return True
+        return _is_integer_arr_type(typ)
+    if isinstance(expr, (ADD_TYPES, PRODUCT_TYPES)):
+        return all(_expr_is_exact_integer(c, all_arrays) for c in expr.children)
+    if isinstance(expr, (FLOORDIV_TYPES, REMAINDER_TYPES)):
+        return _expr_is_exact_integer(
+            getattr(expr, "numerator", None), all_arrays
+        ) and _expr_is_exact_integer(getattr(expr, "denominator", None), all_arrays)
+    if isinstance(expr, IF_TYPES):
+        return _expr_is_exact_integer(
+            getattr(expr, "then", None), all_arrays
+        ) and _expr_is_exact_integer(getattr(expr, "else_", None), all_arrays)
+    return False
+
+
+def _reads_any_array(expr: Any, target_arrays: set[str]) -> str | None:
+    """Return the first array name in ``target_arrays`` read anywhere in ``expr``."""
+    from loopty.ir.description import fast_init_args
+    from loopty.ir.expr import EXPR_NODE_TYPES
+    from loopty.ir.term import Reduction
+
+    if not target_arrays:
+        return None
+    stack: list[Any] = [expr]
+    while stack:
+        cur = stack.pop()
+        if cur is None or isinstance(cur, (int, float, bool, str)):
+            continue
+        acc = _extract_array_access(cur)
+        if acc is not None:
+            arr_name, acc_indices = acc
+            if arr_name in target_arrays:
+                return arr_name
+            stack.extend(acc_indices)
+            continue
+        if isinstance(cur, Reduction):
+            stack.append(cur.body)
+            if cur.clause is not None:
+                stack.append(cur.clause)
+            continue
+        if isinstance(cur, EXPR_NODE_TYPES):
+            stack.extend(fast_init_args(cur))
+        elif isinstance(cur, (tuple, list)):
+            stack.extend(cur)
+    return None
+
+
 def _check_reduce_op_homomorphic(
     isl: Any,
     expr: Any,
@@ -715,195 +807,189 @@ def _check_reduce_op_homomorphic(
     div_inames: Mapping[str, int],
     size_var_to_axis: Mapping[str, int],
     reduced_outputs: set[str],
+    output_is_int: bool = False,
+    all_arrays: Mapping[str, Any] = (),  # type: ignore[assignment]
 ) -> tuple[bool, str]:
     """Verify that ``expr`` is rank-homomorphic under MPI allreduce ``op``."""
     from loopty.ir.expr import (
         ADD_TYPES,
+        FLOORDIV_TYPES,
         IF_TYPES,
         PRODUCT_TYPES,
-        QUOTIENT_BASE_TYPES,
+        QUOTIENT_TYPES,
+        REMAINDER_TYPES,
     )
     from loopty.ir.term import Reduction
 
-    inv_kw = dict(
-        axes=axes,
-        dist_arrays_per_axis=dist_arrays_per_axis,
-        divided_sizes_per_axis=divided_sizes_per_axis,
-        div_inames=div_inames,
-        size_var_to_axis=size_var_to_axis,
-        reduced_outputs=reduced_outputs,
+    arrays_map: Mapping[str, Any] = (
+        all_arrays if isinstance(all_arrays, Mapping) else {}
     )
 
-    if isinstance(expr, Reduction):
-        if expr.op != op:
-            return (
-                False,
-                f"reduction operator `{expr.op}` in `{_render(expr)}` does not "
-                f"match distribute_mpi reduce_op={op!r} (combining partial "
-                f"`{expr.op}` results with `{op}` depends on the number of ranks)",
-            )
-        covered = _reduction_covered_axes(
-            isl, expr, remaining_axes, divided_sizes_per_axis, dist_arrays_per_axis
-        )
-        if not covered:
-            return (
-                False,
-                f"reduction `{_render(expr)}` does not reduce over divided "
-                f"axis {remaining_axes} (each rank would evaluate the full "
-                f"reduction and combine duplicates across ranks)",
-            )
-        still_needed = tuple(ax for ax in remaining_axes if ax not in covered)
-        if still_needed:
-            inner_div = {**div_inames, **{v: ax for ax, v in covered.items()}}
-            return _check_reduce_op_homomorphic(
-                isl,
-                expr.body,
-                op=op,
-                remaining_axes=still_needed,
-                axes=axes,
-                dist_arrays_per_axis=dist_arrays_per_axis,
-                divided_sizes_per_axis=divided_sizes_per_axis,
-                div_inames=inner_div,
-                size_var_to_axis=size_var_to_axis,
-                reduced_outputs=reduced_outputs,
-            )
-        if _has_divided_reduction(
+    def _is_inv(node: Any, cur_div: Mapping[str, int]) -> bool:
+        return _is_rank_invariant_expr(
             isl,
-            expr.body,
-            axes=axes,
-            divided_sizes_per_axis=divided_sizes_per_axis,
-            dist_arrays_per_axis=dist_arrays_per_axis,
-        ) or (
-            expr.clause is not None
-            and _has_divided_reduction(
-                isl,
-                expr.clause,
-                axes=axes,
-                divided_sizes_per_axis=divided_sizes_per_axis,
-                dist_arrays_per_axis=dist_arrays_per_axis,
-            )
-        ):
-            return (
-                False,
-                f"nested reduction over divided axis inside `{_render(expr)}` "
-                f"is not rank-invariant for reduce_op={op!r}",
-            )
-        return True, ""
-
-    if isinstance(expr, IF_TYPES):
-        cond = getattr(expr, "condition", None)
-        then_b = getattr(expr, "then", None)
-        else_b = getattr(expr, "else_", None)
-        if not _is_rank_invariant_expr(isl, cond, **inv_kw):
-            return (
-                False,
-                f"conditional `{_render(expr)}` is not rank-invariant for "
-                f"reduce_op={op!r}",
-            )
-        ok_t, msg_t = _check_reduce_op_homomorphic(
-            isl,
-            then_b,
-            op=op,
-            remaining_axes=remaining_axes,
+            node,
             axes=axes,
             dist_arrays_per_axis=dist_arrays_per_axis,
             divided_sizes_per_axis=divided_sizes_per_axis,
-            div_inames=div_inames,
-            size_var_to_axis=size_var_to_axis,
-            reduced_outputs=reduced_outputs,
-        )
-        if not ok_t:
-            return False, msg_t
-        return _check_reduce_op_homomorphic(
-            isl,
-            else_b,
-            op=op,
-            remaining_axes=remaining_axes,
-            axes=axes,
-            dist_arrays_per_axis=dist_arrays_per_axis,
-            divided_sizes_per_axis=divided_sizes_per_axis,
-            div_inames=div_inames,
+            div_inames=cur_div,
             size_var_to_axis=size_var_to_axis,
             reduced_outputs=reduced_outputs,
         )
 
-    if op == "sum":
-        if isinstance(expr, ADD_TYPES):
-            for child in expr.children:
-                ok_c, msg_c = _check_reduce_op_homomorphic(
-                    isl,
-                    child,
-                    op=op,
-                    remaining_axes=remaining_axes,
-                    axes=axes,
-                    dist_arrays_per_axis=dist_arrays_per_axis,
-                    divided_sizes_per_axis=divided_sizes_per_axis,
-                    div_inames=div_inames,
-                    size_var_to_axis=size_var_to_axis,
-                    reduced_outputs=reduced_outputs,
+    def _rec(
+        node: Any, rem_axes: tuple[int, ...], cur_div: Mapping[str, int]
+    ) -> tuple[bool, str]:
+        if isinstance(node, Reduction):
+            if node.op != op:
+                return (
+                    False,
+                    f"reduction operator `{node.op}` in `{_render(node)}` does not "
+                    f"match distribute_mpi reduce_op={op!r} (combining partial "
+                    f"`{node.op}` results with `{op}` depends on the number of ranks)",
                 )
-                if not ok_c:
-                    return (
-                        False,
-                        f"additive term `{_render(child)}` in `{_render(expr)}` "
-                        f"is not a homomorphic sum reduction across ranks ({msg_c})",
-                    )
+            covered = _reduction_covered_axes(
+                isl, node, rem_axes, divided_sizes_per_axis, dist_arrays_per_axis
+            )
+            if not covered:
+                return (
+                    False,
+                    f"reduction `{_render(node)}` does not reduce over divided "
+                    f"axis {rem_axes} (each rank would evaluate the full "
+                    f"reduction and combine duplicates across ranks)",
+                )
+            still_needed = tuple(ax for ax in rem_axes if ax not in covered)
+            if still_needed:
+                inner_div = {**cur_div, **{v: ax for ax, v in covered.items()}}
+                return _rec(node.body, still_needed, inner_div)
+            if _has_divided_reduction(
+                isl,
+                node.body,
+                axes=axes,
+                divided_sizes_per_axis=divided_sizes_per_axis,
+                dist_arrays_per_axis=dist_arrays_per_axis,
+            ) or (
+                node.clause is not None
+                and _has_divided_reduction(
+                    isl,
+                    node.clause,
+                    axes=axes,
+                    divided_sizes_per_axis=divided_sizes_per_axis,
+                    dist_arrays_per_axis=dist_arrays_per_axis,
+                )
+            ):
+                return (
+                    False,
+                    f"nested reduction over divided axis inside `{_render(node)}` "
+                    f"is not rank-invariant for reduce_op={op!r}",
+                )
+            hit = _reads_any_array(node.body, reduced_outputs) or (
+                _reads_any_array(node.clause, reduced_outputs)
+                if node.clause is not None
+                else None
+            )
+            if hit is not None:
+                return (
+                    False,
+                    f"reduction `{_render(node)}` reads reduced output `{hit}` "
+                    f"before the MPI allreduce({op!r}) barrier (each rank holds "
+                    f"only its local partial value of `{hit}`)",
+                )
+            if output_is_int and not _expr_is_exact_integer(node.body, arrays_map):
+                return (
+                    False,
+                    f"reduction `{_render(node)}` stores a non-integer value into "
+                    f"an integer reduced output (per-rank truncation before "
+                    f"allreduce({op!r}) depends on rank count)",
+                )
             return True, ""
 
-        if isinstance(expr, PRODUCT_TYPES):
-            non_inv = [
-                c
-                for c in expr.children
-                if not _is_rank_invariant_expr(isl, c, **inv_kw)
-            ]
-            if len(non_inv) != 1:
+        if isinstance(node, IF_TYPES):
+            cond = getattr(node, "condition", None)
+            if not _is_inv(cond, cur_div):
                 return (
                     False,
-                    f"product `{_render(expr)}` is not linear/homomorphic for "
-                    "reduce_op='sum' (multiplying reductions or distributed "
-                    "values depends on the number of ranks)",
+                    f"conditional `{_render(node)}` is not rank-invariant for "
+                    f"reduce_op={op!r}",
                 )
-            return _check_reduce_op_homomorphic(
-                isl,
-                non_inv[0],
-                op=op,
-                remaining_axes=remaining_axes,
-                axes=axes,
-                dist_arrays_per_axis=dist_arrays_per_axis,
-                divided_sizes_per_axis=divided_sizes_per_axis,
-                div_inames=div_inames,
-                size_var_to_axis=size_var_to_axis,
-                reduced_outputs=reduced_outputs,
-            )
+            ok_t, msg_t = _rec(getattr(node, "then", None), rem_axes, cur_div)
+            if not ok_t:
+                return False, msg_t
+            return _rec(getattr(node, "else_", None), rem_axes, cur_div)
 
-        if isinstance(expr, QUOTIENT_BASE_TYPES):
-            num = getattr(expr, "numerator", None)
-            den = getattr(expr, "denominator", None)
-            if not _is_rank_invariant_expr(isl, den, **inv_kw):
+        if op == "sum":
+            if isinstance(node, ADD_TYPES):
+                for child in node.children:
+                    ok_c, msg_c = _rec(child, rem_axes, cur_div)
+                    if not ok_c:
+                        return (
+                            False,
+                            f"additive term `{_render(child)}` in `{_render(node)}` "
+                            "is not a homomorphic sum reduction across ranks "
+                            f"({msg_c})",
+                        )
+                return True, ""
+
+            if isinstance(node, PRODUCT_TYPES):
+                inv_factors = [c for c in node.children if _is_inv(c, cur_div)]
+                non_inv = [c for c in node.children if not _is_inv(c, cur_div)]
+                if len(non_inv) != 1:
+                    return (
+                        False,
+                        f"product `{_render(node)}` is not linear/homomorphic for "
+                        "reduce_op='sum' (multiplying reductions or distributed "
+                        "values depends on the number of ranks)",
+                    )
+                if output_is_int and not all(
+                    _expr_is_exact_integer(c, arrays_map) for c in inv_factors
+                ):
+                    return (
+                        False,
+                        f"product `{_render(node)}` scales an integer reduced "
+                        "output by a non-integer factor (per-rank truncation "
+                        "before allreduce('sum') depends on rank count)",
+                    )
+                return _rec(non_inv[0], rem_axes, cur_div)
+
+            if isinstance(node, (FLOORDIV_TYPES, REMAINDER_TYPES)):
+                op_label = (
+                    "floor division (`//`)"
+                    if isinstance(node, FLOORDIV_TYPES)
+                    else "remainder (`%`)"
+                )
                 return (
                     False,
-                    f"division `{_render(expr)}` has rank-dependent "
-                    "denominator and is not homomorphic for reduce_op='sum'",
+                    f"{op_label} `{_render(node)}` is not linear/homomorphic for "
+                    "reduce_op='sum' (applying integer floor division or modulo "
+                    "on each rank before allreduce('sum') depends on rank count)",
                 )
-            return _check_reduce_op_homomorphic(
-                isl,
-                num,
-                op=op,
-                remaining_axes=remaining_axes,
-                axes=axes,
-                dist_arrays_per_axis=dist_arrays_per_axis,
-                divided_sizes_per_axis=divided_sizes_per_axis,
-                div_inames=div_inames,
-                size_var_to_axis=size_var_to_axis,
-                reduced_outputs=reduced_outputs,
-            )
 
-    return (
-        False,
-        f"expression `{_render(expr)}` is not a direct homomorphic `{op}` "
-        f"reduction over divided axis {remaining_axes} (evaluating non-homomorphic "
-        f"wrappers on each rank before allreduce({op!r}) depends on rank count)",
-    )
+            if isinstance(node, QUOTIENT_TYPES):
+                if output_is_int:
+                    return (
+                        False,
+                        f"division `{_render(node)}` into an integer reduced "
+                        "output truncates per-rank partial sums before "
+                        "allreduce('sum') and depends on rank count",
+                    )
+                num = getattr(node, "numerator", None)
+                den = getattr(node, "denominator", None)
+                if not _is_inv(den, cur_div):
+                    return (
+                        False,
+                        f"division `{_render(node)}` has rank-dependent "
+                        "denominator and is not homomorphic for reduce_op='sum'",
+                    )
+                return _rec(num, rem_axes, cur_div)
+
+        return (
+            False,
+            f"expression `{_render(node)}` is not a direct homomorphic `{op}` "
+            f"reduction over divided axis {rem_axes} (evaluating non-homomorphic "
+            f"wrappers on each rank before allreduce({op!r}) depends on rank count)",
+        )
+
+    return _rec(expr, remaining_axes, div_inames)
 
 
 def check_mpi_shift_invariance(
@@ -993,8 +1079,12 @@ def check_mpi_shift_invariance(
     }
 
     # 2. Check each statement for value uses + domain/guard/reduction shift invariance.
+    partial_arrays: set[str] = set(reduced_outputs)
     for stmt in term.stmts:
-        if norm_reduce_op is not None and stmt.assignee.array in reduced_outputs:
+        reported_non_hom = False
+        out_arr = stmt.assignee.array
+        out_is_int = _is_integer_arr_type(all_arrays.get(out_arr))
+        if norm_reduce_op is not None and out_arr in reduced_outputs:
             ok_red, red_reason = _check_reduce_op_homomorphic(
                 isl,
                 stmt.expr,
@@ -1005,9 +1095,12 @@ def check_mpi_shift_invariance(
                 divided_sizes_per_axis=divided_sizes_per_axis,
                 div_inames={},
                 size_var_to_axis=size_var_to_axis,
-                reduced_outputs=reduced_outputs,
+                reduced_outputs=partial_arrays,
+                output_is_int=out_is_int,
+                all_arrays=all_arrays,
             )
             if not ok_red:
+                reported_non_hom = True
                 violations.append(
                     ShiftInvarianceViolation(
                         axis=axes[0],
@@ -1017,6 +1110,43 @@ def check_mpi_shift_invariance(
                         witness=red_reason,
                     )
                 )
+        if norm_reduce_op is not None and partial_arrays and not reported_non_hom:
+            read_hit = (
+                _reads_any_array(stmt.expr, partial_arrays)
+                or _reads_any_array(stmt.guard, partial_arrays)
+                or _reads_any_array(getattr(stmt, "lets", ()), partial_arrays)
+                or _reads_any_array(stmt.assignee.indices, partial_arrays)
+            )
+            if read_hit is not None:
+                violations.append(
+                    ShiftInvarianceViolation(
+                        axis=axes[0],
+                        stmt_id=stmt.id,
+                        kind="non_homomorphic_reduction",
+                        expr_text=_render(stmt.expr),
+                        witness=(
+                            f"statement reads reduced output `{read_hit}` before "
+                            f"the MPI allreduce({norm_reduce_op!r}) barrier (each "
+                            f"rank holds only its local partial value of `{read_hit}`)"
+                        ),
+                    )
+                )
+        if (
+            norm_reduce_op is not None
+            and out_arr in temp_map
+            and not any(out_arr in dist_arrays_per_axis[ax] for ax in axes)
+            and (
+                _has_divided_reduction(
+                    isl,
+                    stmt.expr,
+                    axes=axes,
+                    divided_sizes_per_axis=divided_sizes_per_axis,
+                    dist_arrays_per_axis=dist_arrays_per_axis,
+                )
+                or _reads_any_array(stmt.expr, partial_arrays) is not None
+            )
+        ):
+            partial_arrays.add(out_arr)
         stmt_div_inames: dict[str, int] = {}
         for ax in axes:
             owned = _resolve_owned_expr(
