@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Any, Literal
 
@@ -95,6 +95,14 @@ class PrecisionReport:
     facts: tuple[Any, ...] = ()
     warnings: tuple[str, ...] = ()
     recommendations: tuple[str, ...] = ()
+    array_floors: Mapping[str, Any] = field(default_factory=dict)
+    violations: tuple[Any, ...] = ()
+    lanky_certificates: tuple[Any, ...] = ()
+
+    @property
+    def effective_floor(self) -> float:
+        """Worst composed effective rounding floor across all stages and arrays."""
+        return self.worst_error_bound
 
     @property
     def storage_fmt(self) -> str:
@@ -180,6 +188,26 @@ class PrecisionReport:
             "facts": [_fact_meta(f) for f in self.facts],
             "warnings": list(self.warnings),
             "recommendations": list(self.recommendations),
+            **(
+                {
+                    "array_floors": {
+                        k: v.to_dict() if hasattr(v, "to_dict") else v
+                        for k, v in self.array_floors.items()
+                    }
+                }
+                if self.array_floors
+                else {}
+            ),
+            **(
+                {
+                    "violations": [
+                        v.to_dict() if hasattr(v, "to_dict") else v
+                        for v in self.violations
+                    ]
+                }
+                if self.violations
+                else {}
+            ),
         }
 
 

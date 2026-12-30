@@ -434,7 +434,7 @@ NO_BUG_TO_PLANT: dict[str, str] = {
     **dict.fromkeys(
         (
             "arena_plan", "artifact_facts", "audit_conditioning", "build_aot",
-            "compile_cuda", "compile_opencl", "compile_wasm",
+            "check_cancellation", "compile_cuda", "compile_opencl", "compile_wasm",
             "conditioning_report", "cross_check", "emit_c", "emit_cuda_driver",
             "example", "explain", "fact_id", "facts", "fit_budget", "listing",
             "loop", "loop_names", "minimal_order", "precision_report",
@@ -442,7 +442,7 @@ NO_BUG_TO_PLANT: dict[str, str] = {
             "region", "region_lineage", "regions", "roofline",
             "scheduled_facts", "show_regions", "storage_facts",
             "strict_soundness", "suggest_optimizations", "to_aot_spec",
-            "waive", "wasm_arena_layout",
+            "verify_numerics", "waive", "wasm_arena_layout",
         ),
         _READS,
     ),

@@ -28,6 +28,7 @@ _SUBMODULES = frozenset(
         "lean_files",
         "materialization",
         "named",
+        "numeric_lint",
         "obligations",
         "oracle",
         "precision",
@@ -61,10 +62,15 @@ _SUBMODULES = frozenset(
 _LAZY_EXPORTS: dict[str, str] = {
     "CReadbackReport": "loopty.verify.c_readback",
     "ConditioningReport": "loopty.verify.precision",
+    "NumericLintError": "loopty.verify.numeric_lint",
+    "NumericLintFinding": "loopty.verify.numeric_lint",
+    "NumericLintReport": "loopty.verify.numeric_lint",
     "check_conditioning": "loopty.verify.precision",
     "check_sparse_pack": "loopty.verify.precision",
+    "lint_numerics": "loopty.verify.numeric_lint",
     "parse_c99_kernel": "loopty.verify.c_readback",
     "verify_c_readback": "loopty.verify.c_readback",
+    "verify_numerics": "loopty.verify.numeric_lint",
 }
 
 __all__ = sorted({*_SUBMODULES, *_LAZY_EXPORTS})
@@ -93,6 +99,21 @@ if TYPE_CHECKING:
     )
     from loopty.verify.c_readback import (
         verify_c_readback as verify_c_readback,
+    )
+    from loopty.verify.numeric_lint import (
+        NumericLintError as NumericLintError,
+    )
+    from loopty.verify.numeric_lint import (
+        NumericLintFinding as NumericLintFinding,
+    )
+    from loopty.verify.numeric_lint import (
+        NumericLintReport as NumericLintReport,
+    )
+    from loopty.verify.numeric_lint import (
+        lint_numerics as lint_numerics,
+    )
+    from loopty.verify.numeric_lint import (
+        verify_numerics as verify_numerics,
     )
     from loopty.verify.precision import (
         ConditioningReport as ConditioningReport,

@@ -414,7 +414,8 @@ NOT_TRIED: dict[str, str] = {
     **dict.fromkeys(
         (
             "arena_plan", "artifact_facts", "audit_conditioning", "build_aot",
-            "certify", "check_contracts", "compile_cuda", "compile_opencl",
+            "certify", "check_cancellation", "check_contracts", "compile_cuda",
+            "compile_opencl",
             "compile_wasm", "conditioning_report", "cross_check",
             "distribute_mpi", "emit_c", "emit_cuda_driver", "enforce_contracts",
             "example", "explain", "fact_id", "facts", "fit_budget", "listing",
@@ -423,7 +424,8 @@ NOT_TRIED: dict[str, str] = {
             "prove_value", "region", "region_lineage", "regions",
             "require_buildable", "roofline", "scheduled_facts", "show_regions",
             "storage_facts", "store", "strict_soundness",
-            "suggest_optimizations", "to_aot_spec", "waive", "wasm_arena_layout",
+            "suggest_optimizations", "to_aot_spec", "verify_numerics", "waive",
+            "wasm_arena_layout",
         ),
         _READS,
     ),
