@@ -578,27 +578,41 @@ def test_sanitize_guard_and_catches_oob_and_ub(
         "ASAN_OPTIONS": "detect_leaks=0",
     }
 
-    # 1. Valid Loopty kernel runs cleanly under ASan+UBSan and records flags.
+    # 1. Valid Loopty-emitted C99 kernel runs cleanly under ASan+UBSan and
+    #    records sanitizer flags (pure-C subprocess avoids C++ extension
+    #    __cxa_throw interceptor conflicts on standalone Python builds).
+    scale_c_source = Schedule(_make_scale_kernel(), target="c").compile(
+        "c", backend="lir"
+    ).c_source
+    c_src_file = tmp_path / "san_scale_src.c"
+    c_src_file.write_text(scale_c_source, encoding="utf-8")
+
     ok_script = (
-        "from __future__ import annotations\n"
-        "import numpy as np\n"
-        "from loopty import Arr, Fin, Nat, Real, Schedule, kernel\n"
-        "from loopty.diagnostics import DiagnosticsConfig\n"
-        "@kernel\n"
-        "def san_scale(n: Nat, x: Arr[Fin[n], Real], out: Arr[Fin[n], Real]) -> None:\n"
-        "    for i in Fin[n]:\n"
-        "        out[i] = 3.0 * x[i]\n"
-        "fn = Schedule(san_scale, target='c').compile(\n"
-        "    'c', backend='lir',\n"
-        "    diagnostics=DiagnosticsConfig('debug', sanitize=True),\n"
+        "import ctypes\n"
+        "from pathlib import Path\n"
+        "from loopty.backends.c_cache import compile_c_source_cached\n"
+        "from loopty.diagnostics import DiagnosticsConfig, build_kernel_diagnostics\n"
+        f"c_src = Path({str(c_src_file)!r}).read_text(encoding='utf-8')\n"
+        "cfg = DiagnosticsConfig('debug', sanitize=True)\n"
+        "shared = compile_c_source_cached(\n"
+        "    c_src, entry_name='diag_scale', cache=False, diagnostics=cfg,\n"
         ")\n"
-        "assert '-fsanitize=address,undefined' in fn.compile_flags\n"
-        "assert '-fno-sanitize-recover=undefined' in fn.compile_flags\n"
-        "assert fn.diagnostics.sanitize is True\n"
-        "x = np.arange(16, dtype=np.float64)\n"
-        "out = np.zeros(16, dtype=np.float64)\n"
-        "fn(16, x, out)\n"
-        "np.testing.assert_allclose(out, 3.0 * x)\n"
+        "assert '-fsanitize=address,undefined' in shared.compile_flags\n"
+        "assert '-fno-sanitize-recover=undefined' in shared.compile_flags\n"
+        "diag = build_kernel_diagnostics(\n"
+        "    kernel_name='diag_scale', backend='lir_c', compiler='cc',\n"
+        "    compile_flags=shared.compile_flags,\n"
+        "    compile_time_ms=shared.load_time_ms, config=cfg,\n"
+        "    source_path=shared.source_path, binary_path=shared.so_path,\n"
+        ")\n"
+        "assert diag.sanitize is True\n"
+        "assert diag.source_path is not None and diag.source_path.is_file()\n"
+        "shared.fn.argtypes = [ctypes.c_int64, ctypes.c_void_p, ctypes.c_void_p]\n"
+        "x = (ctypes.c_double * 16)(*range(16))\n"
+        "out = (ctypes.c_double * 16)()\n"
+        "shared.fn(16, ctypes.byref(x), ctypes.byref(out))\n"
+        "for i in range(16):\n"
+        "    assert abs(out[i] - (2.0 * i + 1.0)) < 1e-12\n"
         "print('SAN_OK')\n"
     )
     proc_ok = subprocess.run(
