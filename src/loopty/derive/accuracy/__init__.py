@@ -24,6 +24,17 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from ..piecewise_accuracy import (
+    AccuracyVerificationReport,
+    LoweredPiecewiseLIR,
+    PiecewiseAccuracyError,
+    PiecewiseBranchEvidence,
+    PiecewiseEvidence,
+    SynthesizedLIRKernel,
+    has_lanky_piecewise,
+    lower_piecewise_safe_to_lir,
+    synthesize_safe_lir_kernel,
+)
 from .cancellation import (
     _match_diff_of_products as _match_diff_of_products,
 )
@@ -163,12 +174,18 @@ from .types import (
 )
 
 __all__ = [
+    "AccuracyVerificationReport",
     "DERIVE_METHODS",
     "DerivationError",
     "DerivedKernel",
     "DerivedResult",
     "EquilibratedOperator",
     "EquilibratedOperatorPair",
+    "LoweredPiecewiseLIR",
+    "PiecewiseAccuracyError",
+    "PiecewiseBranchEvidence",
+    "PiecewiseEvidence",
+    "SynthesizedLIRKernel",
     "TransformEvidence",
     "cancellation_rescue",
     "cody_waite",
@@ -183,8 +200,11 @@ __all__ = [
     "equilibrate_operator_pair",
     "fast_two_sum",
     "fma",
+    "has_lanky_piecewise",
     "kahan_diff_of_products",
+    "lower_piecewise_safe_to_lir",
     "ozaki_slice",
+    "synthesize_safe_lir_kernel",
     "two_prod",
     "two_sum",
 ]
