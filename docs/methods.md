@@ -124,3 +124,60 @@ registry.register_method(
     )
 )
 ```
+
+## Verified LLM Inference Primitives (`loopty.stdlib.llm`)
+
+`loopty.stdlib.llm` provides textbook, shape- and dtype-polymorphic LLM
+inference kernels (`T = DType("T", default=Real, kind="floating")`) with
+symbolic `Dim` axes, body-local `Arr[...]` temporaries only, `0 REFUTED`
+obligations under `IslOracle()`, `0` `lint_numerics` cancellation findings,
+and lazy `@lru_cache` construction (zero heavy top-level imports).
+
+| Kernel | Signature / Semantics | Checked Schedule Factory |
+| --- | --- | --- |
+| `rms_norm` | `(x[nt, d], weight[d], eps, out[nt, d])` — row-wise `x * weight / sqrt(mean(x^2) + eps)` | `schedule_rms_norm` |
+| `fused_residual_rms_norm` | `(x, residual, weight, eps, h_out, out)` — fused residual add + RMSNorm emitting both `h_out` and `out` | `schedule_rms_norm` |
+| `rope_apply` | `(x[nt, nh, 2*hd_half], cos_cache, sin_cache, pos_ids, out)` — interleaved rotary embedding indexed by `pos_ids[t]` | `schedule_rope_apply` |
+| `swiglu` | `(gate[nt, d], up[nt, d], out[nt, d])` — fused gated MLP `(gate / (1 + exp(-gate))) * up` | `schedule_swiglu` |
+| `paged_gqa_decode` | `(q[bs, n_kv, g, hd], k_cache, v_cache, block_tables, seq_lens, inv_sqrt_d, out)` — single-token GQA decode over paged KV cache (2-pass max-subtracted softmax, exact masking past `seq_lens`) | `schedule_paged_gqa_decode` |
+| `moe_grouped_gemm` | `(x[nt, k], w[n_exp, m, k], expert_ids[nt], out[nt, m])` — routed MoE projection indexed by `expert_ids[t]` | `schedule_moe_grouped_gemm` |
+| `splitk_gemv` | `(x[bs, k], w[m, k], out[bs, m])` — decode batched GEMV with optional `tile_k` splitting | `schedule_splitk_gemv` |
+
+Every schedule factory supports `target="c"`, `"wasm"`, `"opencl"`, `"cuda"`,
+`"cuda:sm_*"` (e.g. `"cuda:sm_80"`, `"cuda:sm_90a"`, `"cuda:sm_100a"`), or a
+`CudaTarget` instance:
+
+```python
+import numpy as np
+from loopty.stdlib.llm import (
+    fused_residual_rms_norm,
+    rms_norm,
+    schedule_rms_norm,
+    schedule_swiglu,
+    swiglu,
+)
+
+rng = np.random.default_rng(0)
+x = rng.normal(size=(8, 32)).astype(np.float64)
+w = rng.normal(size=(32,)).astype(np.float64)
+out = np.zeros_like(x)
+
+# 1. Compile and verify RMSNorm on C
+fn_rms = schedule_rms_norm(rms_norm, target="c").compile_c()
+fn_rms(x, w, 1e-6, out)
+ref = x * w / np.sqrt(np.mean(x * x, axis=-1, keepdims=True) + 1e-6)
+np.testing.assert_allclose(out, ref, rtol=1e-12, atol=1e-12)
+
+# 2. Fused residual + RMSNorm reuses schedule_rms_norm
+res = rng.normal(size=(8, 32)).astype(np.float64)
+h_out, norm_out = np.zeros_like(x), np.zeros_like(x)
+schedule_rms_norm(fused_residual_rms_norm, target="c").compile_c()(
+    x, res, w, 1e-6, h_out, norm_out
+)
+np.testing.assert_allclose(h_out, x + res, rtol=1e-12, atol=1e-12)
+
+# 3. SwiGLU gated MLP
+gate, up, mlp_out = rng.normal(size=(8, 32)), rng.normal(size=(8, 32)), np.zeros((8, 32))
+schedule_swiglu(swiglu, target="c").compile_c()(gate, up, mlp_out)
+np.testing.assert_allclose(mlp_out, (gate / (1.0 + np.exp(-gate))) * up, rtol=1e-12)
+```

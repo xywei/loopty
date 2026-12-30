@@ -13,7 +13,10 @@ never conflated.
   one pre-call soundness gate. Before native code executes, it verifies array
   shapes, dtypes, writability, aliasing, `.assume(...)` size conditions, typed
   index-array bounds (`Fin[m]`, `Distinct[Fin[m]]`), and any undecided indirect
-  or guarded subscript bounds.
+  or guarded subscript bounds. Parameter assumptions and symbolic launch/shape
+  expressions are lowered once at build time via `loopty.backends.isl_codegen`
+  (`compile_isl_set_predicate` -> Python bytecode + `.to_c_expr()` C99),
+  eliminating runtime `islpy` calls even on unseen dynamic sizes.
 - **Vectorized multi-D & ragged `RuntimeBoundsChecker`**:
   When an `in-bounds` fact depends on runtime index arrays (for example
   `x[col[r, j]]` or multi-dimensional / ragged indirect accesses),
@@ -181,5 +184,53 @@ or uninitialized writes in emitted C99, `loopty.testing` provides:
   `distribute_mpi` loopback starting from identical non-zero sentinel output
   buffers.
 
+## 5. Unified single-toggle diagnostics & provenance (`loopty.diagnostics`)
+
+`loopty.diagnostics` unifies build diagnostics, compiler vectorization/`ptxas`
+feedback, provenance metadata (`evidence_tier`, `precision_floor`,
+`numeric_lint_count`), kept generated `.c` sources, ASan/UBSan flags, and
+per-call latency telemetry (`min` / `median` / `p95`) behind one toggle:
+
+- **Explicit kwarg:** `Schedule.compile(..., diagnostics="perf"|"debug"|"full")`,
+  `Schedule.compile_c(diagnostics=...)`, or `StageBundle.compile(diagnostics=...)`.
+- **Scoped context manager:** `with loopty.diagnostics.enable("perf" | "debug" | "full", sanitize=False): ...`.
+- **Environment variables:** `LOOPTY_DIAGNOSTICS=off|perf|debug|full`,
+  `LOOPTY_TELEMETRY=1`, `LOOPTY_DEBUG=1`, `LOOPTY_SANITIZE=1`.
+- **Precedence & hygiene:** Explicit kwarg > context manager > env var.
+  `"off"` (the default) adds zero compiler flags, zero source-keeping I/O, and
+  zero call-timing overhead; diagnostic builds are cache-key isolated from
+  release builds, and `LOOPTY_SANITIZE=1` checks `libasan` preload safety
+  before `dlopen` (`ensure_sanitizer_loadable`).
+- **Inspecting handles:** Every compiled handle exposes
+  `handle.diagnostics.summary()` (concise human-readable report) and
+  `handle.diagnostics.to_json()` (structured JSON for CI/telemetry pipelines).
+
+```python
+import json
+import numpy as np
+import loopty.diagnostics
+from loopty import Arr, Fin, Real, Schedule, dims, kernel
+
+(n,) = dims("n")
+
+@kernel
+def scale_checked(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+    for i in y.dom:
+        y[i] = 3.0 * x[i]
+
+with loopty.diagnostics.enable("full"):
+    fn = Schedule(scale_checked, target="c").compile_c()
+    x = np.ones(32, dtype=np.float64)
+    y = np.zeros_like(x)
+    fn(x, y)
+
+report_text = fn.diagnostics.summary()
+report_data = json.loads(fn.diagnostics.to_json())
+assert report_data["mode"] == "full"
+assert report_data["telemetry"]["calls"] == 1
+assert report_data["source_path"] is not None
+```
+
 See also [Lean checks](lean-checks.md), [The Lean checker](lean-meaning.md),
-[Transform contracts](contracts.md), and [AOT libraries & peer backends](aot.md).
+[Transform contracts](contracts.md), [CPU builds & SIMD](host.md), and
+[AOT libraries & peer backends](aot.md).
