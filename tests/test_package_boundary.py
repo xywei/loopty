@@ -34,6 +34,7 @@ ALLOWED_ROOT_PY_FILES: frozenset[str] = frozenset(
         "cli.py",
         "math.py",
         "plugin.py",
+        "testing.py",
     }
 )
 
