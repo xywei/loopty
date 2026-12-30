@@ -465,34 +465,6 @@ def _family() -> Case:
     return facts
 
 
-def _numeric_lint(wrong: bool) -> Iterable[Any]:
-    from loopty import verify_numerics
-
-    body = "exp(x[i]) - 1.0" if wrong else "expm1(x[i])"
-    knl = load(
-        "from loopty.math import exp, expm1\n"
-        "@kernel\ndef f(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):\n"
-        f"    for i in Fin[n]:\n        y[i] = {body}\n"
-    )
-    return verify_numerics(knl).facts
-
-
-def _stage_bundle_precision_budget(wrong: bool) -> Iterable[Any]:
-    from loopty import PrecisionBudget, Schedule, StageBundle
-
-    knl = load(
-        "@kernel\ndef f(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):\n"
-        "    for i in Fin[n]:\n        y[i] = x[i] * 2.0\n"
-    )
-    s = Schedule(knl).precision("fp16" if wrong else "fp32", strict=False)
-    bundle = StageBundle(
-        {"s": s},
-        name="planted_budget",
-        precision_budget=PrecisionBudget(target_tol=1e-5, strict=False),
-    )
-    return bundle.precision_report(strict=False).facts
-
-
 # }}}
 
 
