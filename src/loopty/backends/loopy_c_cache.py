@@ -611,7 +611,10 @@ def _loopy_artifact_cache_key(
             written,
             _freeze_for_key(const_values),
             bool(getattr(schedule, "ftz_enabled", False)),
-            tuple(q.provenance_tag for q in getattr(schedule, "_quirks", ())),
+            tuple(
+                getattr(q, "provenance_tag", str(q))
+                for q in getattr(schedule, "_quirks", ())
+            ),
         )
         hash(key)
         return key

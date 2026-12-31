@@ -643,6 +643,16 @@ def resolve_compiler_hint(hint: CompilerQuirkSpec | str) -> CompilerQuirkSpec:
     )
 
 
+def _resolve_optional_hint(raw: Any) -> CompilerQuirkSpec | None:
+    """Resolve a hint if it is a ``CompilerQuirkSpec`` or registered hint name."""
+    if isinstance(raw, CompilerQuirkSpec):
+        return raw
+    if isinstance(raw, str):
+        canonical = _QUIRK_ALIASES.get(raw, raw)
+        return _REGISTRY.get(canonical)
+    return None
+
+
 def apply_compiler_hints_to_source(
     source: str,
     hints: Sequence[Any],
@@ -655,8 +665,8 @@ def apply_compiler_hints_to_source(
     norm_t = _normalize_target(target)
     out = source
     for raw in hints:
-        hint = resolve_compiler_hint(raw)
-        if hint.target == norm_t:
+        hint = _resolve_optional_hint(raw)
+        if hint is not None and hint.target == norm_t:
             out = hint.apply_to_source(out)
     return out
 
@@ -672,8 +682,8 @@ def collect_compiler_hint_cflags(
     norm_t = _normalize_target(target)
     out: list[str] = []
     for raw in hints:
-        hint = resolve_compiler_hint(raw)
-        if hint.target == norm_t:
+        hint = _resolve_optional_hint(raw)
+        if hint is not None and hint.target == norm_t:
             for flag in hint.cflags:
                 if flag and flag not in out:
                     out.append(flag)
@@ -684,7 +694,14 @@ def compiler_hint_provenance(hints: Sequence[Any]) -> tuple[str, ...]:
     """Return ordered provenance tags for ``hints``."""
     if not hints:
         return ()
-    return tuple(resolve_compiler_hint(h).provenance_tag for h in hints)
+    tags: list[str] = []
+    for raw in hints:
+        hint = _resolve_optional_hint(raw)
+        if hint is not None:
+            tags.append(hint.provenance_tag)
+        else:
+            tags.append(str(raw))
+    return tuple(tags)
 
 
 # }}}

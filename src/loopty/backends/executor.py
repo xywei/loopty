@@ -1310,7 +1310,10 @@ def _schedule_code_key(obj: Any, term: Any, target: str) -> Any:
             obj._assumptions,
             tuple(sorted(obj._scoped_memory.items())),
             d.get("_math_policy"),
-            tuple(q.provenance_tag for q in getattr(obj, "_quirks", ())),
+            tuple(
+                getattr(q, "provenance_tag", str(q))
+                for q in getattr(obj, "_quirks", ())
+            ),
             _VERSION[0],
         )
     except TypeError:
@@ -1417,7 +1420,8 @@ def emit_code(
                             getattr(entry_opts, "build_options", ())
                         ),
                         "quirks": tuple(
-                            q.provenance_tag for q in getattr(obj, "_quirks", ())
+                            getattr(q, "provenance_tag", str(q))
+                            for q in getattr(obj, "_quirks", ())
                         ),
                     },
                 )

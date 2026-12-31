@@ -694,7 +694,9 @@ class Schedule(
 
         sched_target = _normalize_target(self._target)
         merged: list[Any] = list(getattr(self, "_quirks", ()))
-        by_name: dict[str, int] = {q.name: i for i, q in enumerate(merged)}
+        by_name: dict[str, int] = {
+            getattr(q, "name", str(q)): i for i, q in enumerate(merged)
+        }
         for item in raw_items:
             spec = resolve_compiler_hint(item)
             if spec.target != sched_target:

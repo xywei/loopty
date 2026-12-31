@@ -68,6 +68,10 @@ NO_RULE = {
     "hoist_invariant": (
         "it transforms an enclosing LIR loop nest outside the Lean syntax"
     ),
+    "with_compiler_hint": (
+        "it attaches opt-in backend compiler pragmas, symbol naming, or flags "
+        "outside Lean's exact syntax"
+    ),
     "with_ftz": (
         "it sets opt-in fp_relaxed x86 MXCSR subnormal flushing outside Lean's "
         "exact arithmetic model"
