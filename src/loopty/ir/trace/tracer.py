@@ -612,6 +612,8 @@ class Tracer(_LocalsMixin, _JoinMixin):
         held = condition
         self._note_held_reads(held, where)
         condition = _exact_guard(condition, self)
+        if isinstance(condition, bool):
+            return condition
         # Python's own if: nothing refuses the integer ~ makes of a Python
         # bool natively, so the trace refuses it wherever it is.
         _refuse_bitwise(condition, sorts, where)

@@ -409,6 +409,10 @@ def f(W: Arr[Fin[n], Fin[4], Real], Y: Arr[Fin[n], Fin[4], Real],
         "np.int32", "np.int16", BYTES, "s.use_tensor_core(k.c)", "adds in int32",
     ),
     "vectorize": Pair(*_ORDER, "s.vectorize(k.i, 4)", "illegal"),
+    "with_compiler_hint": Pair(
+        "i", "i + 1", BOUND, "s.with_compiler_hint('c_ivdep_pragma').compiled()",
+        "out-of-bounds",
+    ),
     "with_epilogue": Pair(
         "i", "i + 1", BOUND, "s.with_epilogue(lambda v: v + 1.0, output='y')",
         "x[i + 1]",

@@ -575,6 +575,7 @@ class CudaKernel:
         device: int = 0,
         include_dirs: tuple[Path, ...] = (),
         diagnostics: DiagnosticsInput = None,
+        compiler_hints: Sequence[Any] = (),
     ) -> None:
         from loopty.backends.cuda.build import build_kernel
         from loopty.diagnostics import build_kernel_diagnostics, resolve_diagnostics
@@ -626,8 +627,20 @@ class CudaKernel:
                 t_unit,
                 include_dirs=include_dirs,
                 diagnostics=diag_cfg,
+                compiler_hints=compiler_hints,
             )
             measured_ms = (time.perf_counter() - t_build0) * 1000.0
+        self._launch_symbol: str = self.name
+        if compiler_hints:
+            from loopty.ir.compiler_hints import resolve_compiler_hint
+
+            for raw_h in compiler_hints:
+                spec = resolve_compiler_hint(raw_h)
+                if spec.target == "cuda" and spec.symbol_prefix:
+                    if not self._launch_symbol.startswith(spec.symbol_prefix):
+                        self._launch_symbol = (
+                            f"{spec.symbol_prefix}{self._launch_symbol}"
+                        )
         compiler, compile_flags = _extract_compiler_and_flags(self.build.command)
         compile_time_ms = (
             self.build.compile_time_ms
@@ -677,9 +690,11 @@ class CudaKernel:
             core = _cuda_core()
             device = core.Device(self.device)
             device.set_current()
-            code = core.ObjectCode.from_cubin(self.build.cubin, name=self.name)
+            code = core.ObjectCode.from_cubin(
+                self.build.cubin, name=self._launch_symbol
+            )
             self._object_code = code
-            loaded = (core, device, code.get_kernel(self.name))
+            loaded = (core, device, code.get_kernel(self._launch_symbol))
             self._loaded = loaded
         return loaded
 
@@ -1151,6 +1166,7 @@ def compiled(
     device: int = 0,
     include_dirs: tuple[Path, ...] = (),
     diagnostics: DiagnosticsInput = None,
+    compiler_hints: Sequence[Any] = (),
 ) -> CudaKernel:
     """``t_unit`` built for its target's architecture, to be called on device arrays."""
     return CudaKernel(
@@ -1158,4 +1174,5 @@ def compiled(
         device=device,
         include_dirs=include_dirs,
         diagnostics=diagnostics,
+        compiler_hints=compiler_hints,
     )

@@ -193,6 +193,8 @@ def _emit_lir_entry_with_shared_ffi(
     )
     emitter._dlopen_vars = dict(dlopen_vars)
 
+    from loopty.ir.lir.emit_c import _ends_with_unconditional_jump
+
     out_lines: list[str] = []
     for callee in callees:
         sub = _CEmitter(
@@ -205,8 +207,13 @@ def _emit_lir_entry_with_shared_ffi(
         sub._dlopen_vars = dict(dlopen_vars)
         sub_body: list[str] = []
         sub._emit_block(callee.body, sub_body, indent=1, in_parallel=False)
-        if callee.return_type is not None and (
-            "__return__" in sub.scalar_dtypes or "__return__" in sub.scalar_allocs
+        if (
+            callee.return_type is not None
+            and not _ends_with_unconditional_jump(callee.body)
+            and (
+                "__return__" in sub.scalar_dtypes
+                or "__return__" in sub.scalar_allocs
+            )
         ):
             sub_body.append("    return __return__;")
         shared_helpers.update(sub.helpers)
@@ -217,9 +224,13 @@ def _emit_lir_entry_with_shared_ffi(
     if ffi_resolver_name is not None and collect_foreign_calls(kernel, callees):
         body_lines.append(f"    {ffi_resolver_name}();")
     emitter._emit_block(kernel.body, body_lines, indent=1, in_parallel=False)
-    if kernel.return_type is not None and (
-        "__return__" in emitter.scalar_dtypes
-        or "__return__" in emitter.scalar_allocs
+    if (
+        kernel.return_type is not None
+        and not _ends_with_unconditional_jump(kernel.body)
+        and (
+            "__return__" in emitter.scalar_dtypes
+            or "__return__" in emitter.scalar_allocs
+        )
     ):
         body_lines.append("    return __return__;")
     shared_helpers.update(emitter.helpers)

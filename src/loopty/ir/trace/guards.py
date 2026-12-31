@@ -84,6 +84,9 @@ def _conjuncts(
     condition: Any, tracer: Tracer | None, bound: Collection[str]
 ) -> list[tuple[Any, str | None, str]]:
     """``(conjunct, constraint, why)`` for each conjunct of a guard."""
+    from loopty.ir.expr import simplify_bool_guard
+
+    condition = simplify_bool_guard(condition)
     if condition is None:
         return []
     if isinstance(condition, bool | np.bool_):

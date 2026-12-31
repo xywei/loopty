@@ -413,6 +413,16 @@ class NativeCKernel(_NativeCInvocationMixin):
         return self._contract
 
     @property
+    def written_names(self) -> frozenset[str]:
+        """Names of output/mutated parameters written by this kernel."""
+        return self._written_names
+
+    @property
+    def param_names(self) -> tuple[str, ...]:
+        """Ordered public parameter names accepted by this kernel."""
+        return self._term_param_names
+
+    @property
     def scratch_pool(self) -> HostScratchPool:
         """Internal aligned :class:`HostScratchPool` backing body-local temps."""
         return self._scratch_pool

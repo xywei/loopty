@@ -323,6 +323,7 @@ neither, because it needs a CUDA device. A test keeps this table and the code th
 | `use_tensor_core` | tested only | it asks for a processor instruction that the Lean syntax does not have |
 | `vectorize` | certified | as `split` and `simd` |
 | `warp_specialize` | not covered | it asks for a CUDA instruction that the Lean syntax does not have |
+| `with_compiler_hint` | tested only | it attaches opt-in backend compiler pragmas, symbol naming, or flags outside Lean's exact syntax |
 | `with_epilogue` | tested only | it computes with other operations (fused caller-supplied post-processing epilogue) |
 | `with_ftz` | tested only | it sets opt-in fp_relaxed x86 MXCSR subnormal flushing outside Lean's exact arithmetic model |
 | `with_host_isa` | certified | it changes how C is compiled, which is trusted |

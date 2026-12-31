@@ -137,8 +137,9 @@ def _exact_key(key: Any, tracer: Any) -> Any:
 def _exact_guard(condition: Any, tracer: Any) -> Any:
     """A guard without the conversions of a called kernel's scalars it does not need."""
     from loopty.ir.calls import exact
+    from loopty.ir.expr import simplify_bool_guard
 
-    return exact(condition, tracer, truth=True)
+    return simplify_bool_guard(exact(condition, tracer, truth=True))
 
 
 def _subscript(name: str, indices: Sequence[Any]) -> Subscript:

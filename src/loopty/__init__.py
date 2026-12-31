@@ -161,6 +161,7 @@ _COMPAT_EXPORTS: dict[str, str] = {
     "pack_sparse_verified": "loopty.derive.structured",
     # IR & device helpers (canonical home: loopty.ir.*)
     "AmbiguousRegionError": "loopty.ir.region_lineage",
+    "CompilerQuirkSpec": "loopty.ir.compiler_hints",
     "DisjointWriteContract": "loopty.ir.lir_schedule",
     "LIRAffineRegionInfo": "loopty.ir.lir_schedule",
     "LIRBreak": "loopty.ir.lir",
@@ -203,6 +204,7 @@ _COMPAT_EXPORTS: dict[str, str] = {
     "HostCIsa": "loopty.backends.c_isa_simd",
     "NotKept": "loopty.backends.native_c",
     "StageKernel": "loopty.backends.stage_bundle",
+    "StageSpec": "loopty.backends.stage_bundle",
     "build_binary": "loopty.backends.aot",
     "build_library": "loopty.backends.aot",
     "c_cache_stats": "loopty.backends.c_cache",

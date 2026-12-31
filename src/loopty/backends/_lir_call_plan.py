@@ -219,6 +219,16 @@ class _CachedCKernelMixin:
         return self._call_gate
 
     @property
+    def written_names(self) -> frozenset[str]:
+        """Names of output/mutated parameters written by this kernel."""
+        return frozenset(getattr(self, "_written_names", ()))
+
+    @property
+    def param_names(self) -> tuple[str, ...]:
+        """Ordered public parameter names accepted by this compiled kernel."""
+        return tuple(self._user_param_names)
+
+    @property
     def entry_check_c_source(self) -> str:
         """Generated companion C99 entry-check source, or empty string."""
         if self._entry_check_artifact is None:

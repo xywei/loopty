@@ -20,6 +20,17 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from loopty.backends._stage_bundle_dispatch import (
+    StageSpec,
+    _apply_target_schedule_to_stage,
+    _compile_non_c_stage_bundle,
+    _dtype_token,
+    _freeze_value,
+    _normalize_bundle_target,
+    _queue_token,
+    _specialize_stage_item,
+    _StageBundleTargetCache,
+)
 from loopty.backends._stage_bundle_helpers import (
     BoundStageExternalCall,
     StageExternalFuncHandle,
@@ -68,6 +79,7 @@ __all__ = [
     "StageBundle",
     "StageExternalFuncHandle",
     "StageKernel",
+    "StageSpec",
     "stage",
 ]
 
@@ -85,7 +97,7 @@ class CompiledStageBundle:
         self,
         *,
         name: str,
-        shared: CachedCSharedLib,
+        shared: CachedCSharedLib | None,
         c_source: str,
         handles: Mapping[str, Any],
         primary_name: str | None,
@@ -98,14 +110,18 @@ class CompiledStageBundle:
         precision_report: Any = None,
         numeric_lint_report: Any = None,
         diagnostics: Any = None,
+        target: str = "c",
     ) -> None:
         self.name = name
+        self.target: str = target
         self._shared = shared
-        self.so_path: Path = shared.so_path
-        self.cache_key: str = shared.cache_key
-        self.cache_hit: bool = shared.cache_hit
-        self.cache_tier: str = shared.cache_tier
-        self.compile_flags: tuple[str, ...] = shared.compile_flags
+        self.so_path: Path | None = shared.so_path if shared is not None else None
+        self.cache_key: str = shared.cache_key if shared is not None else ""
+        self.cache_hit: bool = shared.cache_hit if shared is not None else False
+        self.cache_tier: str = shared.cache_tier if shared is not None else target
+        self.compile_flags: tuple[str, ...] = (
+            shared.compile_flags if shared is not None else ()
+        )
         self.c_source: str = c_source
         self._handles: dict[str, Any] = dict(handles)
         self._primary_name = primary_name
@@ -210,6 +226,11 @@ class CompiledStageBundle:
         use_static: bool = False,
     ) -> AOTArena:
         """Create a zero-``malloc`` :class:`AOTArena` backed by this ``.so``."""
+        if self._shared is None:
+            raise RuntimeError(
+                f"CompiledStageBundle {self.name!r} (target={self.target!r}) has no "
+                "native C shared library backing a host AOTArena"
+            )
         if use_static:
             cap = self.arena_bytes or 0
             return AOTArena(self._shared.lib, cap, use_static=True)
@@ -222,7 +243,8 @@ class CompiledStageBundle:
 
     def __repr__(self) -> str:
         return (
-            f"CompiledStageBundle(name={self.name!r}, stages={list(self._handles)!r}, "
+            f"CompiledStageBundle(name={self.name!r}, target={self.target!r}, "
+            f"stages={list(self._handles)!r}, "
             f"cc_invocations={self.cc_invocations}, cache_tier={self.cache_tier!r})"
         )
 
@@ -281,6 +303,9 @@ class StageBundle:
         precision_budget: Any = None,
         check_cancellation: bool = False,
         diagnostics: Any = None,
+        target_schedules: Mapping[str, Callable[..., Any] | str] | None = None,
+        schedule_factory: Callable[..., Any] | None = None,
+        max_cache_entries: int = 64,
     ) -> None:
         if not _IDENT_RE.match(name):
             raise ValueError(
@@ -338,6 +363,15 @@ class StageBundle:
         self._precision_budget = precision_budget
         self._check_cancellation = bool(check_cancellation)
         self._diagnostics = diagnostics
+        norm_ts: dict[str, Callable[..., Any] | str] = {}
+        if target_schedules is not None:
+            for tk, tv in target_schedules.items():
+                nt, _ = _normalize_bundle_target(str(tk))
+                norm_ts[nt] = tv
+        self._target_schedules = norm_ts
+        self._schedule_factory = schedule_factory
+        self._max_cache_entries = int(max_cache_entries)
+        self._target_cache = _StageBundleTargetCache(self._max_cache_entries)
         self._prepared_cache: tuple[_PreparedStageEntry, ...] | None = None
         self._compiled_cache: CompiledStageBundle | None = None
 
@@ -407,6 +441,9 @@ class StageBundle:
             precision_budget=eff_budget,
             check_cancellation=self._check_cancellation,
             diagnostics=self._diagnostics,
+            target_schedules=self._target_schedules or None,
+            schedule_factory=self._schedule_factory,
+            max_cache_entries=self._max_cache_entries,
         )
 
     def precision_report(
@@ -462,6 +499,152 @@ class StageBundle:
         """Authoring helper building a :class:`StageBundle` from stages."""
         return cls(stages, name=name, **kwargs)
 
+    @classmethod
+    def from_specs(
+        cls,
+        specs: Mapping[str, Any] | Sequence[Any],
+        *,
+        name: str = "stage_bundle",
+        target_schedules: Mapping[str, Callable[..., Any] | str] | None = None,
+        schedule_factory: Callable[..., Any] | None = None,
+        **kwargs: Any,
+    ) -> StageBundle:
+        """Build a target-polymorphic :class:`StageBundle` from declarative specs.
+
+        Each value in ``specs`` may be a :class:`StageSpec`, a ``@kernel``, a
+        ``Schedule``, an ``LIRSchedule``, a ``ForeignFunc``, or an
+        ``AOTExternalCModule``. Per-target schedule builders or checked presets
+        may be attached per stage via :class:`StageSpec` or bundle-wide via
+        ``target_schedules`` / ``schedule_factory``.
+        """
+        return cls(
+            specs,
+            name=name,
+            target_schedules=target_schedules,
+            schedule_factory=schedule_factory,
+            **kwargs,
+        )
+
+    def specialize(
+        self, mapping: Mapping[Any, Any] | None = None, /, **bindings: Any
+    ) -> StageBundle:
+        """Return a new :class:`StageBundle` with generic stages specialized."""
+        if not mapping and not bindings:
+            return self
+        spec_items = [
+            (k, _specialize_stage_item(v, mapping, **bindings))
+            for k, v in self._raw_items
+        ]
+        stages_arg: Any = (
+            {k: v for k, v in spec_items if k is not None}
+            if all(k is not None for k, _ in spec_items)
+            else [v for _, v in spec_items]
+        )
+        return StageBundle(
+            stages_arg,
+            name=self.name,
+            external_modules=self._external_modules,
+            openmp=self._openmp,
+            opt_level=self._opt_level,
+            native=self._native,
+            simd=self._simd,
+            unroll_pragmas=self._unroll_pragmas,
+            restrict=self._restrict,
+            arena_bytes=self._arena_bytes,
+            check_soundness=self._check_soundness,
+            compose_inner_contracts=self._compose_inner_contracts,
+            extra_flags=self._extra_flags,
+            explicit_cc=self._explicit_cc,
+            cache=self._cache,
+            primary=self._primary_override,
+            target_tol=self._target_tol,
+            precision_budget=self._precision_budget,
+            check_cancellation=self._check_cancellation,
+            diagnostics=self._diagnostics,
+            target_schedules=self._target_schedules or None,
+            schedule_factory=self._schedule_factory,
+            max_cache_entries=self._max_cache_entries,
+        )
+
+    def for_target(
+        self,
+        target: str = "c",
+        *,
+        queue: Any = None,
+        device: int = 0,
+        dtype: Any = None,
+        const_args: Mapping[str, Any] | None = None,
+        allow_fallback: bool = False,
+        fallback_order: Sequence[str] = ("c",),
+        **compile_kwargs: Any,
+    ) -> CompiledStageBundle:
+        """Compile or fetch a cached :class:`CompiledStageBundle` for ``target``.
+
+        Thread-safe bounded LRU cache keyed on
+        ``(target, dtype, const_args, queue_token, device)`` with zero strong
+        references to user arrays. Eliminates ad-hoc ``@lru_cache`` +
+        ``if target == "opencl": ... else: ...`` wrappers in downstream code.
+        """
+        norm_t, raw_t = _normalize_bundle_target(target)
+        spec_bindings: dict[Any, Any] = {}
+        dtype_key: Any = None
+        if dtype is not None:
+            if isinstance(dtype, Mapping):
+                spec_bindings.update(dtype)
+                dtype_key = tuple(
+                    sorted((str(k), _dtype_token(v)) for k, v in dtype.items())
+                )
+            else:
+                spec_bindings["dtype"] = dtype
+                dtype_key = _dtype_token(dtype)
+        const_key: tuple[tuple[str, Any], ...] = ()
+        if const_args:
+            spec_bindings.update(const_args)
+            const_key = tuple(
+                sorted((str(k), _freeze_value(v)) for k, v in const_args.items())
+            )
+        q_tok = _queue_token(queue) if norm_t == "opencl" else None
+        dev_tok = int(device) if norm_t == "cuda" else 0
+        opts_key = tuple(
+            sorted((str(k), _freeze_value(v)) for k, v in compile_kwargs.items())
+        )
+        cache_key = (raw_t, dtype_key, const_key, q_tok, dev_tok, opts_key)
+
+        def _build() -> CompiledStageBundle:
+            target_bundle = (
+                self.specialize(spec_bindings) if spec_bindings else self
+            )
+            candidates = [raw_t]
+            if allow_fallback:
+                for fb in fallback_order:
+                    fb_norm, fb_raw = _normalize_bundle_target(fb)
+                    if fb_raw not in candidates and fb_norm != norm_t:
+                        candidates.append(fb_raw)
+            for idx, cand in enumerate(candidates):
+                cand_norm, _ = _normalize_bundle_target(cand)
+                try:
+                    return target_bundle.compile(
+                        target=cand,
+                        queue=queue if cand_norm == "opencl" else None,
+                        device=device,
+                        **compile_kwargs,
+                    )
+                except Exception:  # noqa: BLE001
+                    if idx + 1 >= len(candidates):
+                        raise
+            raise RuntimeError(f"Failed to compile StageBundle {self.name!r}")
+
+        return self._target_cache.get_or_build(cache_key, _build)
+
+    def clear_cache(self, *, reset_stats: bool = False) -> int:
+        """Clear cached multi-target compilations on this bundle."""
+        self._compiled_cache = None
+        return self._target_cache.clear(reset_stats=reset_stats)
+
+    def cache_stats(self) -> dict[str, Any]:
+        """Return thread-safe LRU cache statistics for :meth:`for_target`."""
+        return self._target_cache.stats()
+
     def _prepare(self) -> tuple[_PreparedStageEntry, ...]:
         if self._prepared_cache is not None:
             return self._prepared_cache
@@ -479,14 +662,17 @@ class StageBundle:
             seen_names.add(ident)
             return ident
 
-        for explicit_name, item in self._raw_items:
-            if isinstance(item, ForeignFunc):
-                ename = _register_name(explicit_name or item.name)
+        for explicit_name, raw_item in self._raw_items:
+            base_item = (
+                raw_item.kernel if isinstance(raw_item, StageSpec) else raw_item
+            )
+            if isinstance(base_item, ForeignFunc):
+                ename = _register_name(explicit_name or base_item.name)
                 entries.append(
                     _PreparedStageEntry(
                         kind="foreign",
                         export_name=ename,
-                        foreign_spec=item,
+                        foreign_spec=base_item,
                         evidence=(FOREIGN_EVIDENCE_LABEL,),
                     )
                 )
@@ -496,15 +682,23 @@ class StageBundle:
                 ename = _register_name(explicit_name)
             else:
                 inferred = (
-                    getattr(item, "__name__", None)
-                    or getattr(getattr(item, "kernel", None), "name", None)
-                    or getattr(getattr(item, "_term", None), "name", None)
-                    or getattr(getattr(item, "term", None), "name", None)
-                    or getattr(item, "name", None)
+                    getattr(base_item, "__name__", None)
+                    or getattr(getattr(base_item, "kernel", None), "name", None)
+                    or getattr(getattr(base_item, "_term", None), "name", None)
+                    or getattr(getattr(base_item, "term", None), "name", None)
+                    or getattr(base_item, "name", None)
                     or f"stage_{len(entries)}"
                 )
                 ename = _register_name(str(inferred))
 
+            item, _spec = _apply_target_schedule_to_stage(
+                raw_item,
+                stage_name=ename,
+                target="c",
+                raw_target="c",
+                bundle_target_schedules=self._target_schedules,
+                bundle_schedule_factory=self._schedule_factory,
+            )
             entries.append(
                 _prepare_lir_entry(
                     ename,
@@ -553,7 +747,10 @@ class StageBundle:
 
     def compile(
         self,
+        target: str = "c",
         *,
+        queue: Any = None,
+        device: int = 0,
         openmp: bool | None = None,
         opt_level: int | None = None,
         native: bool | None = None,
@@ -565,8 +762,30 @@ class StageBundle:
         precision_budget: Any = None,
         check_cancellation: bool | None = None,
         diagnostics: Any = None,
+        **target_kwargs: Any,
     ) -> CompiledStageBundle:
-        """Compile all stages into **1 C99 TU -> 1 ``.so``** with **1 ``cc`` call**."""
+        """Compile all stages for ``target`` (default ``"c"``: 1 TU -> 1 ``.so``).
+
+        For ``target="c"``, compiles all stages into **1 C99 TU -> 1 ``.so``**
+        with **1 ``cc`` call**. For ``target="opencl"`` (requires ``queue=...``),
+        ``target="cuda"`` (or ``"cuda:sm_XX"``), or ``target="wasm"``, applies
+        each stage's target schedule / :class:`StageSpec` and returns a uniform
+        :class:`CompiledStageBundle`.
+        """
+        norm_target, raw_target = _normalize_bundle_target(target)
+        if norm_target != "c":
+            return _compile_non_c_stage_bundle(
+                self,
+                target=norm_target,
+                raw_target=raw_target,
+                queue=queue,
+                device=device,
+                target_tol=target_tol,
+                precision_budget=precision_budget,
+                check_cancellation=check_cancellation,
+                diagnostics=diagnostics,
+                compile_options=target_kwargs,
+            )
         t0 = time.perf_counter()
         entries = self._prepare()
 

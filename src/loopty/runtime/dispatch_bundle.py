@@ -347,12 +347,7 @@ class DispatchBundle:
         opts = dict(self._compile_options)
 
         if cls_name == "StageBundle":
-            if target != "c":
-                raise RuntimeError(
-                    f"StageBundle {obj.name!r} compiles only for target 'c', "
-                    f"not {target!r}"
-                )
-            compiled_bundle = obj.compile(**opts)
+            compiled_bundle = obj.compile(target=target, queue=queue, **opts)
             if self._stage_name is not None:
                 return compiled_bundle[self._stage_name], None
             return compiled_bundle, None

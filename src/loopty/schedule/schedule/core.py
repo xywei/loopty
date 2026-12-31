@@ -656,6 +656,67 @@ class Schedule(
                     f"Schedule({self._term.name}, target={self._target!r})"
                 )
 
+    @property
+    def compiler_hints(self) -> tuple[Any, ...]:
+        """Opt-in ``CompilerQuirkSpec`` hints attached to this schedule."""
+        return tuple(getattr(self, "_quirks", ()))
+
+    def with_compiler_hint(
+        self,
+        hint: Any,
+        *more_hints: Any,
+        allow_fp_relaxed: bool = False,
+    ) -> Schedule:
+        """Attach opt-in compiler optimization hint(s) / quirk spec(s) to this schedule.
+
+        Accepts one or more :class:`~loopty.ir.compiler_hints.CompilerQuirkSpec`
+        instances, registered hint names (e.g. ``"c_ivdep_pragma"``,
+        ``"c_restrict_aligned"``, ``"ptxas_cutlass_symbol"``,
+        ``"cuda_launch_bounds"``), or sequences of them. Hints with
+        ``semantics="fp_relaxed"`` (e.g. ``"c_ftz_daz"``,
+        ``"cuda_use_fast_math"``) require ``allow_fp_relaxed=True``.
+        """
+        from collections.abc import Sequence as _Seq
+
+        from loopty.ir.compiler_hints import (
+            _normalize_target,
+            resolve_compiler_hint,
+        )
+
+        raw_items: list[Any] = []
+        for entry in (hint, *more_hints):
+            if isinstance(entry, _Seq) and not isinstance(entry, (str, bytes)):
+                raw_items.extend(entry)
+            else:
+                raw_items.append(entry)
+        if not raw_items:
+            return self
+
+        sched_target = _normalize_target(self._target)
+        merged: list[Any] = list(getattr(self, "_quirks", ()))
+        by_name: dict[str, int] = {
+            getattr(q, "name", str(q)): i for i, q in enumerate(merged)
+        }
+        for item in raw_items:
+            spec = resolve_compiler_hint(item)
+            if spec.target != sched_target:
+                raise ValueError(
+                    f"Compiler hint {spec.name!r} targets {spec.target!r}, "
+                    f"but schedule targets {self._target!r}; retarget the "
+                    f"schedule to {spec.target!r} first"
+                )
+            if not spec.is_exact and not allow_fp_relaxed:
+                raise ValueError(
+                    f"Compiler hint {spec.name!r} has semantics={spec.semantics!r} "
+                    "and requires explicit allow_fp_relaxed=True"
+                )
+            if spec.name in by_name:
+                merged[by_name[spec.name]] = spec
+            else:
+                by_name[spec.name] = len(merged)
+                merged.append(spec)
+        return self._derive(quirks=tuple(merged))
+
     def _transfer_soundness_to(
         self,
         other: Schedule,

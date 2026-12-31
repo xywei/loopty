@@ -53,7 +53,10 @@ from .layouts import _read_behind, _rewritten_layouts, layout_fact_ids
 
 def _guard_conjuncts(guard: Any) -> tuple[Any, ...]:
     """Flatten top-level ``LogicalAnd`` conjuncts of ``guard``."""
-    if guard is None:
+    from loopty.ir.expr import simplify_bool_guard
+
+    guard = simplify_bool_guard(guard)
+    if guard is None or guard is True:
         return ()
     if isinstance(guard, LOGICAL_AND_TYPES):
         out: list[Any] = []

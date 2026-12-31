@@ -333,6 +333,23 @@ def _unit_of(
         from loopty.ir.lir._ftz_c import wrap_c_ftz_daz
 
         c_source = wrap_c_ftz_daz(c_source)
+    sched_quirks = tuple(getattr(sched, "_quirks", ()))
+    quirk_tags: tuple[str, ...] = ()
+    if sched_quirks:
+        from loopty.ir.compiler_hints import (
+            apply_compiler_hints_to_source,
+            collect_compiler_hint_cflags,
+            compiler_hint_provenance,
+        )
+
+        if backend == "lir" or strided:
+            c_source = apply_compiler_hints_to_source(
+                c_source, sched_quirks, target="c"
+            )
+        hint_flags = collect_compiler_hint_cflags(sched_quirks, target="c")
+        if hint_flags:
+            extra_flags = (*extra_flags, *hint_flags)
+        quirk_tags = compiler_hint_provenance(sched_quirks)
     from loopty.diagnostics import resolve_diagnostics
 
     diag_cfg = resolve_diagnostics(diagnostics)
@@ -376,6 +393,7 @@ def _unit_of(
         ),
         "backend": backend,
         "ftz": ftz_enabled,
+        "quirks": quirk_tags,
     }
     diag_key = diag_cfg.cache_key()
     if diag_key != "off":

@@ -145,9 +145,25 @@ class _ExprLoweringMixin:
             return self._lower_binop(node, pre)
 
         if isinstance(node, ast.BoolOp):
-            op = "&&" if isinstance(node.op, ast.And) else "||"
-            acc = self._coerce_bool(self._lower_expr(node.values[0], pre))
-            for v in node.values[1:]:
+            is_and = isinstance(node.op, ast.And)
+            op = "&&" if is_and else "||"
+            eval_const = getattr(self, "_eval_static_const", None)
+            kept: list[ast.expr] = []
+            for v in node.values:
+                if callable(eval_const):
+                    ok, val = eval_const(v)
+                    if ok:
+                        bval = bool(val)
+                        if is_and and not bval:
+                            return LIRConst(False, BOOL)
+                        if (not is_and) and bval:
+                            return LIRConst(True, BOOL)
+                        continue
+                kept.append(v)
+            if not kept:
+                return LIRConst(is_and, BOOL)
+            acc = self._coerce_bool(self._lower_expr(kept[0], pre))
+            for v in kept[1:]:
                 rhs_b = self._coerce_bool(self._lower_expr(v, pre))
                 acc = LIRBinary(op, acc, rhs_b, BOOL)
             return acc

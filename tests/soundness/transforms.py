@@ -454,6 +454,8 @@ NOT_TRIED: dict[str, str] = {
         "it fuses a caller-supplied operation that changes the kernel's result; "
         "test_natural_boundaries_pilot1.py checks parity and strict C99 readback",
     ),
+    "with_compiler_hint": "opt-in backend compiler hints/quirks; "
+    "test_v023_ergonomics.py and test_compiler_quirks.py check parity and readback",
     "with_ftz": "opt-in fp_relaxed MXCSR subnormal flushing; "
     "test_v020_w3_linalg_special_csr.py checks parity, speedup, and MXCSR restore",
 }

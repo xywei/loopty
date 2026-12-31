@@ -97,6 +97,7 @@ __all__ = [
     "loopty_to_pymbolic",
     "node_kind",
     "render_expr",
+    "simplify_bool_guard",
     "structural_value_key",
 ]
 
@@ -359,6 +360,117 @@ EXPR_NODE_TYPES = Term | prim.ExpressionNode
 def is_expr_node(value: Any) -> bool:
     """Return whether ``value`` is a symbolic ``lanky.ir.Term`` or ``pymbolic`` node."""
     return isinstance(value, EXPR_NODE_TYPES)
+
+
+def _as_const_bool(value: Any) -> bool | None:
+    """Return ``bool(value)`` if ``value`` is a Python/NumPy bool, else ``None``."""
+    if isinstance(value, bool):
+        return value
+    if type(value).__module__ == "numpy" and type(value).__name__ == "bool_":
+        return bool(value)
+    return None
+
+
+def _as_const_number(value: Any) -> int | float | bool | None:
+    """Return a concrete Python scalar if ``value`` is a concrete int/float/bool."""
+    if isinstance(value, bool | int | float):
+        return value
+    if type(value).__module__ == "numpy" and hasattr(value, "item"):
+        item = value.item()
+        if isinstance(item, bool | int | float):
+            return item
+    return None
+
+
+def _const_cmp(left: Any, op: str, right: Any) -> bool | None:
+    """Evaluate a concrete numeric/boolean comparison, or ``None`` if symbolic."""
+    lv = _as_const_number(left)
+    rv = _as_const_number(right)
+    if lv is None or rv is None:
+        return None
+    if op == "==":
+        return bool(lv == rv)
+    if op == "!=":
+        return bool(lv != rv)
+    if op == "<":
+        return bool(lv < rv)
+    if op == "<=":
+        return bool(lv <= rv)
+    if op == ">":
+        return bool(lv > rv)
+    if op == ">=":
+        return bool(lv >= rv)
+    return None
+
+
+def simplify_bool_guard(expr: Any) -> Any:
+    """Constant-fold boolean identities in guards before ISL narrowing.
+
+    Eliminates dead disjuncts/conjuncts produced by ``Const`` specialization
+    (e.g. ``False | affine_guard -> affine_guard``, ``True | x -> True``,
+    ``True & affine_guard -> affine_guard``, ``False & x -> False``,
+    ``not True -> False``, and constant numeric comparisons).
+    """
+    if expr is None:
+        return None
+    bval = _as_const_bool(expr)
+    if bval is not None:
+        return bval
+    if isinstance(expr, COMPARISON_TYPES):
+        folded = _const_cmp(expr.left, expr.operator, expr.right)
+        return folded if folded is not None else expr
+    if isinstance(expr, LOGICAL_NOT_TYPES):
+        child = simplify_bool_guard(expr.child)
+        if isinstance(child, bool):
+            return not child
+        if isinstance(child, LOGICAL_NOT_TYPES):
+            return child.child
+        return expr if child is expr.child else type(expr)(child)
+    if isinstance(expr, LOGICAL_OR_TYPES):
+        kept: list[Any] = []
+        changed = False
+        for raw in expr.children:
+            sub = simplify_bool_guard(raw)
+            if sub is True:
+                return True
+            if sub is False:
+                changed = True
+                continue
+            if isinstance(sub, LOGICAL_OR_TYPES):
+                kept.extend(sub.children)
+                changed = True
+                continue
+            if sub is not raw:
+                changed = True
+            kept.append(sub)
+        if not kept:
+            return False
+        if len(kept) == 1:
+            return kept[0]
+        return type(expr)(tuple(kept)) if changed else expr
+    if isinstance(expr, LOGICAL_AND_TYPES):
+        kept = []
+        changed = False
+        for raw in expr.children:
+            sub = simplify_bool_guard(raw)
+            if sub is False:
+                return False
+            if sub is True:
+                changed = True
+                continue
+            if isinstance(sub, LOGICAL_AND_TYPES):
+                kept.extend(sub.children)
+                changed = True
+                continue
+            if sub is not raw:
+                changed = True
+            kept.append(sub)
+        if not kept:
+            return True
+        if len(kept) == 1:
+            return kept[0]
+        return type(expr)(tuple(kept)) if changed else expr
+    return expr
 
 
 # }}}
