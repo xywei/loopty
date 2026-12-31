@@ -107,6 +107,7 @@ GROUPS = {
         "resources": "Hardware limits",
         "observations": "Compare results",
         "roofline": "Roofline, profiler & contracts",
+        "compiler-hints": "Compiler hints & quirks",
         "contracts": "Transform contracts",
         "symbolic-groups": "Symbolic group checks",
         "inspect": "Schedule inspector",

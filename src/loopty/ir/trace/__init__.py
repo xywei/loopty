@@ -544,6 +544,13 @@ def trace(
         *body_local_types,
     )
     params = [(pname, typ) for pname, typ in params if pname not in param_scratch]
+    const_pruned = _const_pruned_arrays(
+        function,
+        params,
+        has_consts=bool(consts) or bool(getattr(tracer, "_used_consts", False)),
+        stmts=tracer.stmts,
+        evaluations=tracer.evaluations,
+    )
     term = Term(
         name=name,
         params=tuple(params),
@@ -558,6 +565,7 @@ def trace(
         tables=tuple(tracer.tables.items()),
         temporaries_like=tuple(tracer.inherits.items()),
         calls=tuple(tracer.calls),
+        set_aside=const_pruned,
         evaluations=tracer.evaluations,
         size_conditions=tuple(tracer.size_conditions),
         result=None if result is None else result.name,
@@ -589,6 +597,56 @@ def trace(
     validate(term, written=False)
     report_unrolled(name, tracer.most_unrolled, len(term.stmts))
     return term
+
+
+def _const_pruned_arrays(
+    function: Any,
+    params: Sequence[tuple[str, Any]],
+    *,
+    has_consts: bool,
+    stmts: Sequence[Stmt],
+    evaluations: Sequence[Stmt],
+) -> tuple[str, ...]:
+    """Array parameters proven unreachable solely due to ``Const`` dead-branch pruning.
+
+    Keeps genuinely unused array parameters on unspecialized kernels (or
+    parameters never mentioned anywhere in the body AST) as compile-time errors.
+    """
+    if not has_consts:
+        return ()
+    touched: set[str] = set()
+    for stmt in (*stmts, *evaluations):
+        if stmt.assignee is not None:
+            touched.add(stmt.assignee.array)
+        for acc in accesses_in((stmt.expr, stmt.guard)):
+            touched.add(acc.array)
+    untouched = [
+        pname
+        for pname, ptyp in params
+        if isinstance(ptyp, ArrType) and pname not in touched
+    ]
+    if not untouched:
+        return ()
+    try:
+        import ast
+        import textwrap
+
+        src = textwrap.dedent(inspect.getsource(function))
+        tree = ast.parse(src)
+    except (OSError, TypeError, SyntaxError):
+        return ()
+    func_def = next(
+        (n for n in tree.body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)),
+        None,
+    )
+    if func_def is None:
+        return ()
+    loaded_in_body: set[str] = set()
+    for stmt_node in func_def.body:
+        for node in ast.walk(stmt_node):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                loaded_in_body.add(node.id)
+    return tuple(pname for pname in untouched if pname in loaded_in_body)
 
 
 def _run_every_path(

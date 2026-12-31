@@ -26,6 +26,7 @@ from loopty.ir.lir import (
     LIRLet,
     LIRLoad,
     LIRParam,
+    LIRReturn,
     LIRStmt,
     LIRStore,
     LIRType,
@@ -48,6 +49,23 @@ from .types import (
     _build_canonical_step_for,
     _sort_to_lir_type,
 )
+
+
+def _block_always_returns(stmts: Sequence[LIRStmt]) -> bool:
+    """Return True iff every path through ``stmts`` executes ``LIRReturn``."""
+    for st in stmts:
+        if isinstance(st, LIRReturn):
+            return True
+        if isinstance(st, LIRAffineRegion) and _block_always_returns(st.body):
+            return True
+        if (
+            isinstance(st, LIRIf)
+            and bool(st.else_body)
+            and _block_always_returns(st.then_body)
+            and _block_always_returns(st.else_body)
+        ):
+            return True
+    return False
 
 
 class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
@@ -141,25 +159,29 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
             return False, None
         if isinstance(node, ast.BoolOp):
             if isinstance(node.op, ast.And):
+                all_const = True
                 last: Any = True
                 for v in node.values:
                     ok, val = self._eval_static_expr(v)
-                    if not ok:
-                        return False, None
-                    last = val
-                    if not val:
-                        return True, val
-                return True, last
+                    if ok:
+                        if not val:
+                            return True, False
+                        last = val
+                    else:
+                        all_const = False
+                return (True, bool(last)) if all_const else (False, None)
             if isinstance(node.op, ast.Or):
+                all_const = True
                 last = False
                 for v in node.values:
                     ok, val = self._eval_static_expr(v)
-                    if not ok:
-                        return False, None
-                    last = val
-                    if val:
-                        return True, val
-                return True, last
+                    if ok:
+                        if val:
+                            return True, True
+                        last = val
+                    else:
+                        all_const = False
+                return (True, bool(last)) if all_const else (False, None)
             return False, None
         if isinstance(node, ast.BinOp):
             ok_l, lv = self._eval_static_expr(node.left)
@@ -552,26 +574,7 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
         # Never mark array-buffer names as mutable scalars.
         self.mutable_scalars -= set(self.bufs_scope)
 
-        # If function returns a real/int/bool scalar, allocate `__return__`.
         preamble: list[LIRStmt] = list(body_local_allocs)
-        if self.return_type is not None and not self.return_type.is_complex:
-            zero_val: Any = (
-                False
-                if self.return_type.is_bool
-                else (0 if self.return_type.is_int else 0.0)
-            )
-            preamble.append(
-                LIRAlloc(
-                    name="__return__",
-                    dtype=self.return_type,
-                    shape=(),
-                    address_space=AddressSpace.PRIVATE,
-                    init=LIRConst(zero_val, self.return_type),
-                )
-            )
-            self.vars_scope["__return__"] = self.return_type
-            self.scalar_allocs.add("__return__")
-
         body_stmts = self._lower_block(self.func_node.body, top_level=True)
 
         # If any mutable scalar initialized as real (e.g. `acc = 0.0`) later
@@ -603,11 +606,20 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
                         readonly=False,
                     )
             self.scalar_allocs = set()
-            if self.return_type is not None and not self.return_type.is_complex:
-                self.vars_scope["__return__"] = self.return_type
-                self.scalar_allocs.add("__return__")
             self._tmp_counter = 0
             body_stmts = self._lower_block(self.func_node.body, top_level=True)
+
+        if (
+            self.return_type is not None
+            and not self.return_type.is_complex
+            and not _block_always_returns(body_stmts)
+        ):
+            zero_val: Any = (
+                False
+                if self.return_type.is_bool
+                else (0 if self.return_type.is_int else 0.0)
+            )
+            body_stmts = (*body_stmts, LIRReturn(LIRConst(zero_val, self.return_type)))
 
         kname = getattr(self.kernel_obj, "__name__", self.func_node.name)
         knl = LIRKernel(
@@ -1390,18 +1402,21 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
         )
 
     def _lower_return(self, stmt: ast.Return) -> list[LIRStmt]:
-        if stmt.value is None:
-            return []
+        is_none_ret = stmt.value is None or (
+            isinstance(stmt.value, ast.Constant) and stmt.value.value is None
+        )
         if self.out_param_for_array_return is not None:
+            if is_none_ret:
+                return [LIRReturn(None)]
             # Array-returning callee lowered with out-param: if returning the
-            # local buffer name that was already written, copy if needed.
+            # local buffer name that was already written, return immediately;
+            # otherwise copy from `src` into `oname` and return.
             oname, odt, oshape = self.out_param_for_array_return
             if isinstance(stmt.value, ast.Name) and stmt.value.id == oname:
-                return []
+                return [LIRReturn(None)]
             if isinstance(stmt.value, ast.Name) and stmt.value.id in self.bufs_scope:
                 src = stmt.value.id
                 src_meta = self.bufs_scope[src]
-                # Emit elementwise copy loop from `src` into `oname`.
                 ivars = [self._fresh(f"ret_{ax}") for ax in range(len(oshape))]
                 idx_exprs = tuple(LIRVar(v, I64) for v in ivars)
                 body: tuple[LIRStmt, ...] = (
@@ -1422,20 +1437,27 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
                 )
                 for v, dim in reversed(list(zip(ivars, oshape, strict=True))):
                     body = (LIRFor(var=v, start=0, stop=dim, step=1, body=body),)
-                return list(body)
+                return [*body, LIRReturn(None)]
+            raise ValueError(
+                f"Array-returning @kernel return expression must name a buffer, "
+                f"got {ast.dump(stmt.value)}"
+            )
+        if is_none_ret:
+            if self.return_type is not None:
+                raise ValueError(
+                    f"Non-void @kernel with return type {self.return_type.scalar} "
+                    "must return a value"
+                )
+            return [LIRReturn(None)]
         if self.return_type is None:
-            return []
+            raise ValueError(
+                "Void @kernel cannot return a value (annotate return type or use "
+                "bare `return`)"
+            )
+        assert stmt.value is not None
         pre: list[LIRStmt] = []
         val = self._coerce_to(self._lower_expr(stmt.value, pre), self.return_type)
-        return [
-            *pre,
-            LIRStore(
-                buffer="__return__",
-                indices=(),
-                value=val,
-                address_space=AddressSpace.PRIVATE,
-            ),
-        ]
+        return [*pre, LIRReturn(val)]
 
 
 def lower_kernel_ast_to_lir(

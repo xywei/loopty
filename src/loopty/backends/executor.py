@@ -1310,6 +1310,7 @@ def _schedule_code_key(obj: Any, term: Any, target: str) -> Any:
             obj._assumptions,
             tuple(sorted(obj._scoped_memory.items())),
             d.get("_math_policy"),
+            tuple(q.provenance_tag for q in getattr(obj, "_quirks", ())),
             _VERSION[0],
         )
     except TypeError:
@@ -1415,6 +1416,9 @@ def emit_code(
                         "build_options": tuple(
                             getattr(entry_opts, "build_options", ())
                         ),
+                        "quirks": tuple(
+                            q.provenance_tag for q in getattr(obj, "_quirks", ())
+                        ),
                     },
                 )
                 if disk_key is not None:
@@ -1468,6 +1472,10 @@ def emit_code(
             from loopty.backends.wasm import postprocess_wasm_c
 
             code = postprocess_wasm_c(code, kernel=kernel, lowering=lowering)
+        if isinstance(obj, Schedule) and getattr(obj, "_quirks", ()):
+            from loopty.ir.compiler_hints import apply_compiler_hints_to_source
+
+            code = apply_compiler_hints_to_source(code, obj._quirks, target=target)
         if disk_key is not None:
             buildable = obj.buildable if isinstance(obj, Schedule) else None
             put_emitted_code(disk_key, code, target=target, buildable=buildable)

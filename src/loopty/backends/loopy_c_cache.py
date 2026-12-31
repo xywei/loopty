@@ -611,6 +611,7 @@ def _loopy_artifact_cache_key(
             written,
             _freeze_for_key(const_values),
             bool(getattr(schedule, "ftz_enabled", False)),
+            tuple(q.provenance_tag for q in getattr(schedule, "_quirks", ())),
         )
         hash(key)
         return key
@@ -854,6 +855,27 @@ def compile_loopy_c_cached(
         c_source = wrap_c_ftz_daz(c_source, entry_name=entry_name)
         if FTZ_EVIDENCE_LABEL not in evidence:
             evidence.append(FTZ_EVIDENCE_LABEL)
+
+    sched_quirks = tuple(getattr(schedule, "_quirks", ()))
+    if sched_quirks:
+        from loopty.ir.compiler_hints import (
+            apply_compiler_hints_to_source,
+            collect_compiler_hint_cflags,
+            compiler_hint_provenance,
+        )
+
+        transformed_c = apply_compiler_hints_to_source(
+            c_source, sched_quirks, target="c"
+        )
+        if transformed_c != c_source:
+            c_source = transformed_c
+            entry_name, c_params = parse_c_entrypoint(c_source)
+        hint_flags = collect_compiler_hint_cflags(sched_quirks, target="c")
+        if hint_flags:
+            extra_flags = (*extra_flags, *hint_flags)
+        for tag in compiler_hint_provenance(sched_quirks):
+            if tag not in evidence:
+                evidence.append(tag)
 
     symbol, shim, argtypes = _called(entry_name, c_params)
 

@@ -404,6 +404,7 @@ def build_kernel(
     t_unit: Any,
     *,
     diagnostics: DiagnosticsInput = None,
+    compiler_hints: Sequence[Any] = (),
     **kwargs: Any,
 ) -> Build:
     """The code loopy writes for ``t_unit``, built for its target's architecture.
@@ -422,4 +423,15 @@ def build_kernel(
     if "arch" in kwargs:
         raise TypeError("build_kernel takes the architecture from the target")
     source = lp.generate_code_v2(t_unit).device_code()
+    if compiler_hints:
+        from loopty.ir.compiler_hints import (
+            apply_compiler_hints_to_source,
+            collect_compiler_hint_cflags,
+        )
+
+        source = apply_compiler_hints_to_source(source, compiler_hints, target="cuda")
+        hint_flags = collect_compiler_hint_cflags(compiler_hints, target="cuda")
+        if hint_flags:
+            extra = tuple(kwargs.get("extra_flags", ()))
+            kwargs["extra_flags"] = (*extra, *hint_flags)
     return build_cubin(source, arch=arch, diagnostics=diagnostics, **kwargs)

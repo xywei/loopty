@@ -102,7 +102,7 @@ Two recipes can produce the same iteration order through different steps. [Compa
 | Where does a tile fit on a device? | [Memory spaces and layouts](hardware.md) |
 | Can a library function implement this part? | [Replace a scalar expression](implementation.md) |
 | What makes a schedule legal? | [Inspect the evidence](inspect.md) |
-| How fast can this schedule run, and what limits it? | [Roofline, profiler & contracts](roofline.md) |
+| How fast can this schedule run, and what limits it? | [Roofline, profiler & contracts](roofline.md) and [compiler hints & quirk benchmarks](compiler-hints.md) |
 | How do I fuse, quantize, slice, or arena-lower a multi-stage `@kernel`? | [Multi-stage schedules & quantization](pipelines-and-quantization.md) |
 | How do I target NVIDIA CUDA or tensor cores? | [CUDA](cuda.md) |
 | How do I explore alternatives? | [Compose recipes](composing.md) and [use an external search](egraphs.md) |

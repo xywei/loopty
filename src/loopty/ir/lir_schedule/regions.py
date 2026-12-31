@@ -28,6 +28,7 @@ from loopty.ir.lir import (
     LIRLet,
     LIRLoad,
     LIRParam,
+    LIRReturn,
     LIRSelect,
     LIRStmt,
     LIRStore,
@@ -549,6 +550,7 @@ def _can_lift_region_stmts(stmts: Sequence[LIRStmt]) -> bool:
                     LIRBarrier,
                     LIRBreak,
                     LIRContinue,
+                    LIRReturn,
                 ),
             ):
                 return False

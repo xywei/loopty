@@ -333,6 +333,7 @@ def _all_inner_loops_small_tile(stmts: Sequence[LIRStmt]) -> bool:
                 LIRAtomic,
                 LIRBreak,
                 LIRContinue,
+                LIRReturn,
             ),
         ):
             return False

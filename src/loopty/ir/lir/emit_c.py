@@ -207,9 +207,13 @@ class _CEmitter:
                 sub._dlopen_vars = dlopen_vars
                 sub_body: list[str] = []
                 sub._emit_block(callee.body, sub_body, indent=1, in_parallel=False)
-                if callee.return_type is not None and (
-                    "__return__" in sub.scalar_dtypes
-                    or "__return__" in sub.scalar_allocs
+                if (
+                    callee.return_type is not None
+                    and not _ends_with_unconditional_jump(callee.body)
+                    and (
+                        "__return__" in sub.scalar_dtypes
+                        or "__return__" in sub.scalar_allocs
+                    )
                 ):
                     sub_body.append("    return __return__;")
                 self.helpers.update(sub.helpers)
@@ -225,9 +229,13 @@ class _CEmitter:
         if ffi_resolver_name is not None:
             body_lines.append(f"    {ffi_resolver_name}();")
         self._emit_block(self.kernel.body, body_lines, indent=1, in_parallel=False)
-        if self.kernel.return_type is not None and (
-            "__return__" in self.scalar_dtypes
-            or "__return__" in self.scalar_allocs
+        if (
+            self.kernel.return_type is not None
+            and not _ends_with_unconditional_jump(self.kernel.body)
+            and (
+                "__return__" in self.scalar_dtypes
+                or "__return__" in self.scalar_allocs
+            )
         ):
             body_lines.append("    return __return__;")
 

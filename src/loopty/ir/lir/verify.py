@@ -1274,6 +1274,11 @@ def verify_lir(kernel: LIRKernel) -> list[str]:
                     )
 
             elif isinstance(stmt, LIRReturn):
+                if active_parallel:
+                    errors.append(
+                        "LIRReturn: return cannot exit an enclosing parallel "
+                        "LIRFor (OpenMP structured block)"
+                    )
                 if kernel.return_type is None:
                     if stmt.value is not None:
                         errors.append(

@@ -93,7 +93,10 @@ class _ScheduleCompileMixin:
                 device_ord = queue if isinstance(queue, int) else 0
                 _, unit, _, _ = _resolve(self, running=False)
                 inner: Any = cuda_compiled(
-                    unit, device=device_ord, diagnostics=diagnostics
+                    unit,
+                    device=device_ord,
+                    diagnostics=diagnostics,
+                    compiler_hints=getattr(self, "_quirks", ()),
                 )
                 inner.basis = basis_of(self)
             elif (
