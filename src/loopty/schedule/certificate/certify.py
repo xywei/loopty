@@ -29,9 +29,10 @@ from loopty.schedule.certificate.steps import (
     _loop_text,
     _loops_moved,
 )
-from loopty.schedule.certificate.types import Certificate, NoRule
+from loopty.schedule.certificate.types import HEARTBEATS, Certificate, NoRule
 from loopty.schedule.certificate.writer import _ALWAYS, _Writer, written
 from loopty.schedule.rewrites import Added, Rewrite, evidence_of
+from loopty.verify.lean_files import TIMED_OUT, out_of_heartbeats
 
 if TYPE_CHECKING:
     from loopty.ir.term import Stmt, Term
@@ -379,7 +380,8 @@ class Verdict:
 
     ``verdict`` is ``"certified"``, ``"refused"`` where Lean did not prove the
     certificate, ``"not certified"`` where no rule covers the step, or
-    ``"not checked"`` where there is no Lean, or it did not finish. ``reason`` says
+    ``"not checked"`` where there is no Lean, or it did not finish: it used up its
+    heartbeats, the same on every machine, or it timed out on this one. ``reason`` says
     why it is not certified, and ``seconds`` is the time Lean took.
     """
 
@@ -421,7 +423,10 @@ def check(certificate: Certificate, *, timeout: float = 600) -> Verdict:
     lean = shutil.which("lean")
     if lean is None or os.environ.get("LANKY_LEAN_DISABLE"):
         return said("not checked", "Lean is disabled" if lean else "no lean on PATH")
-    compiled = _compiled(lean, timeout)
+    try:
+        compiled = _compiled(lean, timeout)
+    except subprocess.TimeoutExpired:
+        return said("not checked", f"Lean {TIMED_OUT} after {timeout:g} s", timeout)
     with tempfile.TemporaryDirectory() as directory:
         place = Path(directory)
         place.joinpath("Step.lean").write_text(certificate.lean(), encoding="utf-8")
@@ -429,9 +434,11 @@ def check(certificate: Certificate, *, timeout: float = 600) -> Verdict:
         try:
             out = _run([lean, "Step.lean"], compiled, place, timeout)
         except subprocess.TimeoutExpired:
-            return said("not checked", f"Lean did not finish in {timeout:g} s", timeout)
+            return said("not checked", f"Lean {TIMED_OUT} after {timeout:g} s", timeout)
         seconds = time.perf_counter() - start
     text = out.stdout + out.stderr
+    if out.returncode and out_of_heartbeats(text):
+        return said("not checked", f"Lean used up its {HEARTBEATS} heartbeats", seconds)
     if out.returncode:
         found = re.search(r"not proved:\n((?:(?!\S+:\d+:\d+: |').+\n?)*)", text)
         lines = found[1].splitlines() if found else text.strip().splitlines()[:3]

@@ -11,6 +11,11 @@ All notable changes to loopty are recorded here. The format follows
 - **A verdict beside every build (`loopty.backends.verdict`, `loopty verdict`)** (#1112):
   - `build_library`, `build_binary`, `WasmModule.save` and the `save` of Wasm pipelines and CUDA pipeline drivers write `NAME.verdict.json`. It lists what the build assumes and who checks it, what is not proved, the libraries and tools that are trusted, and the evidence of each fact. `verdict_of(built)` gives the same for builds that write no file.
   - `loopty verdict NAME` prints it, assumptions first. `loopty verdict NEW --against OLD` exits with 1 where the new build assumes or trusts more, or proves less.
+- **`--only PREFIX`** for `loopty run` and `loopty check`: one kernel of a file by name.
+  Each says what it left out, and lists the names there are where none matches (#1123).
+- **`loopty check --report json`** prints what checking each kernel cost, isl's questions
+  among it. This and `loopty check --only` are Lanky's and need a release after 0.19.0;
+  with an older one the command says so (#1123).
 - **A tolerance stated once on the kernel (`@kernel(within=..., tie_margin=..., bounds=...)`)** (#1114):
   - `within` says how far each real number a kernel writes may be from its value in exact arithmetic. `tie_margin` says which numbers are a tie, where either answer of a comparison, an `argmin` or an `argmax` is right. `precision`, `quantize_storage`, `rewrite`, steps that regroup a sum, and every build are refused where they are not shown to keep to it. The refusal names the step that spends too much. `quantize` and fast math are always refused on such a kernel (**decided with intervals of fractions**, not checked by Lean).
   - `precision(tol=...)` works as before, and is refused where it allows more than `within`. `precision("auto")` needs no `tol` on such a kernel.
@@ -28,8 +33,18 @@ All notable changes to loopty are recorded here. The format follows
   - A random and a hostile move generator drive the search, tuning and advice code on five small kernels. The result must agree with plain Python on edge-case sizes, or loopty must refuse (**numerically tested**).
   - The Zen page states the rule: search may propose anything; only the checker accepts.
 
+### Changed
+
+- **Lean stops at a count of its steps, the same on every machine.** Each definition and
+  theorem of a certificate has 4,000,000 heartbeats, where a certificate had no limit but ten
+  minutes. One that uses them up is `not checked` and says so. An answer that only a clock
+  decided reads `timed out (machine-dependent)`, in `Schedule.certify()` and in
+  `right_value()` (#1123).
+
 ### Fixed
 
+- `right_value()` no longer reports that Lean disagrees with a value where Lean used up its
+  heartbeats and gave no answer (#1123).
 - **A kept answer stands only for what it was given to** (#1116):
   - isl's answers are kept under the code of the fast paths too, which answer for isl.
     Answers from before are asked again once.
