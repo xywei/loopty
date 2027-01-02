@@ -61,6 +61,7 @@ from loopty.backends.c_cache import (
     CachedLIRCKernel,
     compile_c_source_cached,
 )
+from loopty.backends.fast_math import refuse_fast_math_flags
 from loopty.backends.foreign_ffi import (
     CompiledForeignFunc,
     _emit_foreign_wrapper_c,
@@ -858,9 +859,12 @@ class StageBundle:
                 seen_inc.add(inc)
                 extra_includes.append(inc)
 
+        given_flags = (*self._extra_flags, *(str(f) for f in extra_flags))
+        refuse_fast_math_flags(
+            ((entry.source, entry.export_name) for entry in entries), given_flags
+        )
         merged_cflags: list[str] = [
-            *self._extra_flags,
-            *(str(f) for f in extra_flags),
+            *given_flags,
             *collect_foreign_cflags(all_foreign_specs),
         ]
         merged_links: list[str] = list(collect_foreign_link_flags(all_foreign_specs))

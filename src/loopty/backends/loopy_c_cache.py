@@ -693,6 +693,11 @@ def compile_loopy_c_cached(
     cv_fn = getattr(getattr(schedule, "_source", None), "_effective_const_values", None)
     const_values = dict(cv_fn() or {}) if callable(cv_fn) else {}
 
+    if check_soundness:
+        from loopty.verify.tolerance_claim import check_claim
+
+        check_claim(schedule)  # here too, since kept code is returned first
+
     artifact_key: Any = None
     if cache and not _cache_disabled():
         artifact_key = _loopy_artifact_cache_key(

@@ -604,6 +604,8 @@ class _PreparedStageEntry:
     export_name: str
     # For "lir":
     lir_kernel: LIRKernel | None = None
+    #: What the stage was made from, which says whether fast math is refused.
+    source: Any = None
     callees: tuple[LIRKernel, ...] = ()
     user_param_names: tuple[str, ...] = ()
     term_params: dict[str, Any] | None = None
@@ -661,6 +663,10 @@ def _prepare_lir_entry(
     ftz_enabled = bool(getattr(raw, "ftz_enabled", False))
 
     cls_name = type(raw).__name__
+    if check_soundness:
+        from loopty.verify.tolerance_claim import check_claim
+
+        check_claim(raw)
 
     # Case 1: LIRKernel directly
     if isinstance(raw, LIRKernel):
@@ -889,6 +895,7 @@ def _prepare_lir_entry(
         kind="lir",
         export_name=export_name,
         lir_kernel=lir_knl,
+        source=raw,
         callees=callees,
         user_param_names=user_param_names or tuple(p.name for p in lir_knl.params),
         term_params=term_params,

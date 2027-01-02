@@ -154,6 +154,9 @@ To run and compare every compiler and device on your machine without choosing in
 [`sched.cross_check()`](compiler-faults.md#check-your-own-kernel). It judges by the
 same rules.
 
+A kernel that compares rounded numbers, or that may be a little off, can say how much:
+[Say how close is close enough](tolerance.md).
+
 ## What is outside
 
 - **Large cases.** Lean gets at most 2000 arithmetic operations. More are computed.
