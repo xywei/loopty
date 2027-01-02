@@ -161,6 +161,17 @@ def _chunks(wrong: bool) -> list:
     return [verify_partition([ChunkSpec(0, 0, 40), ChunkSpec(1, middle, 70)], 70)]
 
 
+def _cost_partition(wrong: bool) -> list:
+    from loopty.pipeline.cost_partition import CostChunk, _verify_cost_partition
+
+    middle = 35 if wrong else 40
+    chunks = (
+        CostChunk(0, 0, 40, 40),
+        CostChunk(1, middle, 70, 30),
+    )
+    return [_verify_cost_partition(chunks, 70, 70, is_int_cost=True)]
+
+
 def _mpi_halo(wrong: bool) -> list:
     from loopty import Schedule
     from loopty.verify.mpi_halo import check_mpi_halo_soundness
@@ -480,6 +491,7 @@ PLANTED: dict[str, Case] = {
     ),
     "buildable": _of_step("require_buildable"),
     "christoffel-darboux-induction": _family(),
+    "cost-partition": _cost_partition,
     "definedness": _of_kernel(
         ">=", ">", "t: Arr[Fin[n], Real]", "for i in Fin[n]:", "    if i @@ 0:",
         "        t[i] = x[i]", "    y[i] = t[i]",
