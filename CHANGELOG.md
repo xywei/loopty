@@ -13,6 +13,12 @@ All notable changes to loopty are recorded here. The format follows
   - `precision(tol=...)` works as before, and is refused where it allows more than `within`. `precision("auto")` needs no `tol` on such a kernel.
   - `Schedule.tolerance_report()` shows the bounds as written and as scheduled. `loopty.verify.allowed_answers.judge_answer` says whether a run returned an allowed answer (**numerically tested**).
   - The new page [Say how close is close enough](docs/tolerance.md) works through nearest centres in `float32`.
+- **`loopty check --teeth FILE`** says which claims would also hold of a wrong kernel (#1108).
+  It makes small changes to the kernels of a file, such as a bound off by one or a term dropped,
+  and runs the checks again under each. A postcondition or a `test_*` function that rejects no
+  wrong kernel has no teeth. A wrong kernel that nothing rejects is listed as a blind spot.
+  `--budget` and `--seed` choose the changes, and `--strict` fails on a claim without teeth.
+  From Python, `loopty.verify.teeth.check_teeth(path)`. See `docs/teeth.md`.
 - **[What you can rely on](docs/trust.md)** (#1116): one page that says what is proved,
   decided and tested, what is trusted, what is not claimed, and which holes we know of.
 - **Hostile proposers for every search entry point** (`tests/soundness/test_hostile_proposers.py`):
