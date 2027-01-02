@@ -44,6 +44,33 @@ from loopty.backends.aot.prepare import (
     _PreparedKernel,
 )
 
+
+def _verdict_beside(
+    specs: Sequence[Any],
+    prepared: Sequence[_PreparedKernel],
+    manifest: AOTBuildManifest,
+    out_dir: Path,
+    *,
+    wanted: bool,
+) -> tuple[Any, Path | None]:
+    """Write ``NAME.verdict.json`` next to the files of a build, where wanted."""
+    from loopty.verify.verdict.gather import of_library, write_beside
+    from loopty.verify.verdict.record import SUFFIX
+
+    if not wanted:
+        # That of an earlier build would speak of files that are gone.
+        (out_dir / f"{manifest.name}{SUFFIX}").unlink(missing_ok=True)
+        return None, None
+    looked_at = {
+        item.evidence.name for item in prepared if item.bounds_checker is not None
+    }
+    return write_beside(
+        lambda: of_library(specs, manifest, looked_at),
+        out_dir,
+        manifest.name,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Public Builder Entrypoints: build_library & build_binary
 # ---------------------------------------------------------------------------
@@ -74,6 +101,7 @@ def build_library(
     explicit_cc: str | None = None,
     require_wasm_binary: bool = False,
     external_modules: Sequence[AOTExternalCModule] | AOTExternalCModule = (),
+    verdict: bool = True,
 ) -> AOTBuildArtifact:
     """Build checked Loopty kernels and optional external C99 helpers into one library.
 
@@ -83,6 +111,9 @@ def build_library(
     ``lib<name>.so`` (``.dylib``/``.dll``) and/or ``lib<name>.a`` with zero
     Python / ``loopy`` / ``islpy`` / OpenCL runtime dependencies, and writes
     a SHA-256-verified ``manifest.json``.
+
+    ``<name>.verdict.json`` says what the library assumes, trusts and has checked
+    (:mod:`loopty.verify.verdict`). ``verdict=False`` leaves it out.
 
     Any bundled :class:`AOTExternalCModule` helpers are linked into the exact
     same shared/static library or ``.wasm.c`` bundle while recorded strictly
@@ -222,6 +253,9 @@ def build_library(
                 staged_commits, manifest_pair=(staged_manifest, manifest_path)
             )
 
+        found, verdict_path = _verdict_beside(
+            specs, prepared, manifest, out_dir, wanted=verdict
+        )
         return AOTBuildArtifact(
             name=name,
             target="wasm",
@@ -232,6 +266,8 @@ def build_library(
             wasm_path=wasm_path,
             wat_path=wat_path,
             wasm_c_path=wasm_c_path,
+            verdict=found,
+            verdict_path=verdict_path,
         )
 
     # Target == "c"
@@ -487,6 +523,9 @@ def build_library(
             shared_lib_path, manifest.kernels, runtime_checkers
         )
 
+    found, verdict_path = _verdict_beside(
+        specs, prepared, manifest, out_dir, wanted=verdict
+    )
     return AOTBuildArtifact(
         name=name,
         target="c",
@@ -498,6 +537,8 @@ def build_library(
         source_path=source_path,
         shared_lib_path=shared_lib_path,
         static_lib_path=static_lib_path,
+        verdict=found,
+        verdict_path=verdict_path,
         _runtime_bounds_checkers=runtime_checkers,
     )
 
@@ -527,6 +568,7 @@ def build_binary(
     verify_timeout: float = 30.0,
     keep_sources: bool = True,
     external_modules: Sequence[AOTExternalCModule] | AOTExternalCModule = (),
+    verdict: bool = True,
 ) -> AOTBuildArtifact:
     """Compile checked kernels (plus optional external C99 helpers) and a C99
     ``main()`` into a standalone native binary.
@@ -780,6 +822,9 @@ def build_binary(
             staged_commits, manifest_pair=(staged_manifest, manifest_path)
         )
 
+    found, verdict_path = _verdict_beside(
+        specs, prepared, manifest, out_dir, wanted=verdict
+    )
     return AOTBuildArtifact(
         name=raw_name,
         target="c",
@@ -792,5 +837,7 @@ def build_binary(
         binary_path=exe_path,
         execution_verified=exec_verified,
         execution_output=exec_output,
+        verdict=found,
+        verdict_path=verdict_path,
     )
 

@@ -125,7 +125,9 @@ def compile_pipeline(
         built._unplanned = functools.partial(
             _build_pipeline, pipeline, sizes=None, planned=False, **options
         )
-    return built
+    from loopty.verify.verdict.gather import remember
+
+    return remember(built, pipeline)
 
 
 def _build_pipeline(

@@ -987,6 +987,13 @@ def _cell_names(
     return tuple(name for name in names if name is not None)
 
 
+def _from_schedule(built: Any, sched: Any) -> Any:
+    """``built``, which now knows ``sched``, so that its verdict can be asked for."""
+    from loopty.verify.verdict.gather import remember
+
+    return remember(built, sched)
+
+
 def _joined(names: Iterable[str], word: str = "and") -> str:
     """``a``, ``a and b``, ``a, b and c``: names in a sentence."""
     shown = list(names)

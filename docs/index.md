@@ -94,6 +94,7 @@ Two recipes can produce the same iteration order through different steps. [Compa
 | Is there a ready-made verified numerical method (Krylov, FFT, ODE, Cholesky, CSR)? | [Verified numerical methods (`loopty.methods`)](methods.md) |
 | How do I build self-contained `.so`/`.a`/Wasm/wheel AOT bundles, multi-stage `StageBundle`s, `DispatchBundle`s, or call C/Fortran via `@loopty.foreign`? | [AOT libraries, `StageBundle`, wheels & FFI](aot.md) |
 | How do `CheckedCallGate`, `lanky` proof witnesses, `PrecisionBudget`, `lint_numerics`, and Lean checks guarantee soundness? | [Soundness, precision & numerics](verification-and-numerics.md) and [Lean checks](lean-checks.md) |
+| What does my build assume, and did that grow since the last one? | [The verdict of a build](verdict.md) |
 | Which occurrence of a value do I mean? | [Select an expression](selection.md) |
 | When should a copy exist? | [Plan a movement](movement.md) |
 | How many device kernels run? | [Inspect the launch plan](compilation.md) |

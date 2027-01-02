@@ -55,6 +55,7 @@ _SUBMODULES = frozenset(
         "typing",
         "unfolding",
         "upstream",
+        "verdict",
         "window",
     }
 )

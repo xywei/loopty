@@ -41,6 +41,9 @@ if TYPE_CHECKING:
 #: Lean's own axioms, the only ones a proof here may rest on.
 AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
 
+#: The label of a build whose certificate Lean accepted.
+LEAN_PROVED = "Lean-proved"
+
 _MODULES = ("Program", "Reorder", "Sums", "Certificate", "Certify", "Remap", "Batch")
 
 

@@ -219,6 +219,7 @@ def compile_pipeline_c(
 ) -> CompiledCPipeline:
     """Compile ``pipeline`` to native host C with a persistent static scratch arena."""
     from loopty.pipeline.arena import compile_pipeline
+    from loopty.verify.verdict.gather import remember
 
     align = pipeline.alignment if alignment is None else int(alignment)
     merged_sizes: dict[str, int] = {
@@ -246,7 +247,7 @@ def compile_pipeline_c(
     if compiled.static_arena_plan is not None:
         compiled.static_arena_plan.verify_disjoint()
         inst._ensure_arena(merged_sizes)
-    return inst
+    return remember(inst, pipeline)
 
 
 # ---------------------------------------------------------------------------
@@ -771,7 +772,9 @@ def compile_pipeline_opencl(
         inst._ensure_device_arena(merged_sizes)
     except ValueError:
         pass
-    return inst
+    from loopty.verify.verdict.gather import remember
+
+    return remember(inst, pipeline)
 
 
 # ---------------------------------------------------------------------------
@@ -802,11 +805,20 @@ class CudaPipelineDriver:
             else None
         )
 
-    def save(self, dir_path: str | Path, *, name: str | None = None) -> Path:
+    def save(
+        self, dir_path: str | Path, *, name: str | None = None, verdict: bool = True
+    ) -> Path:
+        """Write ``NAME.cu``, and ``NAME.verdict.json`` unless it is not wanted."""
         out_dir = Path(dir_path)
         out_dir.mkdir(parents=True, exist_ok=True)
         out_path = out_dir / f"{name or self.entry_name}.cu"
         out_path.write_text(self.cuda_source, encoding="utf-8")
+        if verdict:
+            from loopty.verify.verdict.gather import verdict_of, write_beside
+
+            write_beside(
+                lambda: verdict_of(self), out_dir, out_path.stem, [out_path]
+            )
         return out_path
 
 
@@ -1188,7 +1200,9 @@ def emit_cuda_driver(
         + "\n\n".join([*helpers, *stage_fn_defs, driver_fn])
         + "\n"
     )
-    return CudaPipelineDriver(
+    from loopty.verify.verdict.gather import remember
+
+    driver = CudaPipelineDriver(
         cuda_source=cuda_source,
         entry_name=fn_entry,
         arch=resolved_arch,
@@ -1196,6 +1210,7 @@ def emit_cuda_driver(
         stage_kernels=tuple(v[0] for v in stage_fn_by_key.values()),
         sig_params=tuple(sig_params),
     )
+    return remember(driver, pipeline)
 
 
 def compile_pipeline_cuda(

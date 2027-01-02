@@ -233,10 +233,10 @@ class WasmPipelineModule:
         return str(self.module.emit_wrangler_toml(name=name, main=main))
 
     def save(
-        self, dir_path: str | Path, *, name: str | None = None
+        self, dir_path: str | Path, *, name: str | None = None, verdict: bool = True
     ) -> dict[str, Path]:
         out_name = name or self.entry_name
-        saved = dict(self.module.save(dir_path, name=out_name))
+        saved = dict(self.module.save(dir_path, name=out_name, verdict=False))
         layout_path = Path(dir_path) / f"{out_name}.layout.json"
         payload = self.arena_layout.to_dict()
         payload["entry_name"] = self.entry_name
@@ -250,6 +250,15 @@ class WasmPipelineModule:
         ]
         layout_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         saved["layout"] = layout_path
+        if verdict:
+            from loopty.verify.verdict.gather import verdict_of, write_beside
+
+            files = [saved["wasm"], saved["mjs"], layout_path]
+            _, path = write_beside(
+                lambda: verdict_of(self), dir_path, out_name, files
+            )
+            if path is not None:
+                saved["verdict"] = path
         return saved
 
     def _coerce_slot_array(self, slot: WasmBufferSlot, raw: Any) -> Any:

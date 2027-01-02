@@ -124,6 +124,7 @@ GROUPS = {
     },
     "Evidence & search": {
         "verification-and-numerics": "Soundness, precision & numerics",
+        "verdict": "The verdict of a build",
         "lean-checks": "Lean checks",
         "lean-meaning": "The Lean checker",
         "right-values": "The right value",

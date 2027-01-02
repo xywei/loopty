@@ -11,6 +11,7 @@ Verbs:
 - ``loopty doctor``: tries the compilers and OpenCL devices here for known faults.
 - ``loopty skill [--zen]``: prints the bundled ``idiomatic-loopty`` agent skill
   (or The Zen of Loopty).
+- ``loopty verdict NAME``: prints what a build assumes, or compares two builds.
 - ``loopty install-skill``: installs the bundled skill for coding agents.
 
 ``RunVerb`` is registered under ``lanky.verbs`` so ``lanky run`` and
@@ -827,8 +828,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="print clear summary as JSON"
     )
     from loopty.backends.aot.wheel import _register_cli_subparser
+    from loopty.verify.verdict import command
 
     _register_cli_subparser(verbs)
+    command.add_parser(verbs)
     return parser
 
 
@@ -1472,6 +1475,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 0
     from loopty.backends.aot.wheel import _cli_aot_wheel_build
+    from loopty.verify.verdict import command
 
     dispatch = {
         "run": RunVerb().run,
@@ -1482,6 +1486,7 @@ def main(argv: list[str] | None = None) -> int:
         "install-skill": install_skill,
         "cache": cache,
         "doctor": doctor,
+        "verdict": command.run,
         "aot-wheel-build": _cli_aot_wheel_build,
     }
     return dispatch.get(args.verb, check)(args)
