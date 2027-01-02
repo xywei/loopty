@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import fields, is_dataclass
 from typing import Any as TypingAny
 
 from loopty.schedule.guards.types import (
@@ -435,7 +436,29 @@ def _same_term(left: TypingAny, right: TypingAny) -> bool:
     try:
         return bool(left == right)
     except (TypeError, ValueError):
-        # Two different symbolic expressions have no truth value for ``==``.
+        # Expressions of two traces have no truth value for ``==``, also where they
+        # say the same. ``repr`` tells ``2`` from ``2.0``, which are equal numbers.
+        return _same_content(left, right) and repr(left) == repr(right)
+
+
+def _same_content(left: TypingAny, right: TypingAny) -> bool:
+    """Whether two records agree field by field, expressions compared as trees."""
+    from lanky.terms import Term, structurally_equal
+
+    if isinstance(left, Term) or isinstance(right, Term):
+        return structurally_equal(left, right)
+    if type(left) is not type(right):
+        return False
+    if is_dataclass(left):
+        return all(
+            _same_content(getattr(left, f.name), getattr(right, f.name))
+            for f in fields(left)
+        )
+    if isinstance(left, tuple | list):
+        return len(left) == len(right) and all(map(_same_content, left, right))
+    try:
+        return bool(left == right)
+    except (TypeError, ValueError):
         return False
 
 
@@ -482,10 +505,14 @@ def _same_kernel_family(base_sched: TypingAny, branch_sched: TypingAny) -> bool:
 
 
 def _refuse_other_fallback(
-    base_schedule: TypingAny, fallback: TypingAny, dispatch_name: str
+    base_schedule: TypingAny,
+    fallback: TypingAny,
+    guards: Sequence[Guard],
+    dispatch_name: str,
 ) -> None:
-    """The fallback runs every size no guard takes, so it is the base kernel too."""
+    """The fallback is the base kernel, for every size that no guard takes."""
     if _same_kernel_family(base_schedule, fallback):
+        _refuse_narrower_fallback(base_schedule, fallback, guards, dispatch_name)
         return
     base_name = getattr(getattr(base_schedule, "term", None), "name", "<unknown>")
     name = getattr(getattr(fallback, "term", None), "name", "<unknown>")
@@ -495,6 +522,46 @@ def _refuse_other_fallback(
         "the base schedule with Schedule transforms",
         branch_label="fallback",
         kind="term-mismatch",
+    )
+
+
+def _refuse_narrower_fallback(
+    base_schedule: TypingAny,
+    fallback: TypingAny,
+    guards: Sequence[Guard],
+    dispatch_name: str,
+) -> None:
+    """Refuse a fallback that assumes more about the sizes than the base does."""
+    if not getattr(fallback, "_assumptions", ()):
+        return
+    import islpy as isl
+
+    from loopty.verify.isl_quota import isl_quota
+
+    names = {name for guard in guards for name in guard.referenced_params()}
+    for sched in (base_schedule, fallback):
+        names |= set(getattr(sched.term, "sizes", ())) | set(
+            getattr(sched, "_params", ())
+        )
+    params = tuple(sorted(names))
+    with isl_quota(label="guards.fallback_assumptions"):
+        universe = _param_universe_set(params, non_negative=True)
+        left = _schedule_assumptions_isl_set(base_schedule, params, universe)
+        for taken in (
+            _schedule_assumptions_isl_set(fallback, params, universe),
+            *(_guard_to_isl_set(g, params, universe, mode="under") for g in guards),
+        ):
+            left, taken = isl.align_two(left, taken)
+            left = left.subtract(taken)
+        if left.is_empty():
+            return
+        witness = _sample_param_point(left, params)
+    raise UnsoundSpecialization(
+        f"unsound fallback in {dispatch_name!r}: the fallback assumes more about the "
+        f"sizes than the base schedule does; no branch or fallback takes {witness}",
+        counterexample=witness,
+        branch_label="fallback",
+        kind="assumption-unsound",
     )
 
 

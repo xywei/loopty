@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 from loopty import Arr, Dim, Fin, Real, Schedule, kernel
-from loopty.schedule.guards import Divisible, UnsoundSpecialization
+from loopty.schedule.guards import Divisible, Not, RangeBound, UnsoundSpecialization
 
 pytest.importorskip("loopy")
 
@@ -118,6 +118,25 @@ def test_a_guarded_branch_or_fallback_of_another_kernel(case: Case) -> None:
             start(case).specialize_when(guard, **moves)
 
 
+def test_a_fallback_that_assumes_more_than_the_base() -> None:
+    """It would run sizes that it was not made for, or none at all."""
+    case = CASES[4]
+    even = case.kernel.sizes.n % 2 == 0
+    with pytest.raises(UnsoundSpecialization, match="assumes more") as refused:
+        start(case).specialize_when(
+            RangeBound("n", lo=10), lambda s: s,
+            fallback_transform=lambda s: s.assume(even),
+        )
+    witness = refused.value.counterexample["n"]
+    assert witness % 2 == 1 and witness < 10
+    # the branch takes the odd sizes, so here the fallback may assume the rest
+    made = start(case).specialize_when(
+        Not(Divisible("n", 2)), lambda s: s,
+        fallback_transform=lambda s: s.assume(even),
+    )
+    assert judge(case, lambda: made) == "agrees"
+
+
 @every_case
 def test_crossover_with_another_kernel(case: Case) -> None:
     for seed in range(4):
@@ -166,6 +185,45 @@ def test_autotune_with_a_hostile_builder(case: Case, tmp_path: Any) -> None:
     assert judge(case, lambda: result.best_schedule) == "agrees"
     status = {t.config["move"]: t.status for t in result.trials}
     assert status["foreign"] == "rejected_illegal_cast"
+
+
+def _autotuned(case: Case, built: Any, tmp_path: Any) -> Any:
+    from loopty.perf.autotune import AutotuneSpace, autotune
+
+    return autotune(
+        lambda _config: built,
+        case.arguments(np.random.default_rng(1), case.sizes[-1]),
+        space=AutotuneSpace(one=(1,)), device_profile=ABSURD, flops=1.0,
+        bytes_moved=1.0, warmup=0, repeats=1, baseline_schedule=start(case),
+        cache_dir=tmp_path,
+    )
+
+
+def test_autotune_with_the_plan_of_another_kernel(tmp_path: Any) -> None:
+    """The plan next to a schedule is what runs, so it is compared as well."""
+    case = CASES[2]
+    for plan in (start(case, lie=True), start(case, lie=True).compiled()):
+        with pytest.raises(RuntimeError, match="kernel of the baseline"):
+            _autotuned(case, (start(case), plan), tmp_path)
+    assert _autotuned(case, (start(case), start(case)), tmp_path).best_ms >= 0
+
+
+def _by(factor: float) -> Any:
+    @kernel
+    def scale(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+        for i in y.dom:
+            y[i] = x[i] * factor
+
+    return Schedule(scale, target="c")
+
+
+def test_a_kernel_made_twice_is_one_kernel() -> None:
+    """A builder may trace its kernel anew; another constant is another kernel."""
+    guard = Divisible("n", 2)
+    _by(2.0).specialize_when(guard, lambda _s: _by(2.0))
+    for factor in (3.0, 2, -2.0):
+        with pytest.raises(UnsoundSpecialization):
+            _by(2.0).specialize_when(guard, lambda _s, by=factor: _by(by))
 
 
 @pytest.mark.parametrize("case", CASES[:3], ids=lambda c: c.name)
@@ -279,6 +337,19 @@ def test_an_egraph_rule_that_lies(rule: int, verify: bool) -> None:
         return Schedule(found.kernel, target="c")
 
     assert judge(EXPRESSION, propose) == "refused"
+
+
+@pytest.mark.parametrize("around", ["the result", "its term", "again"])
+def test_an_egraph_lie_that_goes_around_the_kernel(around: str) -> None:
+    from loopty.derive.egraph_opt import optimize_kernel_egraph
+
+    found = optimize_kernel_egraph(scaled, extra_rules=_lies()[2:])
+    made = {
+        "the result": lambda: found,
+        "its term": lambda: found.term,
+        "again": lambda: optimize_kernel_egraph(found).kernel,
+    }[around]
+    assert judge(EXPRESSION, lambda: Schedule(made(), target="c")) == "refused"
 
 
 @pytest.mark.parametrize("verify", [True, False])
@@ -426,9 +497,7 @@ def test_without_the_proof_gate_an_egraph_lie_is_wrong(
 ) -> None:
     from loopty.derive.egraph_opt import optimize
 
-    monkeypatch.setattr(
-        optimize.EGraphKernelResult, "_refuse_unproved", lambda _self: None
-    )
+    monkeypatch.setattr(optimize, "_unproved", lambda _results: None)
     with pytest.raises(WrongKernel):
         for rule in range(3):
             test_an_egraph_rule_that_lies(rule, True)

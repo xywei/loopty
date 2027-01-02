@@ -72,7 +72,12 @@ class DispatchSchedule:
 
         eq_facts: list[TypingAny] = []
         if self._verify_equivalence:
-            _refuse_other_fallback(self._base_schedule, self._fallback, self._name)
+            _refuse_other_fallback(
+                self._base_schedule,
+                self._fallback,
+                [br.guard for br in self._branches],
+                self._name,
+            )
             for idx, br in enumerate(self._branches):
                 eq_facts.append(
                     _verify_branch_equivalence(

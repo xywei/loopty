@@ -115,9 +115,11 @@ class EGraphKernelResult:
         :func:`optimize_kernel_egraph` itself free of ``loopy`` imports.
 
         Refuses with :class:`~loopty.schedule.IllegalCast` if a changed statement
-        has no verified proof. Rules, cost models and ``verify=False`` choose
-        what is proposed, never what is accepted.
+        has no verified proof, and so does a :class:`~loopty.schedule.Schedule` of
+        this result or of :attr:`term`. Rules, cost models and ``verify=False``
+        choose what is proposed, never what is accepted.
         """
+        from loopty.schedule.helpers import refuse_unproved
         from loopty.schedule.rewrites import (
             evidence_of,
             made_kernel,
@@ -125,11 +127,11 @@ class EGraphKernelResult:
             rewritten,
         )
 
+        refuse_unproved(self.term)
         if (
             getattr(self.original_kernel, "term", None) is not self.term
             and evidence_of(self.term) is None
         ):
-            self._refuse_unproved()
             summary = (
                 f"proof-carrying e-graph optimization ({self.backend}, "
                 f"target={self.target})"
@@ -137,27 +139,6 @@ class EGraphKernelResult:
             record = replaced(self.original_term, self.term, "egraph_opt", summary)
             rewritten(self.original_term, self.term, record)
         return made_kernel(self.term, self.original_kernel, "egraph_opt")
-
-    def _refuse_unproved(self) -> None:
-        """No kernel is made from a rewrite whose proof was not verified."""
-        from loopty.schedule.helpers import IllegalCast
-
-        for stmt_id, res in self.stmt_results.items():
-            if res.optimized_egraph_expr == res.original_egraph_expr:
-                continue
-            if res.verified:
-                continue
-            why = (
-                "verify=False skipped the check"
-                if res.verification is None
-                else getattr(res.verification, "detail", "") or "the check failed"
-            )
-            raise IllegalCast(
-                f"egraph_opt illegal: {stmt_id} would store {res.optimized_expr} "
-                f"for {res.original_expr}, which was not proved equal: {why}",
-                fix="drop the rule that is not an identity over the reals, and "
-                "leave verify=True.",
-            )
 
     @property
     def improved(self) -> bool:
@@ -178,6 +159,27 @@ class EGraphKernelResult:
         for proof in self.proofs.values():
             out.update(proof.lemmas_used)
         return frozenset(out)
+
+
+def _unproved(
+    stmt_results: Mapping[str, EGraphOptResult],
+) -> tuple[str, str] | None:
+    """Why no kernel may be made of these statements, and what to do about it."""
+    for stmt_id, res in stmt_results.items():
+        if res.verified or res.optimized_egraph_expr == res.original_egraph_expr:
+            continue
+        why = (
+            "verify=False skipped the check"
+            if res.verification is None
+            else getattr(res.verification, "detail", "") or "the check failed"
+        )
+        return (
+            f"egraph_opt illegal: {stmt_id} would store {res.optimized_expr} "
+            f"for {res.original_expr}, which was not proved equal: {why}",
+            "drop the rule that is not an identity over the reals, and "
+            "leave verify=True.",
+        )
+    return None
 
 
 def _is_egraph_expr_like(obj: Any) -> bool:
@@ -357,6 +359,7 @@ def optimize_kernel_egraph(
     from loopty.ir.term import Reduction
 
     origin, term = _unwrap_kernel_and_term(kernel)
+    unproved = term.__dict__.get("_unproved")
     target_name = target.name if isinstance(target, TargetCaps) else str(target)
 
     if cost_model is None:
@@ -428,6 +431,9 @@ def optimize_kernel_egraph(
         new_stmts.append(dataclasses.replace(stmt, expr=new_rhs))
 
     new_term = dataclasses.replace(term, stmts=tuple(new_stmts))
+    # Read by refuse_unproved(), wherever a schedule is made of this term.
+    if unproved := unproved or _unproved(stmt_results):
+        new_term.__dict__["_unproved"] = unproved
     arena_cost_before = arena_before.cost(roots_before)
     arena_cost_after = arena_after.cost(roots_after)
 

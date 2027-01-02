@@ -574,11 +574,12 @@ When you write search code:
 - Add the new entry point to `tests/soundness/test_hostile_proposers.py`, which
   feeds each search wrong and random proposals and checks what comes out.
 
-Three things stay with you. The proofs are about real numbers, so a proved
+Four things stay with you. The proofs are about real numbers, so a proved
 rewrite can still round differently. A tuner that builds its own kernels takes
 the kernel from your builder; pass `baseline_schedule=` to `autotune` to have
-them compared. And an explicit opt-out, such as `verify_equivalence=False` or
-`verify_parity=True`, is yours to answer for.
+them compared. Rules of your own in `synthesize_safe_lir_kernel(extra_rules=...)`
+are only tested, on sample points. And an explicit opt-out, such as
+`verify_equivalence=False` or `verify_parity=True`, is yours to answer for.
 
 When a genuinely new hardware pattern or lowering cannot be expressed through
 existing `Schedule`, `loopty.aot`, or `LayoutTransform` primitives, **do not

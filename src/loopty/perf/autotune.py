@@ -469,22 +469,34 @@ def _default_kernel_builder(
 def _of_the_baseline(
     builder: Callable[[dict[str, Any]], Any], baseline: Any
 ) -> Callable[[dict[str, Any]], Any]:
-    """``builder``, refused where it schedules another kernel than ``baseline``."""
-    from loopty.schedule import IllegalCast, Schedule
+    """``builder``, refused where what would run is another kernel than ``baseline``.
+
+    A builder may return a launch plan next to its schedule. The plan is what gets
+    compiled, so both are compared.
+    """
+    from loopty.schedule import IllegalCast
     from loopty.schedule.guards import _same_kernel_family
+
+    def scheduled(item: Any) -> Any:
+        return item if hasattr(item, "term") else getattr(item, "schedule", item)
+
+    def name_of(item: Any) -> str:
+        return getattr(getattr(item, "term", None), "name", type(item).__name__)
+
+    base = scheduled(baseline)
+    source = getattr(base, "_first_source", None)
 
     def _build(cfg: dict[str, Any]) -> Any:
         built = builder(cfg)
-        sched = built[0] if isinstance(built, tuple) and len(built) == 2 else built
-        if (
-            isinstance(sched, Schedule)
-            and isinstance(baseline, Schedule)
-            and sched._first_source is not baseline._first_source
-            and not _same_kernel_family(baseline, sched)
-        ):
+        pair = built if isinstance(built, tuple) and len(built) == 2 else (built, None)
+        for sched in (scheduled(item) for item in pair if item is not None):
+            if source is not None and getattr(sched, "_first_source", None) is source:
+                continue
+            if _same_kernel_family(base, sched):
+                continue
             raise IllegalCast(
-                f"{cfg} schedules the kernel {sched.term.name}, which is not the "
-                f"kernel of the baseline, {baseline.term.name}",
+                f"{cfg} would run {name_of(sched)}, which could not be shown to be "
+                f"the kernel of the baseline, {name_of(base)}",
                 fix="Build every candidate from the baseline's kernel, or pass "
                 "verify_parity=True to accept another kernel that computes the "
                 "same outputs on these inputs.",
