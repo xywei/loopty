@@ -177,7 +177,7 @@ def _sort_csr_kernels() -> dict[str, Any]:
     import numpy as np
 
     from loopty import Arr, DType, Fin, dims, kernel
-    from loopty.math import bit_and, bit_xor, rshift, where
+    from loopty.math import bit_and, bit_xor, cast, rshift, where
 
     K = DType("K", default=np.uint32, kind="integer")
     V = DType("V", default=np.int32, kind=None)
@@ -280,9 +280,9 @@ def _sort_csr_kernels() -> dict[str, Any]:
     ):
         """Extract 8-bit radix digits ``((key >> shift) & 0xFF) ^ xor_mask``."""
         for i in keys.dom:
-            digits[i] = np.int32(0) + bit_xor(
-                bit_and(rshift(keys[i], shift), mask_ff),
-                xor_mask,
+            digits[i] = cast(
+                bit_xor(bit_and(rshift(keys[i], shift), mask_ff), xor_mask),
+                np.int32,
             )
 
     @kernel
