@@ -90,9 +90,9 @@ Two recipes can produce the same iteration order through different steps. [Compa
 
 | Question | Start here |
 | --- | --- |
-| How do I write good Loopty? | [Cheat sheet](cheatsheet.md), [The Zen of Loopty](zen.md), [Local arrays & static typing](typing.md), and the [skill for coding agents](../skills/idiomatic-loopty/SKILL.md) |
+| How do I write good Loopty? | [Cheat sheet](cheatsheet.md), [The Zen of Loopty](zen.md), [Canonical recipes](idioms.md) (`MultiFin` 1D/2D/3D), [Local arrays & static typing](typing.md) (`Optional[Arr]`), and the [skill for coding agents](../skills/idiomatic-loopty/SKILL.md) |
 | Is there a ready-made verified numerical method (Krylov, FFT, ODE, Cholesky, CSR)? | [Verified numerical methods (`loopty.methods`)](methods.md) |
-| How do I build self-contained `.so`/`.a`/Wasm/wheel AOT bundles, multi-stage `StageBundle`s, `DispatchBundle`s, or call C/Fortran via `@loopty.foreign`? | [AOT libraries, `StageBundle`, wheels & FFI](aot.md) |
+| How do I build self-contained `.so`/`.a`/Wasm/wheel AOT bundles, target-polymorphic `StageBundle`s (`from_specs`/`for_target`/`for_params`), `DispatchBundle`s, or call C/Fortran via `@loopty.foreign`? | [AOT libraries, `StageBundle`, wheels & FFI](aot.md) |
 | Would my claim also hold of a wrong kernel? | [Can your claim fail?](teeth.md) |
 | What is proved, what is tested, and what do I have to trust? | [What you can rely on](trust.md) |
 | How do `CheckedCallGate`, `lanky` proof witnesses, `PrecisionBudget`, `lint_numerics`, and Lean checks guarantee soundness? | [Soundness, precision & numerics](verification-and-numerics.md) and [Lean checks](lean-checks.md) |

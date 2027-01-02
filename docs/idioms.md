@@ -296,3 +296,100 @@ plan = Schedule(many, target="c").parallel(many.b).simd(many.rhs)
 
 `plan.interchange(many.e, many.rhs, accumulate=True)`, before the tags, runs the axis
 inside the sum, so that each entry of `T` is loaded once for all lanes.
+
+## 9. One dimension-generic `@kernel` for 1D, 2D, and 3D (`MultiFin`, `unroll_sum`, `stencil_offsets`)
+
+Instead of cloning a kernel into `laplacian_1d`, `laplacian_2d`, and `laplacian_3d`,
+use `loopty.ir.dim_generic` (`MultiFin`, `unroll_dim`, `unroll_sum`, `unroll_prod`,
+`unroll_reduce`, `unroll_axes`, `stencil_offsets`, `axis_offset`, `nd_shift`,
+`nd_in_bounds`, `nd_is_interior`) with a `dim: Const[int]` parameter:
+
+```python
+from __future__ import annotations
+
+import numpy as np
+from loopty import Arr, Const, DType, Real, Schedule, dims, kernel
+from loopty.ir.dim_generic import (
+    MultiFin,
+    axis_offset,
+    nd_is_interior,
+    nd_shift,
+    unroll_sum,
+)
+
+(n,) = dims("n")
+T = DType("T", default=Real, kind="floating")
+
+@kernel
+def nd_laplacian(
+    u: Arr[MultiFin(dim, n), T],
+    out: Arr[MultiFin(dim, n), T],
+    dim: Const[int] = 2,
+):
+    for idx in MultiFin.loop(dim, u.shape):
+        if nd_is_interior(idx, u.shape, margin=1):
+            out[idx] = (
+                unroll_sum(
+                    dim,
+                    lambda a: u[nd_shift(idx, axis_offset(dim, a, -1))]
+                    + u[nd_shift(idx, axis_offset(dim, a, 1))],
+                )
+                - (2.0 * dim) * u[idx]
+            )
+        else:
+            out[idx] = 0.0
+
+# Specialize the same @kernel for 1D, 2D, or 3D with 0 REFUTED ISL facts:
+lap_3d = nd_laplacian.specialize(T=np.float64, dim=3)
+fn_3d = Schedule(lap_3d, target="c").compile("c", verify_readback="strict")
+```
+
+Key rules for dimension-generic helpers:
+
+- **`Arr[MultiFin(dim, n), T]`** expands to `Arr[Fin[n], ..., Fin[n], T]` (`dim` axes)
+  upon specialization, and composes cleanly with leading/trailing axes such as
+  `Arr[Fin[batch], MultiFin(dim, q), T]`.
+- **`MultiFin.loop(dim, extents)` / `MultiFin.of(arr)`** enters `dim` real nested
+  Presburger IR loops (avoiding trace-unroll bloat even for fixed integer extents).
+  Use **`MultiFin.unrolled(dim, extents)`** or **`unroll_dim(dim)`** when you
+  explicitly need Python `int` axis indices at trace time (zero `PerformanceWarning`).
+- **`unroll_sum` / `unroll_prod` / `unroll_reduce`** omit a spurious identity literal
+  (`0.0 + ...`) so `float32` stays `float32` and emit zero runtime dimension branches.
+- **`stencil_offsets(dim, radius=1, kind="star" | "box", include_center=True)`**
+  generates 3/5/7-point star or 3/9/27-point box stencils across 1D/2D/3D; pair with
+  `nd_shift` and `nd_is_interior` / `nd_in_bounds` so ISL discharges all shifted
+  accesses with `0 REFUTED`.
+
+## 10. Nullable array parameters (`Optional[Arr[...]]` / `Arr[...] | None`)
+
+Parameterize optional weights, masks, or biases on a single `@kernel` using standard
+Python optional annotations (`Optional[Arr[Fin[n], T]] = None` or
+`Arr[Fin[n], T] | None = None`):
+
+```python
+import numpy as np
+from loopty import Arr, DType, Fin, Real, Schedule, dims, kernel
+
+(n,) = dims("n")
+T = DType("T", default=Real, kind="floating")
+
+@kernel
+def weighted_scale(
+    x: Arr[Fin[n], T],
+    y: Arr[Fin[n], T],
+    w: Arr[Fin[n], T] | None = None,
+):
+    for i in y.dom:
+        y[i] = x[i] * w[i] if w is not None else x[i] * 2.0
+
+# Absent specialization prunes the dead branch and drops `w` from the C signature:
+fn_no_w = Schedule(weighted_scale.specialize(T=np.float64, w=None), target="c").compile_c()
+# Present specialization requires `w` at runtime and fails closed on None:
+fn_with_w = Schedule(weighted_scale.specialize(T=np.float64, w=True), target="c").compile_c()
+# Or auto-dispatch across both presence modes & dtypes via PolymorphicCompiled:
+poly = Schedule(weighted_scale, target="c").compiled()
+```
+
+See [Local arrays & static typing](typing.md#nullable-array-parameters-optionalarr-and-arr-none)
+for static-typing forms (`Optional[Annotated[Arr, ...]]`), soundness checks, and
+`Term.set_aside` for dead-in-`Const`-branch parameters.

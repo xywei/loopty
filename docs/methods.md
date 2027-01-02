@@ -181,3 +181,39 @@ gate, up, mlp_out = rng.normal(size=(8, 32)), rng.normal(size=(8, 32)), np.zeros
 schedule_swiglu(swiglu, target="c").compile_c()(gate, up, mlp_out)
 np.testing.assert_allclose(mlp_out, (gate / (1.0 + np.exp(-gate))) * up, rtol=1e-12)
 ```
+
+## Verified batched linear algebra (`loopty.stdlib.linalg`) and sort / CSR (`loopty.stdlib.sort_csr`)
+
+Two additional lazy stdlib submodules provide ISL-verified (`0 REFUTED`, `0`
+`lint_numerics` cancellation findings) kernels, CPU/GPU/Wasm schedule factories,
+and single-`.so` `StageBundle` builders:
+
+| Module | Primitives & Entry Points | Notes |
+| --- | --- | --- |
+| `loopty.stdlib.linalg` | `batched_gemm`, `batched_matvec`, `batched_cholesky`, `batched_trsm_lower`, `batched_trsm_upper`, `batched_cholesky_solve`, `batched_lu_nopivot`, `batched_lu_solve`, `batched_qr_mgs`, `batched_qr_solve`, `batched_linalg_bundle` | Dtype-polymorphic (`float32`/`float64`), `schedule_batched_*` for CPU (`c`/`wasm`) and GPU (`opencl`/`cuda`/`CudaTarget`) |
+| `loopty.stdlib.sort_csr` | `compact_indices`, `compact`, `csr_bin`, `radix_sort_pairs`, `compact_bundle`, `csr_bin_bundle`, `radix_sort_bundle` | Stable parallel 8-bit radix sort (`uint32`/`uint64`/`int32`/`int64` keys), stream compaction, and CSR binning |
+
+```python
+import numpy as np
+from loopty.stdlib.linalg import batched_cholesky_solve, schedule_batched_cholesky_solve
+from loopty.stdlib.sort_csr import compact, csr_bin, radix_sort_pairs
+
+# 1. Batched SPD Cholesky solve (B, N, N) x (B, N, NRHS)
+A = np.broadcast_to(np.diag([4.0, 9.0, 16.0]), (4, 3, 3)).copy()
+B = np.ones((4, 3, 2), dtype=np.float64)
+X = np.zeros_like(B)
+schedule_batched_cholesky_solve(batched_cholesky_solve, target="c").compile_c()(A, B, X)
+np.testing.assert_allclose(X, np.linalg.solve(A, B), rtol=1e-12)
+
+# 2. Stream compaction, CSR binning, and stable radix key-value sort
+vals = np.array([10, 20, 30, 40], dtype=np.int32)
+mask = np.array([1, 0, 1, 1], dtype=np.int32)
+assert np.array_equal(compact(vals, mask), np.array([10, 30, 40], dtype=np.int32))
+row_ptr, col_idx = csr_bin(np.array([2, 0, 2, 1], dtype=np.int32), n_bins=3)
+assert row_ptr.tolist() == [0, 1, 2, 4]
+keys_out, vals_out = radix_sort_pairs(
+    np.array([5, 1, 3, 1], dtype=np.uint32),
+    np.array([0, 1, 2, 3], dtype=np.int32),
+)
+assert keys_out.tolist() == [1, 1, 3, 5] and vals_out.tolist() == [1, 3, 2, 0]
+```

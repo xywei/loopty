@@ -248,6 +248,55 @@ non-polyhedral code, use Loopty's built-in checked LIR primitives:
   around FFI calls safely while tagging them `"external-ffi-unverified"`. See
   [AOT libraries, `StageBundle`, wheels & FFI](aot.md#typed-c-fortran-ffi-looptyforeign).
 
+## Early-return lowering in `@kernel(non_polyhedral=True)`
+
+`@kernel(non_polyhedral=True)` supports structured early `return` statements
+(lowered to `LIRReturn`) in both value-returning scalar helpers and void
+kernels, including exits from inside sequential loops and nested branches:
+
+```python
+import numpy as np
+from loopty import Arr, Fin, Nat, Real, Schedule, dims, kernel
+
+(n,) = dims("n")
+
+
+@kernel(non_polyhedral=True)
+def classify(v: Real) -> Real:
+    if v < -2.0:
+        return -10.0
+    if v > 5.0:
+        return 100.0
+    return v * v + 1.0
+
+
+@kernel(non_polyhedral=True)
+def guarded_work(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real], n: Nat):
+    buf: Arr[Fin[n], Real]
+    if n <= 1:
+        if n == 1:
+            y[0] = classify(x[0])
+        return  # dynamic `buf` is freed cleanly before returning
+    for i in range(n):
+        buf[i] = classify(x[i])
+    for i in range(n):
+        y[i] = buf[i] + 1.0
+
+
+fn = Schedule(guarded_work, target="c").compile("c")
+```
+
+Soundness and cleanup invariants enforced by LIR lowering and `verify_lir`:
+
+- **Zero-leak buffer cleanup:** Dynamic body-local heap buffers (`buf: Arr[Fin[n], Real]`)
+  are freed automatically before every early `return;` exit path.
+- **No early returns inside parallel loops:** `verify_lir` statically rejects
+  `LIRReturn` inside an enclosing parallel `LIRFor` loop (preventing invalid
+  exits out of OpenMP `#pragma omp parallel for` regions).
+- **Direct C emission & `StageBundle` support:** Scalar helpers lower directly
+  to C `return expr;` statements (no synthetic `__return__` slot) and compose
+  cleanly in `Schedule.compile("c")` and `StageBundle`.
+
 ## Registering `LoopyBackend` as a peer in `BackendRegistry`
 
 `LoopyBackend` implements the standard

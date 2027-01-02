@@ -173,6 +173,87 @@ attached (zero silent fallback). Pass `check_cancellation=True` to run
 `lint_numerics` across all stages during compilation (see
 [Soundness, precision & numerics](verification-and-numerics.md)).
 
+### Target-polymorphic `StageBundle`: `StageSpec`, `for_target`, and `for_params`
+
+Instead of wrapping `StageBundle` in ad-hoc `@lru_cache` tables and
+`if target == "opencl": ... else: ...` branches, declare per-target schedules
+once with `StageSpec` and `StageBundle.from_specs(...)`, then retrieve cached
+compilations via `.for_target(...)` or flat-keyword `.for_params(...)`:
+
+```python
+from __future__ import annotations
+
+import numpy as np
+from loopty import (
+    Arr,
+    Const,
+    DType,
+    Real,
+    StageBundle,
+    StageSpec,
+    dims,
+    kernel,
+)
+from loopty.ir.dim_generic import MultiFin
+
+(n,) = dims("n")
+T = DType("T", default=Real, kind="floating")
+
+
+@kernel
+def nd_scale_opt(
+    x: Arr[MultiFin(dim, n), T],
+    y: Arr[MultiFin(dim, n), T],
+    w: Arr[MultiFin(dim, n), T] | None = None,
+    dim: Const[int] = 2,
+):
+    for idx in MultiFin.loop(dim, x.shape):
+        y[idx] = x[idx] * w[idx] if w is not None else x[idx] * 2.0
+
+
+bundle = StageBundle.from_specs(
+    {"scale": StageSpec(nd_scale_opt, schedules={"c": "cpu_fast"})},
+    name="poly_scale",
+    max_cache_entries=16,
+)
+
+# Flat-keyword lazy specialization across DType, Const, and Optional[Arr]:
+c_2d = bundle.for_params(T=np.float64, dim=2, w=None)
+c_3d = bundle.for_params(T=np.float32, dim=3, w=True, target="c")
+
+# Shares the exact same thread-safe bounded LRU cache with for_target(...):
+assert c_2d is bundle.for_target("c", dtype=np.float64, const_args={"dim": 2, "w": None})
+
+# Optional fallback when a GPU target/queue is unavailable:
+c_fb = bundle.for_target(
+    "opencl",
+    dtype=np.float64,
+    const_args={"dim": 2, "w": None},
+    allow_fallback=True,
+    fallback_order=("c",),
+)
+assert c_fb.target == "c"
+
+# Public read-only handle inspection (zero private _* attribute probing):
+h = c_2d["scale"]
+assert h.written_names == frozenset({"y"})
+assert h.param_names == ("x", "y")
+assert h.contract is not None
+```
+
+Key properties:
+
+- **Canonical shared LRU cache (zero array retention):** `for_target(...)` and
+  `for_params(...)` share one thread-safe bounded LRU cache keyed on
+  `(target, dtype, const_args, queue_token, device, compile_options)` with zero
+  strong references to user NumPy arrays. Inspect or flush with
+  `bundle.cache_stats()` and `bundle.clear_cache(reset_stats=True)`.
+- **Public handle metadata:** Compiled stage handles and `NativeCKernel` expose
+  read-only `.written_names`, `.param_names`, and `.contract` properties so
+  downstream wrappers never reach into private attributes.
+- **Seamless `DispatchBundle` interop:** Pass a specialized `StageBundle`
+  directly into `DispatchBundle(bundle.specialize(...), targets=("opencl", "c"), stage_name="scale")`.
+
 ## Multi-target specialization (`DispatchBundle`)
 
 `DispatchBundle` lazily specializes one generic `@kernel` (with `DType` and

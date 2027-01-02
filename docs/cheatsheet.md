@@ -13,19 +13,23 @@ into three orthogonal layers:
 
 ```text
 @kernel (math spec, runs on NumPy)
-   │   ├── Plain @kernel: ISL-decided affine loops, Arr, Fin, dims, Const, DType
-   │   └── @kernel(non_polyhedral=True): while, break/continue, local_scratch,
-   │       csr_find/csr_segment_for, @loopty.foreign (keep inner affine loops in plain @kernel)
+   │   ├── Plain @kernel: ISL-decided affine loops, Arr, Fin, MultiFin, dims,
+   │   │       Const, DType, Optional[Arr[...]] / Arr[...] | None
+   │   └── @kernel(non_polyhedral=True): while, break/continue, early return,
+   │       local_scratch, csr_find/csr_segment_for, @loopty.foreign
+   │       (keep inner affine loops in plain @kernel)
    ▼
 Schedule / LIRSchedule (checked execution planner)
    │   ├── Transforms: tile(tail="peel"|"guard"), batch, with_epilogue, pack,
-   │   │               parallelize, vectorize, split_complex, fold_symmetric, with_ftz
+   │   │               parallelize, vectorize, split_complex, fold_symmetric,
+   │   │               with_ftz, with_compiler_hint
    │   ├── Presets:    preset="cpu_fast" | "cpu_ragged_csr" | "cpu_tensor_sweep" |
    │   │               "cpu_recurrence" | "gpu_opencl" | "gpu_cuda" | "aot_native" | "aot_wasm"
    │   └── LIR passes: hoist_invariant, parallelize_disjoint, schedule_dynamic, on_region
    ▼
 StageBundle / DispatchBundle / loopty.aot (compiled artifacts)
-       ├── StageBundle / @loopty.stage: 1 cc -> 1 cached .so + PrecisionBudget + lint_numerics
+       ├── StageBundle / StageSpec / @loopty.stage: 1 cc -> 1 cached .so,
+       │       from_specs/for_target/for_params LRU cache, PrecisionBudget & lint_numerics
        ├── DispatchBundle: lazy (dtype, Const) specialization across C/OpenCL/CUDA/Wasm
        ├── .bind(*args) / .replace(...): zero-copy hot-loop dispatch with CheckedCallGate
        └── loopty.aot / loopty.aot.wheel: standalone .so/.a/.h/binary/Wasm/multi-ISA wheel (zero Python)
@@ -74,12 +78,12 @@ np.testing.assert_allclose(out, ref)
 | Gotcha / Symptom | Why it happens | Fix (The Loopty Way) |
 | --- | --- | --- |
 | **`for i in Fin[16]:` emits `PerformanceWarning` or blows ISL op quota** | `Fin[k]` with a concrete `int` **unrolls in Python at trace time**, duplicating the body `k` times into the IR. | Use **`Fin.loop(k)`** for every concrete-int loop (`vec_w=8/16`, fixed recurrences) to keep a single compact IR loop. Use **`Fin.unrolled(k)`** only for tiny counts where the body needs `i` as a Python `int`. Keep `Fin[n]` for symbolic `Dim` bounds. |
-| **Cloning `_cpu`, `_gpu`, `_tiled`, `_tail`, `_batch`, `_fp16`, or `_bias` variants** | Baking hardware/mode decisions into `@kernel` bodies breaks single-source verification and multiplies maintenance. | Author **one** untiled `@kernel` at the mathematically natural boundary with `Const[bool\|int\|str]` (dead-branch eliminated) and `Real`/`DType`. Apply `Schedule.tile(..., tail="peel"\|"guard")`, `.batch(...)`, `.with_epilogue(...)`, `.pack(...)`, `.precision(...)`, and `target="c"\|"opencl"\|"cuda"\|"wasm"`. |
-| **`NonPolyhedralError` on `while`, `break`/`continue`, CSR search, or indirect indexing** | Plain `@kernel` enforces the ISL-decidable quasi-affine fragment by default so bounds proofs stay complete. | Opt in explicitly with **`@kernel(non_polyhedral=True)`** for outer non-affine control (`while`, `break`/`continue`, `csr_find`, `csr_segment_for`), and keep inner affine phases in plain `@kernel` helpers. Schedule with `LIRSchedule` (`.hoist_invariant`, `.parallelize_disjoint`, `.schedule_dynamic`). |
+| **Cloning `_cpu`, `_gpu`, `_tiled`, `_tail`, `_batch`, `_fp16`, `_1d`/`_2d`/`_3d`, or `_bias` variants** | Baking hardware/dimension/mode decisions into `@kernel` bodies breaks single-source verification and multiplies maintenance. | Author **one** untiled `@kernel` at the mathematically natural boundary with `MultiFin` / `unroll_dim` / `unroll_sum` / `stencil_offsets` (`loopty.ir.dim_generic`), `Optional[Arr[...]]` / `Arr[...] | None` (dead-branch eliminated), `Const[bool\|int\|str]`, and `Real`/`DType`. Apply `Schedule.tile(..., tail="peel"\|"guard")`, `.batch(...)`, `.with_epilogue(...)`, `.pack(...)`, `.precision(...)`, and `StageBundle.from_specs` / `.for_params(...)`. |
+| **`NonPolyhedralError` on `while`, `break`/`continue`, early `return`, CSR search, or indirect indexing** | Plain `@kernel` enforces the ISL-decidable quasi-affine fragment by default so bounds proofs stay complete. | Opt in explicitly with **`@kernel(non_polyhedral=True)`** for outer non-affine control (`while`, `break`/`continue`, early `return` with automatic local-buffer cleanup, `csr_find`, `csr_segment_for`), and keep inner affine phases in plain `@kernel` helpers. Schedule with `LIRSchedule` (`.hoist_invariant`, `.parallelize_disjoint`, `.schedule_dynamic`). |
 | **Stack overflow or unexpected heap `malloc` on thread-private buffers** | `local_scratch((N,), Real)` with a symbolic/large size falls back to heap `LIRAlloc` in C99; tiny stack buffers stay zero-`malloc`. | Give **`local_scratch((K,), Real)`** a small compile-time constant shape (`AddressSpace.PRIVATE`, stack-resident inside `#pragma omp parallel for`). For large/dynamic inter-stage buffers, declare body locals (`tmp: Arr[Fin[n], Real]`) and let `Schedule.arena_plan()` manage the workspace. |
 | **Hand-rolled `ctypes.CDLL`, `gcc` subprocesses, or `ThreadPoolExecutor` around BLAS/LAPACK** | Bypasses layout/aliasing checks, breaks AOT bundling, and hides FFI side effects from schedules. | Declare a typed **`@loopty.foreign(symbol=..., library=..., abi="c"\|"fortran", reads=..., writes=..., in_out=..., thread_safe=..., pure=...)`** contract (compiled entry checks + OpenMP/hoisting legality + honest `"external-ffi-unverified"` provenance). |
-| **High compile latency or Python call overhead across many micro-kernels** | Compiling each kernel separately invokes `cc` once per kernel and crosses Python on every stage. | Group stages in **`StageBundle({...})`** or **`@loopty.stage`** (1 `cc` call, 1 cached `.so`, shared arena + `CallPlan`). In hot loops, bind buffers once via `bound = compiled.bind(*args)` and swap inputs zero-copy via `bound.replace(...)`. |
-| **10–100x x86 slowdown on tiny decaying floats or compiler heuristic cliffs** | IEEE-754 subnormals trigger x86 microcode assists; backend heuristics vary by toolchain. | Opt into scoped MXCSR FTZ+DAZ via **`Schedule.with_ftz("on"\|"auto")`** (auto-restores MXCSR on exit; tagged `"fp_relaxed"`). Test empirical compiler flags/pragmas safely with **`loopty.perf.quirks.benchmark_quirks(...)`** (parity-gated ABBA timing). |
+| **High compile latency or Python call overhead across many micro-kernels** | Compiling each kernel separately invokes `cc` once per kernel and crosses Python on every stage. | Group stages in **`StageBundle.from_specs({...})`** / **`StageSpec`** or **`@loopty.stage`** (1 `cc` call, 1 cached `.so`, canonical `.for_target(...)`/`.for_params(...)` LRU cache, shared arena + `CallPlan`, public `.written_names`/`.param_names`/`.contract`). In hot loops, bind buffers once via `bound = compiled.bind(*args)` and swap inputs zero-copy via `bound.replace(...)`. |
+| **10–100x x86 slowdown on tiny decaying floats or compiler heuristic cliffs** | IEEE-754 subnormals trigger x86 microcode assists; backend heuristics vary by toolchain. | Opt into scoped MXCSR FTZ+DAZ via **`Schedule.with_ftz("on"\|"auto")`** (auto-restores MXCSR on exit; tagged `"fp_relaxed"`). Attach target-checked, provenance-tagged hints via **`Schedule.with_compiler_hint(...)`** (`CompilerQuirkSpec`) and measure them with **`loopty.perf.quirks.benchmark_quirks(...)`** (see [Compiler hints & quirks](compiler-hints.md)). |
 | **OpenMP + BLAS thread oversubscription or Python-loop small solves** | Nested OpenMP + multithreaded OpenBLAS thrash cores; calling NumPy/SciPy per block adds Python overhead. | Control OpenMP threads via **`with loopty.runtime.set_num_threads(n):`** and pin `OPENBLAS_NUM_THREADS=1` / `MKL_NUM_THREADS=1`. Use **`loopty.linalg`** (`small_lu_solve`, `small_inv`, `small_cholesky_solve`, `small_rrqr_id`) and **`loopty.special`** (`solid_harmonics`, `miller_sph_bessel`, `hankel_01`, `barycentric_lagrange_val_deriv`, `piecewise_chebyshev_eval`) for batched thread-private C/OpenMP kernels. |
 
 ---
@@ -110,6 +114,67 @@ y = np.zeros_like(x)
 fn(x, y)
 assert np.all(y == 2.0)
 ```
+
+---
+
+## Dimension-Generic 1D/2D/3D (`MultiFin`) & Nullable Arrays (`Optional[Arr]`)
+
+Write **one** `@kernel` covering 1D/2D/3D and optional weight/mask arrays using
+`loopty.ir.dim_generic` (`MultiFin`, `unroll_dim`, `unroll_sum`, `stencil_offsets`,
+`axis_offset`, `nd_shift`, `nd_is_interior`) and `Arr[...] | None` / `Optional[Arr[...]]`
+(dead-branch eliminated on `.specialize(w=None)`):
+
+```python
+from __future__ import annotations
+
+import numpy as np
+from loopty import Arr, Const, DType, Real, StageBundle, StageSpec, dims, kernel
+from loopty.ir.dim_generic import (
+    MultiFin,
+    axis_offset,
+    nd_is_interior,
+    nd_shift,
+    unroll_sum,
+)
+
+(n,) = dims("n")
+T = DType("T", default=Real, kind="floating")
+
+@kernel
+def nd_laplacian_opt(
+    u: Arr[MultiFin(dim, n), T],
+    out: Arr[MultiFin(dim, n), T],
+    w: Arr[MultiFin(dim, n), T] | None = None,
+    dim: Const[int] = 2,
+):
+    for idx in MultiFin.loop(dim, u.shape):
+        if nd_is_interior(idx, u.shape, margin=1):
+            lap = (
+                unroll_sum(
+                    dim,
+                    lambda a: u[nd_shift(idx, axis_offset(dim, a, -1))]
+                    + u[nd_shift(idx, axis_offset(dim, a, 1))],
+                )
+                - (2.0 * dim) * u[idx]
+            )
+            out[idx] = w[idx] * lap if w is not None else lap
+        else:
+            out[idx] = 0.0
+
+# Target-polymorphic StageBundle with flat-keyword lazy LRU caching:
+bundle = StageBundle.from_specs(
+    {"lap": StageSpec(nd_laplacian_opt, schedules={"c": "cpu_fast"})},
+    name="nd_lap_bundle",
+)
+c2_no_w = bundle.for_params(T=np.float64, dim=2, w=None)
+c3_f32 = bundle.for_params(T=np.float32, dim=3, w=True)
+assert c2_no_w["lap"].written_names == frozenset({"out"})
+assert c2_no_w["lap"].param_names == ("u", "out")  # `w` dropped when None!
+```
+
+See [Canonical recipes](idioms.md#9-one-dimension-generic-kernel-for-1d-2d-and-3d-multifin-unroll_sum-stencil_offsets),
+[Local arrays & static typing](typing.md#nullable-array-parameters-optionalarr-and-arr-none),
+and [AOT libraries, `StageBundle`, wheels & FFI](aot.md#target-polymorphic-stagebundle-stagespec-for_target-and-for_params).
 
 ---
 
@@ -148,13 +213,15 @@ bundle["mul"](tmp, out)
 np.testing.assert_allclose(out, 3.0 * (x + 1.0))
 ```
 
-Runtime OpenMP control & parity-gated compiler quirks:
+Runtime OpenMP control, opt-in `Schedule.with_compiler_hint(...)`
+([Compiler hints & quirks](compiler-hints.md)), and parity-gated ABBA quirk
+benchmarks:
 
 ```python
 import numpy as np
 import loopty.runtime
 from loopty import Arr, Fin, Real, Schedule, dims, kernel
-from loopty.perf.quirks import benchmark_quirks, c_ftz_daz, c_funroll_loops
+from loopty.perf.quirks import benchmark_quirks, c_ftz_daz, c_funroll_loops, c_ivdep_pragma
 
 (n,) = dims("n")
 
@@ -163,7 +230,7 @@ def decay(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
     for i in y.dom:
         y[i] = 0.5 * x[i]
 
-sched = Schedule(decay, target="c").with_ftz("auto")
+sched = Schedule(decay, target="c").with_ftz("auto").with_compiler_hint(c_ivdep_pragma)
 x = np.ones(64, dtype=np.float64)
 y = np.zeros_like(x)
 
@@ -178,7 +245,8 @@ report = benchmark_quirks(
     warmup=1,
     reps=2,
 )
-assert len(report.trials) == 2
+tuned = report.apply_best(Schedule(decay, target="c"))
+assert len(report.trials) == 2 and tuned is not None
 ```
 
 ---
@@ -422,6 +490,11 @@ imports, with checked CPU/Wasm/OpenCL/CUDA schedule factories (see
 | `paged_gqa_decode` | Single-token GQA decode over paged KV cache (2-pass max-subtracted softmax) | `schedule_paged_gqa_decode` |
 | `moe_grouped_gemm` | Routed MoE projection indexed by `expert_ids[t]` | `schedule_moe_grouped_gemm` |
 | `splitk_gemv` | Decode batched GEMV with optional `tile_k` split | `schedule_splitk_gemv` |
+
+Additional verified stdlib modules (`0 REFUTED`, `0` cancellation findings, lazy imports; see [Numerical methods catalogue](methods.md#verified-batched-linear-algebra-looptystdliblinalg-and-sort-csr-looptystdlibsort_csr)):
+
+- **`loopty.stdlib.linalg`**: batched small-block `batched_gemm`, `batched_matvec`, `batched_cholesky`, `batched_trsm_lower`/`upper`, `batched_cholesky_solve`, `batched_lu_nopivot`, `batched_lu_solve`, `batched_qr_mgs`, `batched_qr_solve`, `schedule_batched_*`, and `batched_linalg_bundle`.
+- **`loopty.stdlib.sort_csr`**: parallel stream compaction (`compact_indices`, `compact`), CSR binning (`csr_bin`), and stable radix key-value sort (`radix_sort_pairs` for `uint32`/`uint64`/`int32`/`int64`) plus `StageBundle` builders (`compact_bundle`, `csr_bin_bundle`, `radix_sort_bundle`).
 
 ---
 
