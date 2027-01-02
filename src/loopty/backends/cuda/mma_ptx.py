@@ -178,6 +178,11 @@ def emit_fa2_mma_sync_cuda(
         context=f"fa2_mma_sync ({in_spec.name})",
     )
     out_spec = resolve_out_dtype(out_dtype)
+    if out_spec.name in ("float16", "bfloat16"):
+        arch_spec.require(
+            "bf16" if out_spec.name == "bfloat16" else "fp16",
+            context=f"fa2_mma_sync (out_dtype={out_spec.name})",
+        )
 
     swizzle = SwizzleLayout.smem_128b_f16(cols=head_dim)
     assert swizzle.check_bijection(max(block_r, block_c))

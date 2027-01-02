@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 
 from loopty.backends.cuda._ptx_common import resolve_half_dtype
+from loopty.backends.cuda.arch import resolve_cuda_arch
 from loopty.backends.cuda.attention import wmma_fused_attention_preamble
 from loopty.backends.cuda.build import parse_cuda_sm
 
@@ -340,7 +341,15 @@ def check_wmma_contract(
             f"unsupported WMMA tile shape {m}x{n}x{k} for {norm}; "
             f"supported shapes: {supported}"
         )
-    sm = parse_cuda_sm(arch)
+    arch_spec = resolve_cuda_arch(arch)
+    arch_spec.require("wmma", context=f"WMMA {norm}")
+    if norm == "bfloat16":
+        arch_spec.require("bf16", context="WMMA bfloat16")
+    elif norm == "float64":
+        arch_spec.require("dmma", context="WMMA float64")
+    else:
+        arch_spec.require("fp16", context="WMMA float16")
+    sm = arch_spec.sm_version
     min_sm = WMMA_ARCH_MIN[norm]
     if sm < min_sm:
         raise ValueError(f"WMMA {norm} requires sm_{min_sm} or newer, got {arch!r}")

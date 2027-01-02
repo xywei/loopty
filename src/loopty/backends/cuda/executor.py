@@ -630,17 +630,25 @@ class CudaKernel:
                 compiler_hints=compiler_hints,
             )
             measured_ms = (time.perf_counter() - t_build0) * 1000.0
+        self.compiler_hints: tuple[Any, ...] = ()
         self._launch_symbol: str = self.name
         if compiler_hints:
-            from loopty.ir.compiler_hints import resolve_compiler_hint
+            from loopty.ir.compiler_hints import (
+                apply_compiler_hints_to_source,
+                extract_cuda_global_symbol,
+                resolve_compiler_hint,
+            )
 
-            for raw_h in compiler_hints:
-                spec = resolve_compiler_hint(raw_h)
-                if spec.target == "cuda" and spec.symbol_prefix:
-                    if not self._launch_symbol.startswith(spec.symbol_prefix):
-                        self._launch_symbol = (
-                            f"{spec.symbol_prefix}{self._launch_symbol}"
-                        )
+            resolved_hints = tuple(resolve_compiler_hint(h) for h in compiler_hints)
+            self.compiler_hints = resolved_hints
+            probe = apply_compiler_hints_to_source(
+                f'extern "C" __global__ void {self.name}()',
+                resolved_hints,
+                target="cuda",
+            )
+            renamed = extract_cuda_global_symbol(probe)
+            if renamed:
+                self._launch_symbol = renamed
         compiler, compile_flags = _extract_compiler_and_flags(self.build.command)
         compile_time_ms = (
             self.build.compile_time_ms

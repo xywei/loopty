@@ -38,8 +38,11 @@ Checked schedule factories (supporting ``target="c"``, ``"wasm"``, ``"opencl"``,
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from functools import lru_cache
-from typing import TYPE_CHECKING, Any, no_type_check
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Literal, no_type_check
 
 if TYPE_CHECKING:
     fused_residual_rms_norm: Any
@@ -56,6 +59,7 @@ __all__ = [
     "paged_gqa_decode",
     "rms_norm",
     "rope_apply",
+    "schedule_llm_cuda",
     "schedule_moe_grouped_gemm",
     "schedule_paged_gqa_decode",
     "schedule_rms_norm",
@@ -68,6 +72,7 @@ __all__ = [
 
 _SCHEDULE_FACTORIES: frozenset[str] = frozenset(
     {
+        "schedule_llm_cuda",
         "schedule_moe_grouped_gemm",
         "schedule_paged_gqa_decode",
         "schedule_rms_norm",
@@ -440,6 +445,375 @@ def schedule_splitk_gemv(
     if _is_gpu_target(tgt):
         return sched.parallel_for((knl.b, knl.o), local_size=local_size)
     return sched.split(knl.o, tile_o).vectorize(knl.o.inner, vector_width)
+
+
+@dataclass(frozen=True)
+class _LLMOpSpec:
+    """Declarative metadata for one verified LLM inference primitive."""
+
+    name: str
+    schedule_factory: str
+    floating_inputs: tuple[str, ...]
+    default_cond_factor: float
+    default_reduction_length: int
+    default_shapes: Mapping[str, int]
+    default_launch_bounds: tuple[int, int]
+    fp16_native_codegen: bool = True
+    fp16_mixed_map: Mapping[str, str] | None = None
+
+
+_LLM_OP_SPECS: Mapping[str, _LLMOpSpec] = MappingProxyType(
+    {
+        "rms_norm": _LLMOpSpec(
+            name="rms_norm",
+            schedule_factory="schedule_rms_norm",
+            floating_inputs=("x", "weight"),
+            default_cond_factor=2.0,
+            default_reduction_length=4096,
+            default_shapes=MappingProxyType({"nt": 128, "d": 4096}),
+            default_launch_bounds=(64, 2),
+            fp16_native_codegen=False,
+            fp16_mixed_map=MappingProxyType(
+                {"x": "fp16", "weight": "fp16", "eps": "fp32", "out": "fp32"}
+            ),
+        ),
+        "fused_residual_rms_norm": _LLMOpSpec(
+            name="fused_residual_rms_norm",
+            schedule_factory="schedule_rms_norm",
+            floating_inputs=("x", "residual", "weight"),
+            default_cond_factor=2.0,
+            default_reduction_length=4096,
+            default_shapes=MappingProxyType({"nt": 128, "d": 4096}),
+            default_launch_bounds=(64, 2),
+            fp16_native_codegen=False,
+            fp16_mixed_map=MappingProxyType(
+                {
+                    "x": "fp16",
+                    "residual": "fp16",
+                    "weight": "fp16",
+                    "eps": "fp32",
+                    "h_out": "fp32",
+                    "out": "fp32",
+                }
+            ),
+        ),
+        "rope_apply": _LLMOpSpec(
+            name="rope_apply",
+            schedule_factory="schedule_rope_apply",
+            floating_inputs=("x", "cos_cache", "sin_cache"),
+            default_cond_factor=1.0,
+            default_reduction_length=1,
+            default_shapes=MappingProxyType(
+                {"nt": 128, "nh": 32, "hd_half": 64, "max_pos": 4096}
+            ),
+            default_launch_bounds=(128, 2),
+            fp16_native_codegen=True,
+        ),
+        "swiglu": _LLMOpSpec(
+            name="swiglu",
+            schedule_factory="schedule_swiglu",
+            floating_inputs=("gate", "up"),
+            default_cond_factor=1.0,
+            default_reduction_length=1,
+            default_shapes=MappingProxyType({"nt": 128, "d": 11008}),
+            default_launch_bounds=(256, 2),
+            fp16_native_codegen=False,
+        ),
+        "paged_gqa_decode": _LLMOpSpec(
+            name="paged_gqa_decode",
+            schedule_factory="schedule_paged_gqa_decode",
+            floating_inputs=("q", "k_cache", "v_cache"),
+            default_cond_factor=4.0,
+            default_reduction_length=128,
+            default_shapes=MappingProxyType(
+                {
+                    "bs": 8,
+                    "n_kv": 8,
+                    "g": 4,
+                    "num_blks": 64,
+                    "max_blks": 16,
+                    "blk_sz": 16,
+                    "hd": 128,
+                }
+            ),
+            default_launch_bounds=(1, 1),
+            fp16_native_codegen=False,
+            fp16_mixed_map=MappingProxyType(
+                {
+                    "q": "fp16",
+                    "k_cache": "fp16",
+                    "v_cache": "fp16",
+                    "inv_sqrt_d": "fp32",
+                    "out": "fp32",
+                }
+            ),
+        ),
+        "moe_grouped_gemm": _LLMOpSpec(
+            name="moe_grouped_gemm",
+            schedule_factory="schedule_moe_grouped_gemm",
+            floating_inputs=("x", "w"),
+            default_cond_factor=4.0,
+            default_reduction_length=4096,
+            default_shapes=MappingProxyType(
+                {"nt": 128, "n_exp": 8, "m": 4096, "k": 4096}
+            ),
+            default_launch_bounds=(256, 2),
+            fp16_native_codegen=True,
+        ),
+        "splitk_gemv": _LLMOpSpec(
+            name="splitk_gemv",
+            schedule_factory="schedule_splitk_gemv",
+            floating_inputs=("x", "w"),
+            default_cond_factor=4.0,
+            default_reduction_length=4096,
+            default_shapes=MappingProxyType({"bs": 1, "m": 4096, "k": 4096}),
+            default_launch_bounds=(64, 2),
+            fp16_native_codegen=True,
+        ),
+    }
+)
+
+#: Canonical dtype aliases -> ``(precision_spec_name, storage_fmt, required_cuda_cap)``.
+_LLM_DTYPE_SPECS: Mapping[str, tuple[str, str, str | None]] = MappingProxyType(
+    {
+        "fp64": ("fp64", "fp64", None),
+        "float64": ("fp64", "fp64", None),
+        "f64": ("fp64", "fp64", None),
+        "double": ("fp64", "fp64", None),
+        "fp32": ("fp32", "fp32", None),
+        "float32": ("fp32", "fp32", None),
+        "f32": ("fp32", "fp32", None),
+        "float": ("fp32", "fp32", None),
+        "tf32": ("tf32", "tf32", "tf32"),
+        "fp16": ("fp16_fp32acc", "fp16", "fp16"),
+        "float16": ("fp16_fp32acc", "fp16", "fp16"),
+        "f16": ("fp16_fp32acc", "fp16", "fp16"),
+        "half": ("fp16_fp32acc", "fp16", "fp16"),
+        "fp16_fp32acc": ("fp16_fp32acc", "fp16", "fp16"),
+        "bf16": ("bf16_fp32acc", "bf16", "bf16"),
+        "bfloat16": ("bf16_fp32acc", "bf16", "bf16"),
+        "bf16_fp32acc": ("bf16_fp32acc", "bf16", "bf16"),
+        "fp8": ("fp8_e4m3_scaled", "fp8_e4m3", "fp8_e4m3"),
+        "fp8_e4m3": ("fp8_e4m3_scaled", "fp8_e4m3", "fp8_e4m3"),
+        "fp8_e4m3fn": ("fp8_e4m3_scaled", "fp8_e4m3", "fp8_e4m3"),
+        "float8_e4m3fn": ("fp8_e4m3_scaled", "fp8_e4m3", "fp8_e4m3"),
+        "fp8_e4m3_scaled": ("fp8_e4m3_scaled", "fp8_e4m3", "fp8_e4m3"),
+        "fp8_e5m2": ("fp8_e4m3_scaled", "fp8_e4m3", "fp8_e5m2"),
+        "float8_e5m2": ("fp8_e4m3_scaled", "fp8_e4m3", "fp8_e5m2"),
+        "fp4": ("nvfp4_scaled", "nvfp4", "fp4_e2m1"),
+        "nvfp4": ("nvfp4_scaled", "nvfp4", "fp4_e2m1"),
+        "fp4_e2m1": ("nvfp4_scaled", "nvfp4", "fp4_e2m1"),
+        "float4_e2m1fn": ("nvfp4_scaled", "nvfp4", "fp4_e2m1"),
+        "nvfp4_scaled": ("nvfp4_scaled", "nvfp4", "fp4_e2m1"),
+    }
+)
+
+
+def _resolve_llm_op(op_name: str) -> _LLMOpSpec:
+    """Resolve one of the 7 verified LLM op names to its declarative metadata."""
+    key = op_name.strip() if isinstance(op_name, str) else ""
+    spec = _LLM_OP_SPECS.get(key)
+    if spec is None:
+        known = ", ".join(sorted(_LLM_OP_SPECS))
+        raise ValueError(f"unknown LLM op {op_name!r}; expected one of: {known}")
+    return spec
+
+
+def _normalize_llm_dtype(dtype: Any) -> tuple[str, str, str | None]:
+    """Normalize a dtype name, NumPy dtype/scalar type, or ``PrecisionSpec``."""
+    if isinstance(dtype, str):
+        key = dtype.strip().lower()
+    elif dtype is float:
+        key = "fp64"
+    elif hasattr(dtype, "storage_fmt") and hasattr(dtype, "name"):
+        key = str(dtype.name).strip().lower()
+    elif isinstance(dtype, type) and hasattr(dtype, "__name__"):
+        key = str(dtype.__name__).strip().lower()
+    elif hasattr(dtype, "name") and isinstance(dtype.name, str):
+        key = dtype.name.strip().lower()
+    else:
+        key = str(dtype).strip().lower()
+    resolved = _LLM_DTYPE_SPECS.get(key)
+    if resolved is None:
+        known = ", ".join(
+            ("fp64", "fp32", "tf32", "fp16", "bf16", "fp8_e4m3", "fp8_e5m2", "nvfp4")
+        )
+        raise ValueError(
+            f"unsupported LLM dtype {dtype!r}; expected one of: {known}"
+        )
+    return resolved
+
+
+def _resolve_cuda_arch_arg(arch: Any) -> Any:
+    """Resolve ``'sm_90a'``, ``'cuda:sm_90a'``, ``CudaTarget``, or ``CudaArchSpec``."""
+    from loopty.backends.cuda.arch import resolve_cuda_arch
+
+    if isinstance(arch, str):
+        text = arch.strip()
+        if text.lower().startswith("cuda:"):
+            text = text.split(":", 1)[1].strip()
+        return resolve_cuda_arch(text)
+    if getattr(arch, "language", None) == "cuda" and getattr(arch, "arch", None):
+        return resolve_cuda_arch(arch.arch)
+    return resolve_cuda_arch(arch)
+
+
+def llm_precision_budget(
+    op_name: str,
+    *,
+    dtype: Any = "bf16_fp32acc",
+    target_tol: float | None = None,
+    cond_factor: float | None = None,
+    reduction_length: int | None = None,
+    sizes: Mapping[str, int] | None = None,
+    error_model: Literal["worst_case", "rms"] = "worst_case",
+    strict: bool = True,
+) -> Any:
+    """Build a declarative :class:`loopty.PrecisionBudget` for an LLM primitive.
+
+    Wires input storage rounding floors, per-op condition factors, and reduction
+    lengths into a single checked :class:`~loopty.PrecisionBudget`.
+    """
+    from loopty.verify.precision import PrecisionBudget
+
+    op = _resolve_llm_op(op_name)
+    _precision_fmt, storage_fmt, _cap = _normalize_llm_dtype(dtype)
+    eff_cond = (
+        op.default_cond_factor if cond_factor is None else float(cond_factor)
+    )
+    eff_red = (
+        op.default_reduction_length
+        if reduction_length is None
+        else int(reduction_length)
+    )
+    return PrecisionBudget(
+        target_tol=target_tol,
+        input_formats={name: storage_fmt for name in op.floating_inputs},
+        cond_factors={op.name: eff_cond},
+        reduction_lengths={op.name: eff_red},
+        sizes=dict(sizes) if sizes is not None else {},
+        error_model=error_model,
+        strict=strict,
+    )
+
+
+def llm_cuda_schedule(
+    op_name: str,
+    *,
+    arch: Any = "sm_90a",
+    dtype: Any = "float32",
+    precision_budget: Any = None,
+    target_tol: float | None = None,
+    cond_factor: float | None = None,
+    reduction_length: int | None = None,
+    compiler_hint: Any = None,
+    compiler_hints: Sequence[Any] = (),
+    allow_fp_relaxed: bool = False,
+    strict_precision: bool = False,
+    **schedule_kwargs: Any,
+) -> Any:
+    """Build a checked CUDA ``Schedule`` with ``CudaArchSpec``, budget, and hints.
+
+    Validates ``dtype`` against the declarative
+    :class:`~loopty.backends.cuda.CudaArchSpec` for ``arch`` (e.g. ``sm_80``,
+    ``sm_89``, ``sm_90a``, ``sm_100a``, ``sm_120a``), lowers precision cleanly
+    (preserving FP32 accumulation/transcendentals for mixed FP16/BF16/FP8/FP4),
+    optionally validates a :class:`~loopty.PrecisionBudget`, and attaches any
+    opt-in :class:`~loopty.ir.compiler_hints.CompilerQuirkSpec` hints.
+    """
+    op = _resolve_llm_op(op_name)
+    arch_spec = _resolve_cuda_arch_arg(arch)
+    precision_fmt, _storage_fmt, required_cap = _normalize_llm_dtype(dtype)
+    if required_cap is not None:
+        arch_spec.require(
+            required_cap,
+            context=f"llm_cuda_schedule({op.name!r}, dtype={dtype!r})",
+        )
+
+    knl = _llm_kernels()[op.name]
+    factory = globals()[op.schedule_factory]
+    sched = factory(knl, target=f"cuda:{arch_spec.arch}", **schedule_kwargs)
+
+    if precision_fmt == "fp16_fp32acc":
+        if op.fp16_mixed_map is not None:
+            sched = sched.precision(
+                dict(op.fp16_mixed_map), strict=strict_precision
+            )
+        elif op.fp16_native_codegen:
+            sched = sched.precision("fp16_fp32acc", strict=strict_precision)
+        else:
+            sched = sched.precision("fp32", strict=strict_precision)
+    else:
+        sched = sched.precision(precision_fmt, strict=strict_precision)
+
+    if precision_budget is not None or target_tol is not None:
+        from loopty.verify.precision import propagate_precision_budget
+
+        budget = (
+            precision_budget
+            if precision_budget is not None
+            else llm_precision_budget(
+                op.name,
+                dtype=dtype,
+                target_tol=target_tol,
+                cond_factor=cond_factor,
+                reduction_length=reduction_length,
+                strict=True,
+            )
+        )
+        propagate_precision_budget({op.name: sched}, budget)
+
+    raw_hints: list[Any] = []
+    if compiler_hint is not None:
+        if isinstance(compiler_hint, Sequence) and not isinstance(
+            compiler_hint, (str, bytes)
+        ):
+            raw_hints.extend(compiler_hint)
+        else:
+            raw_hints.append(compiler_hint)
+    if compiler_hints:
+        raw_hints.extend(compiler_hints)
+    if raw_hints:
+        sched = sched.with_compiler_hint(
+            *raw_hints, allow_fp_relaxed=allow_fp_relaxed
+        )
+    return sched
+
+
+#: Canonical ``schedule_*`` alias for :func:`llm_cuda_schedule`.
+schedule_llm_cuda = llm_cuda_schedule
+
+
+def llm_roofline(
+    op_name: str,
+    *,
+    arch: Any = "sm_90a",
+    dtype: Any = "float32",
+    shapes: Mapping[str, int] | None = None,
+    compiler_hint: Any = None,
+    compiler_hints: Sequence[Any] = (),
+    allow_fp_relaxed: bool = False,
+    **schedule_kwargs: Any,
+) -> Any:
+    """Compute a declarative CUDA roofline report for an LLM primitive on ``arch``."""
+    from loopty.perf.roofline import resolve_hardware_profile
+
+    op = _resolve_llm_op(op_name)
+    sched = llm_cuda_schedule(
+        op.name,
+        arch=arch,
+        dtype=dtype,
+        compiler_hint=compiler_hint,
+        compiler_hints=compiler_hints,
+        allow_fp_relaxed=allow_fp_relaxed,
+        **schedule_kwargs,
+    )
+    arch_name = sched.kernel.target.arch
+    profile = resolve_hardware_profile(None, target=f"cuda:{arch_name}")
+    eff_shapes = dict(op.default_shapes)
+    if shapes:
+        eff_shapes.update({str(k): int(v) for k, v in shapes.items()})
+    return sched.roofline(profile=profile, shapes=eff_shapes)
 
 
 def __getattr__(name: str) -> Any:
