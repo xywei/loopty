@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import fields, is_dataclass
 from typing import Any as TypingAny
 
 from loopty.schedule.guards.types import (
@@ -428,35 +429,139 @@ def _schedule_assumptions_isl_set(
     return acc.coalesce()
 
 
+def _same_term(left: TypingAny, right: TypingAny) -> bool:
+    """Whether two terms are equal; an expression that cannot be compared is not."""
+    if left is right:
+        return True
+    try:
+        return bool(left == right)
+    except (TypeError, ValueError):
+        # Expressions of two traces have no truth value for ``==``, also where they
+        # say the same. ``repr`` tells ``2`` from ``2.0``, which are equal numbers.
+        return _same_content(left, right) and repr(left) == repr(right)
+
+
+def _same_content(left: TypingAny, right: TypingAny) -> bool:
+    """Whether two records agree field by field, expressions compared as trees."""
+    from lanky.terms import Term, structurally_equal
+
+    if isinstance(left, Term) or isinstance(right, Term):
+        return structurally_equal(left, right)
+    if type(left) is not type(right):
+        return False
+    if is_dataclass(left):
+        return all(
+            _same_content(getattr(left, f.name), getattr(right, f.name))
+            for f in fields(left)
+        )
+    if isinstance(left, tuple | list):
+        return len(left) == len(right) and all(map(_same_content, left, right))
+    try:
+        return bool(left == right)
+    except (TypeError, ValueError):
+        return False
+
+
+def _checked_ancestors(term: TypingAny) -> list[TypingAny]:
+    """``term`` and the terms it was made from by checked rewrites.
+
+    A term recorded with ``derived`` computes something else than its source, so
+    the walk stops there.
+    """
+    from loopty.schedule.rewrites import evidence_of
+
+    found = [term]
+    while (evidence := evidence_of(found[-1])) is not None:
+        if evidence.record is None or evidence.source is None:
+            break
+        found.append(evidence.source)
+    return found
+
+
 def _same_kernel_family(base_sched: TypingAny, branch_sched: TypingAny) -> bool:
-    """Verify ``branch_sched`` computes the same kernel as ``base_sched``."""
+    """Verify ``branch_sched`` computes the same kernel as ``base_sched``.
+
+    Their terms are equal, or checked rewrites lead from one term to both. The
+    name and the parameters have to agree as well, since one call serves both.
+    """
     base_term = getattr(base_sched, "term", None)
     branch_term = getattr(branch_sched, "term", None)
     if base_term is None or branch_term is None:
         return False
-    if branch_term is base_term or branch_term == base_term:
+    if _same_term(base_term, branch_term):
         return True
-    # Derived terms (e.g. via split on approx reduction) must come from the same
-    # kernel source family and preserve parameter signature & output array names.
     if getattr(base_term, "name", None) != getattr(branch_term, "name", None):
         return False
     base_params = tuple((n, str(t)) for n, t in getattr(base_term, "params", ()))
     branch_params = tuple((n, str(t)) for n, t in getattr(branch_term, "params", ()))
     if base_params != branch_params:
         return False
-    base_outs = {s.assignee.array for s in getattr(base_term, "stmts", ())}
-    branch_outs = {s.assignee.array for s in getattr(branch_term, "stmts", ())}
-    if base_outs != branch_outs:
-        return False
-    base_src = getattr(base_sched, "_source", None)
-    branch_src = getattr(branch_sched, "_source", None)
-    base_origin = getattr(base_src, "_origin", base_src)
-    branch_origin = getattr(branch_src, "_origin", branch_src)
-    branch_parent = getattr(branch_sched, "_parent_source", None)
-    return bool(
-        branch_src is base_src
-        or (base_origin is not None and branch_origin is base_origin)
-        or (branch_parent is not None and branch_parent is base_src)
+    base_line = _checked_ancestors(base_term)
+    return any(
+        _same_term(mine, theirs)
+        for mine in _checked_ancestors(branch_term)
+        for theirs in base_line
+    )
+
+
+def _refuse_other_fallback(
+    base_schedule: TypingAny,
+    fallback: TypingAny,
+    guards: Sequence[Guard],
+    dispatch_name: str,
+) -> None:
+    """The fallback is the base kernel, for every size that no guard takes."""
+    if _same_kernel_family(base_schedule, fallback):
+        _refuse_narrower_fallback(base_schedule, fallback, guards, dispatch_name)
+        return
+    base_name = getattr(getattr(base_schedule, "term", None), "name", "<unknown>")
+    name = getattr(getattr(fallback, "term", None), "name", "<unknown>")
+    raise UnsoundSpecialization(
+        f"unsound fallback in {dispatch_name!r}: the fallback schedule of {name!r} "
+        f"does not compute the base kernel {base_name!r}; make the fallback from "
+        "the base schedule with Schedule transforms",
+        branch_label="fallback",
+        kind="term-mismatch",
+    )
+
+
+def _refuse_narrower_fallback(
+    base_schedule: TypingAny,
+    fallback: TypingAny,
+    guards: Sequence[Guard],
+    dispatch_name: str,
+) -> None:
+    """Refuse a fallback that assumes more about the sizes than the base does."""
+    if not getattr(fallback, "_assumptions", ()):
+        return
+    import islpy as isl
+
+    from loopty.verify.isl_quota import isl_quota
+
+    names = {name for guard in guards for name in guard.referenced_params()}
+    for sched in (base_schedule, fallback):
+        names |= set(getattr(sched.term, "sizes", ())) | set(
+            getattr(sched, "_params", ())
+        )
+    params = tuple(sorted(names))
+    with isl_quota(label="guards.fallback_assumptions"):
+        universe = _param_universe_set(params, non_negative=True)
+        left = _schedule_assumptions_isl_set(base_schedule, params, universe)
+        for taken in (
+            _schedule_assumptions_isl_set(fallback, params, universe),
+            *(_guard_to_isl_set(g, params, universe, mode="under") for g in guards),
+        ):
+            left, taken = isl.align_two(left, taken)
+            left = left.subtract(taken)
+        if left.is_empty():
+            return
+        witness = _sample_param_point(left, params)
+    raise UnsoundSpecialization(
+        f"unsound fallback in {dispatch_name!r}: the fallback assumes more about the "
+        f"sizes than the base schedule does; no branch or fallback takes {witness}",
+        counterexample=witness,
+        branch_label="fallback",
+        kind="assumption-unsound",
     )
 
 

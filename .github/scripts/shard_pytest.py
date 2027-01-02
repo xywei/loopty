@@ -74,6 +74,7 @@ KNOWN_WEIGHTS: dict[str, float] = {
     "tests/test_lir_transformed_schedule.py": 30.0,
     "tests/test_scalar_temporaries_and_let.py": 25.0,
     "tests/test_algebraic_rewrite_soundness.py": 25.0,
+    "tests/soundness/test_hostile_proposers.py": 60.0,
     "tests/soundness/test_kernels_compile.py": 30.0,
     "tests/soundness/test_pipeline_steps.py": 30.0,
     "tests/soundness/test_remade_kernels.py": 25.0,

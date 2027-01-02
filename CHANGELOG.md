@@ -6,27 +6,35 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
-(All of this is #1123.)
-
 ### Added
 
 - **`--only PREFIX`** for `loopty run` and `loopty check`: one kernel of a file by name.
-  Each says what it left out, and lists the names there are where none matches.
+  Each says what it left out, and lists the names there are where none matches (#1123).
 - **`loopty check --report json`** prints what checking each kernel cost, isl's questions
   among it. This and `loopty check --only` are Lanky's and need a release after 0.19.0;
-  with an older one the command says so.
+  with an older one the command says so (#1123).
+- **Hostile proposers for every search entry point** (`tests/soundness/test_hostile_proposers.py`):
+  - A random and a hostile move generator drive the search, tuning and advice code on five small kernels. The result must agree with plain Python on edge-case sizes, or loopty must refuse (**numerically tested**).
+  - The Zen page states the rule: search may propose anything; only the checker accepts.
 
 ### Changed
 
 - **Lean stops at a count of its steps, the same on every machine.** A certificate has
   4,000,000 heartbeats where it had no limit but ten minutes. One that uses them up is
   `not checked` and says so. An answer that only a clock decided reads
-  `timed out (machine-dependent)`, in `Schedule.certify()` and in `right_value()`.
+  `timed out (machine-dependent)`, in `Schedule.certify()` and in `right_value()` (#1123).
 
 ### Fixed
 
 - `right_value()` no longer reports that Lean disagrees with a value where Lean used up its
-  heartbeats and gave no answer.
+  heartbeats and gave no answer (#1123).
+- **Searches that could return a wrong kernel**:
+  - A `DispatchSchedule` now checks its fallback against the base schedule, as it did its branches. `specialize_when(fallback_transform=...)` and `crossover_dispatch` could return another kernel's fallback. A fallback that assumes more about the sizes than the base schedule is refused too, since its coverage certificate said it takes every size (**structural-checked** and **ISL-decided**).
+  - `EGraphKernelResult.kernel` refuses a changed statement without a verified proof, also with `verify=False`, and so does a `Schedule` of the result or of its `.term`. Before, an unproved rewrite became a kernel; its `.term` can still be read.
+  - `TieredRSIOptimizer` only returns a candidate proved equal to the baseline over the reals, whatever tiers are switched off. Agreement at sample points no longer counts as a proof, and a candidate may not read, call or divide by anything new.
+  - `autotune(baseline_schedule=...)` refuses a candidate schedule or launch plan of another kernel, unless `verify_parity=True` asks for a comparison of outputs.
+  - `synthesize_safe_lir_kernel(extra_rules=...)` always compares the kernel with the expression and refuses if they differ. Before, a false rule got through with `verify_accuracy=False` (**numerically tested**).
+  - `precision(...)` at a storage format below the compiled type now keeps the caller's values, rounded to that format, in cells the kernel does not write. They came back as uninitialised memory.
 
 ## [0.22.0] - 2026-12-30
 
