@@ -36,8 +36,9 @@ All notable changes to loopty are recorded here. The format follows
   condition it says whether the call checks it, isl proved it for every call, or the
   caller promises it, for calls from Python, C, a CUDA driver and JavaScript. Its
   `check(...)` runs the checks on one call, with the ranges given to
-  `precision(bounds=...)` or `@kernel(bounds=...)`. Isl shows that a check of sizes implies its condition.
-  Checks of values and storage are tested.
+  `precision(bounds=...)` or `@kernel(bounds=...)`. Isl shows that a check of sizes
+  implies its condition. Checks of values and storage are tested. The verdict of a build
+  names the same checks.
 
 ### Changed
 
@@ -47,9 +48,6 @@ All notable changes to loopty are recorded here. The format follows
   that shares storage with another. They ran such calls before, and could read outside
   the arrays. `check_contract=False` leaves the checks out. A pipeline also refuses a
   loop that takes a part of an array past either end.
-
-### Changed
-
 - **Lean stops at a count of its steps, the same on every machine.** Each definition and
   theorem of a certificate has 4,000,000 heartbeats, where a certificate had no limit but ten
   minutes. One that uses them up is `not checked` and says so. An answer that only a clock
