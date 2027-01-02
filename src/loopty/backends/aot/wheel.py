@@ -621,12 +621,9 @@ def _resolve_package_or_dir(package_or_dir: str | Path | ModuleType) -> Path | N
 
 
 def _default_fallback_cache_root() -> Path:
-    from loopty.backends.c_cache import c_cache_dir
+    from loopty.backends.disk_cache import private_dir
 
-    base = c_cache_dir()
-    if base is not None:
-        return base / "wheel_fallback"
-    return Path(tempfile.gettempdir()) / "loopty_wheel_aot_fallback"
+    return private_dir("wheel_fallback")
 
 
 def _load_verified_from_dir(
