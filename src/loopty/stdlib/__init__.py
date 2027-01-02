@@ -6,10 +6,12 @@ from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from loopty.stdlib import linalg as linalg
     from loopty.stdlib import llm as llm
     from loopty.stdlib import ml as ml
+    from loopty.stdlib import sort_csr as sort_csr
 
-__all__ = ["llm", "ml"]
+__all__ = ["linalg", "llm", "ml", "sort_csr"]
 
 _LAZY_SUBMODULES: frozenset[str] = frozenset(__all__)
 
