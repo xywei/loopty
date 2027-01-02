@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import shutil
-import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -115,10 +114,10 @@ class WasmModule:
     def _ensure_wasm_file(self) -> Path:
         if self._wasm_cache_path is not None and self._wasm_cache_path.exists():
             return self._wasm_cache_path
+        from loopty.backends.disk_cache import own_directory
+
         digest = hashlib.sha256(self.wasm_bytes).hexdigest()[:16]
-        cache_dir = Path(tempfile.gettempdir()) / "loopty_wasm_cache"
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        path = cache_dir / f"mod_{digest}.wasm"
+        path = own_directory() / f"mod_{digest}.wasm"
         if not path.exists():
             tmp = path.with_suffix(".tmp")
             tmp.write_bytes(self.wasm_bytes)

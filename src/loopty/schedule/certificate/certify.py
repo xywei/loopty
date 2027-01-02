@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import hashlib
 import os
 import re
 import shutil
@@ -65,37 +64,9 @@ def _run(command: Sequence[str], path: Path, cwd: Path, timeout: float) -> Any:
 
 def _compiled(lean: str, timeout: float) -> Path:
     """The compiled theorems, made once for each version of Lean."""
-    from loopty.backends.disk_cache import cache_root
+    from loopty.verify.lean_files import compiled
 
-    source = _theorems()
-    version = subprocess.run(
-        [lean, "--version"], capture_output=True, text=True, timeout=60, check=True
-    ).stdout
-    digest = hashlib.sha256(version.encode())
-    for name in _MODULES:
-        digest.update(source.joinpath(f"{name}.lean").read_bytes())
-    root = cache_root() or Path(tempfile.gettempdir()) / f"loopty-{os.getuid()}"
-    done = root / "lean" / digest.hexdigest()[:24]
-    if done.is_dir():
-        return done
-    done.parent.mkdir(parents=True, exist_ok=True)
-    made = Path(tempfile.mkdtemp(dir=done.parent))
-    try:
-        for name in _MODULES:
-            out = _run(
-                [lean, "-o", str(made / f"{name}.olean"), f"{name}.lean"],
-                made, source, timeout,
-            )
-            if out.returncode:
-                raise RuntimeError(f"{name}.lean: {out.stdout}{out.stderr}")
-        try:
-            made.rename(done)
-        except OSError:  # another process was first
-            if not done.is_dir():
-                raise
-    finally:
-        shutil.rmtree(made, ignore_errors=True)
-    return done
+    return compiled(lean, _theorems(), _MODULES, timeout=timeout)
 
 
 @dataclass(frozen=True)
