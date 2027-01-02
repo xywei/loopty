@@ -9,13 +9,19 @@ from typing import Any
 
 _IDENT_RE_STR = r"[A-Za-z_][A-Za-z0-9_]*"
 _INJECTIVE_PRED_RE = re.compile(
-    rf"^(?:(?:forall|∀)\b[^.,]*[.,]\s*)?(?:Function\.)?Injective\s+({_IDENT_RE_STR})$"
+    rf"^(?P<prefix>(?:forall|∀)\b[^.,]*[.,]\s*)?(?:Function\.)?Injective\s+(?P<fn>{_IDENT_RE_STR})$"
 )
 _DISJOINT_PROSE_RE = re.compile(
     rf"^disjoint\s+writes\s+(?:to|on)\s+({_IDENT_RE_STR})\s+across\s+({_IDENT_RE_STR})$",
     re.IGNORECASE,
 )
-_DEGENERATE_FIN_RE = re.compile(r"\bFin\s*(?:\(\s*[01]\s*\)|\[\s*[01]\s*\])")
+_DEGENERATE_FIN_RE = re.compile(
+    r"\bFin\s*(?:\(\s*[01]\s*\)|\[\s*[01]\s*\]|[01]\b)"
+)
+_VACUOUS_BINDER_TOKEN_RE = re.compile(
+    r"\b(?:False|True|Prop|Empty|PEmpty|Unit|PUnit|and|or|not)\b"
+    r"|[=≠<>≤≥∧∨¬]"
+)
 _TEXT_APP_RE = re.compile(
     rf"^({_IDENT_RE_STR})\s*(?:\(\s*({_IDENT_RE_STR})\s*\)|\[\s*({_IDENT_RE_STR})\s*\]|\s+({_IDENT_RE_STR}))$"
 )
@@ -477,6 +483,18 @@ def _match_text_var_cmp(
     return None
 
 
+def _forall_prefix_has_hypothesis(prefix: str) -> bool:
+    """Return True if a ``forall`` binder prefix smuggles a proposition/constraint."""
+    if not prefix:
+        return False
+    if _DEGENERATE_FIN_RE.search(prefix):
+        return True
+    # Allow function arrows `->` / `→` in type declarations like `idx : Fin n -> Nat`,
+    # while rejecting any relational/logical/Prop/False/True hypothesis binder.
+    cleaned = prefix.replace("->", " ").replace("→", " ")
+    return bool(_VACUOUS_BINDER_TOKEN_RE.search(cleaned))
+
+
 def _text_disjoint_write_targets(witness: Any) -> set[str] | None:
     """Strict structural parser for string-only certified facts (``term is None``)."""
     stmt = str(getattr(witness, "statement", "") or "").strip()
@@ -493,7 +511,9 @@ def _text_disjoint_write_targets(witness: Any) -> set[str] | None:
     # Form S1: Lean ``Function.Injective p`` / ``Injective p``
     m_inj = _INJECTIVE_PRED_RE.match(goal_s)
     if m_inj:
-        fn = m_inj.group(1)
+        if _forall_prefix_has_hypothesis(m_inj.group("prefix") or ""):
+            return None
+        fn = m_inj.group("fn")
         if not re.search(rf"\b{re.escape(fn)}\s*:\s*(?:Nat|Int)\b", vars_part):
             return {fn}
         return None
@@ -515,12 +535,19 @@ def _text_disjoint_write_targets(witness: Any) -> set[str] | None:
     cons: str | None = None
 
     if m_where := _TEXT_FORALL_WHERE_RE.match(goal_s):
+        where_prefix = goal_s[: m_where.start(1)]
+        if _forall_prefix_has_hypothesis(where_prefix):
+            return None
         ante, cons = m_where.group(1).strip(), m_where.group(2).strip()
     elif m_cond := _TEXT_FORALL_COND_RE.match(goal_s):
         ante = f"{m_cond.group(1)} {m_cond.group(2)} {m_cond.group(3)}"
         cons = m_cond.group(4).strip()
     else:
         m_strip = _TEXT_FORALL_STRIP_RE.match(goal_s)
+        if m_strip is not None and _forall_prefix_has_hypothesis(
+            goal_s[: m_strip.start(1)]
+        ):
+            return None
         stripped = _strip_outer_parens(m_strip.group(1)) if m_strip else goal_s
         for arrow in ("->", "→", "=>"):
             parts = _split_top_level(stripped, arrow)

@@ -461,10 +461,27 @@ class _Scheduled:
                 return chain(op, node.children)
         for kind, op in _PAIRS:
             if isinstance(node, kind):
+                if op in ("//", "mod"):
+                    lhs, rhs = _alike(
+                        value(node.numerator), value(node.denominator)
+                    )
+                    if lhs.type not in (*c.RANGES, *_REAL) or rhs.type not in (
+                        *c.RANGES,
+                        *_REAL,
+                    ):
+                        raise _NotTaken(f"{node} in {lhs.type}, {rhs.type}")
+                    promoted = np.promote_types(
+                        np.dtype(lhs.type), np.dtype(rhs.type)
+                    ).name
+                    if promoted not in (*c.RANGES, *_REAL):
+                        raise _NotTaken(f"{node} in {promoted}")
+                    return c.Op(
+                        promoted,
+                        op,
+                        (c.convert(lhs, promoted), c.convert(rhs, promoted)),
+                    )
                 out = chain(op, (node.numerator, node.denominator))
                 if op == "/" and out.type in c.RANGES:
-                    raise _NotTaken(f"{node} in {out.type}")
-                if op in ("//", "mod") and out.type not in (*c.RANGES, *_REAL):
                     raise _NotTaken(f"{node} in {out.type}")
                 return out
         if isinstance(node, LEFT_SHIFT_TYPES | RIGHT_SHIFT_TYPES):

@@ -269,6 +269,39 @@ _HELPERS: tuple[tuple[str, str, str], ...] = (
           int{b}_t r = n % d;
           if ((n > 0) == (d > 0) || r == 0) return r;
           return r + d; }}"""),
+    (r"loopty_floor_div_uint(?P<b>\d+)", "//", """
+        static inline uint{b}_t {name}(uint{b}_t n, uint{b}_t d) {{
+          return d == 0 ? 0 : n / d; }}"""),
+    (r"loopty_mod_uint(?P<b>\d+)", "mod", """
+        static inline uint{b}_t {name}(uint{b}_t n, uint{b}_t d) {{
+          return d == 0 ? 0 : n % d; }}"""),
+    (r"loopty_floor_div_(?P<k>float32|float64)", "//", """
+        static inline {base} {name}({base} a, {base} b) {{
+          if (!b) return a / b;
+          {base} mod = fmod{s}(a, b);
+          {base} div = (a - mod) / b;
+          if (mod && ((b < 0) != (mod < 0))) div -= 1;
+          if (div) {{
+            {base} floordiv = floor{s}(div);
+            if (div - floordiv > ({base}) 0.5) floordiv += 1;
+            return floordiv; }}
+          return copysign{s}(({base}) 0, a / b); }}"""),
+    (r"loopty_mod_(?P<k>float32|float64)", "mod", """
+        static inline {base} {name}({base} a, {base} b) {{
+          {base} mod = fmod{s}(a, b);
+          if (!b) return mod;
+          if (mod) {{
+            if ((b < 0) != (mod < 0)) mod += b; }}
+          else mod = copysign{s}(({base}) 0, b);
+          return mod; }}"""),
+    (r"loopty_rshift_int(?P<b>\d+)", ">>", """
+        static inline int{b}_t {name}(int{b}_t a, int{b}_t b) {{
+          if ((uint{b}_t) b < {b}) return a >> b;
+          return a < 0 ? -1 : 0; }}"""),
+    (r"loopty_lshift_int(?P<b>\d+)", "<<", """
+        static inline int{b}_t {name}(int{b}_t a, int{b}_t b) {{
+          if ((uint{b}_t) b < {b}) return (int{b}_t) ((uint{b}_t) a << b);
+          return 0; }}"""),
     (r"loopty_rshift_uint(?P<b>\d+)", ">>", """
         static inline uint{b}_t {name}(uint{b}_t a, uint{b}_t b) {{
           return b < {b} ? a >> b : 0; }}"""),
@@ -389,7 +422,11 @@ static inline void *loopty_heap_alloc(size_t count, size_t elem_size) {
 #endif
 """
 
-_BASES = {"float64": "double", "complex128": "double complex"}
+_BASES = {
+    "float32": "float",
+    "float64": "double",
+    "complex128": "double complex",
+}
 
 #: The library functions the reader knows, by name without the ``f`` of ``float``.
 _MATH = {
@@ -645,8 +682,12 @@ class _Parser:
             if match is None:
                 continue
             parts = match.groupdict()
-            base = _BASES.get(parts.get("k", ""), "")
-            if found == _words(text.format(name=name, base=base, b=parts.get("b"))):
+            k = parts.get("k", "")
+            base = _BASES.get(k, "")
+            s = "f" if k == "float32" else ""
+            if found == _words(
+                text.format(name=name, base=base, b=parts.get("b"), s=s)
+            ):
                 self.helpers.add(name)
                 return
         if self.allow_lir_syntax:

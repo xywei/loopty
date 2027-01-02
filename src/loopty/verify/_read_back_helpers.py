@@ -174,8 +174,14 @@ def _unwrap_wide_int_helper_cast(node: c.Expr) -> c.Expr | None:
     target = node.type
 
     def _from_target(expr: c.Expr) -> c.Expr | None:
-        if isinstance(expr, c.Cast) and expr.type == wide and expr.arg.type == target:
-            return expr.arg
+        if isinstance(expr, c.Cast) and expr.type == wide:
+            if expr.arg.type == target:
+                return expr.arg
+            if expr.arg.type in c.RANGES:
+                src_lo, src_hi = c.RANGES[expr.arg.type]
+                tgt_lo, tgt_hi = c.RANGES[target]
+                if tgt_lo <= src_lo and src_hi <= tgt_hi:
+                    return c.convert(expr.arg, target)
         if isinstance(expr, c.Num) and expr.type == wide:
             lo, hi = c.RANGES[target]
             if lo <= expr.value <= hi:
@@ -301,9 +307,64 @@ def _is_minus_one(node: c.Expr, kind: str) -> bool:
     return False
 
 
+def _collapse_lossless_int_cast_chain(node: c.Cast) -> c.Cast:
+    """Collapse ``(outer)((mid)(x))`` -> ``(outer)(x)`` when ``x -> mid`` is lossless.
+
+    Soundness invariant:
+        Applied ONLY when ``x.type``, ``mid``, and ``outer`` are all integer
+        types in ``c.RANGES`` and every value representable in ``x.type`` lies
+        within ``c.RANGES[mid]`` (e.g. ``int8 -> int16 -> int32`` or
+        ``uint8 -> int16 -> int32``). Never strips any narrowing or
+        sign-truncating cast.
+    """
+    if (
+        node.type in c.RANGES
+        and isinstance(node.arg, c.Cast)
+        and node.arg.type in c.RANGES
+        and node.arg.arg.type in c.RANGES
+    ):
+        src_lo, src_hi = c.RANGES[node.arg.arg.type]
+        mid_lo, mid_hi = c.RANGES[node.arg.type]
+        if mid_lo <= src_lo and src_hi <= mid_hi:
+            return c.Cast(node.type, node.arg.arg)
+    return node
+
+
+def _commute_signed_narrow_rshift_widen(node: c.Cast) -> c.Expr:
+    """Normalize ``(int32)(x_i8 >> s)`` -> ``((int32)x_i8) >> s`` for ``0 <= s < 32``.
+
+    Soundness invariant:
+        Two's-complement sign extension from ``int8``/``int16`` to ``int32``
+        commutes identically with arithmetic right-shift by any constant
+        ``0 <= s < 32`` (including ``s >= width - 1``, where both return ``-1``
+        for negative inputs and ``0`` for non-negative inputs).
+    """
+    if (
+        node.type == "int32"
+        and isinstance(node.arg, c.Op)
+        and node.arg.op == ">>"
+        and node.arg.type in ("int8", "int16")
+        and isinstance(node.arg.args[1], c.Num)
+        and 0 <= int(node.arg.args[1].value) < 32
+    ):
+        return c.Op(
+            "int32",
+            ">>",
+            (
+                c.convert(node.arg.args[0], "int32"),
+                c.Num("int32", int(node.arg.args[1].value)),
+            ),
+        )
+    return node
+
+
 def _negated(node: c.Expr) -> c.Expr:
     """Normalize exact IEEE-754/integer negation and subtraction forms."""
     if isinstance(node, c.Cast):
+        node = _collapse_lossless_int_cast_chain(node)
+        commuted = _commute_signed_narrow_rshift_widen(node)
+        if commuted is not node:
+            return commuted
         stripped = _strip_inner_modular_cast(node)
         if stripped is not node:
             node = stripped
