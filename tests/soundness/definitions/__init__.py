@@ -2,12 +2,14 @@
 
 from soundness.definitions import (  # noqa: F401
     dynamics,
+    linalg,
     llm,
     methods,
     networks,
     predicates,
     scan,
     series,
+    sort_csr,
     spectral,
     structured,
 )
