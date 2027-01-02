@@ -223,5 +223,11 @@ result = autotune(
 print(result.summary())
 ```
 
+The ranking and the timings only choose among schedules the checker accepted, so
+a bad cost model costs speed and nothing else. If the builder makes its own
+kernels, pass `baseline_schedule=`: a candidate of another kernel is then
+refused. With `verify_parity=True` the outputs on `inputs` are compared instead,
+which is a test and no proof.
+
 For persistent per-device caching and OpenCL parity workflows in the tooling
 layer, see also `loopty.perf.tools.tune` in [Canonical recipes](idioms.md).

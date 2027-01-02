@@ -535,10 +535,16 @@ class TieredRSIOptimizer:
         winner: RSICandidate,
         *,
         egraph_session: _EGraphSession | None = None,
+        search_proof: bool = True,
     ) -> tuple[RSICandidate, Any]:
         """Attach and verify an equivalence proof from ``baseline`` to ``winner``."""
-        eg_result = None
-        if self.use_egraph and _effective_has_lanky_egraph():
+        proof, ver = _certify_with_fallback(self.arena, baseline, winner)
+        if (
+            search_proof
+            and (ver.verified or ver.status == "tested")
+            and self.use_egraph
+            and _effective_has_lanky_egraph()
+        ):
             eg_result = _certify_with_egraph(
                 self.arena,
                 baseline,
@@ -548,23 +554,45 @@ class TieredRSIOptimizer:
                 max_iters=self.egraph_max_iters,
                 max_nodes=self.egraph_max_nodes,
             )
+            if eg_result is not None and eg_result[1].verified:
+                proof, ver = eg_result
 
-        if eg_result is not None:
-            proof, ver = eg_result
-            certified = dataclasses.replace(
-                winner,
-                proof_certificate=proof,
-                proof_verified=bool(ver.verified),
-            )
-            return certified, ver
-
-        fb_proof, fb_ver = _certify_with_fallback(self.arena, baseline, winner)
         certified = dataclasses.replace(
             winner,
-            proof_certificate=fb_proof,
-            proof_verified=bool(fb_ver.verified),
+            proof_certificate=proof,
+            proof_verified=bool(ver.verified),
         )
-        return certified, fb_ver
+        return certified, ver
+
+    def _select_certified(
+        self,
+        baseline: RSICandidate,
+        candidates: Sequence[RSICandidate],
+        *,
+        egraph_session: _EGraphSession | None = None,
+        search_proof: bool = True,
+    ) -> tuple[RSICandidate, Any, list[RSICandidate]]:
+        """The best candidate that is proved equal to the baseline, and the proof.
+
+        The ranking only chooses the order in which candidates are checked. The
+        baseline equals itself, so there always is an answer. Returns the
+        candidates as well, those that were checked with their verdict.
+        """
+        listed = {c.arena_root_id: c for c in candidates}
+        left = dict(listed)
+        while True:
+            best = self._select_winner(baseline, list(left.values()))
+            certified, ver = self.certify_tier3(
+                baseline,
+                best,
+                egraph_session=egraph_session,
+                search_proof=search_proof,
+            )
+            if best.arena_root_id in listed:
+                listed[best.arena_root_id] = certified
+            if ver.verified:
+                return certified, ver, list(listed.values())
+            del left[best.arena_root_id]
 
     # ------------------------------------------------------------------
     # Winner Selection & End-to-End 4-Tier Orchestration
@@ -627,7 +655,12 @@ class TieredRSIOptimizer:
         sample_size: int = 1024,
         seed: int = 0,
     ) -> RSIReport:
-        """Run the 4-tier RSI optimization loop on a ``@kernel``, ``Term``, or expr."""
+        """Run the 4-tier RSI optimization loop on a ``@kernel``, ``Term``, or expr.
+
+        ``extra_candidates``, the cost model and the measurements only propose.
+        The winner is always proved equal to the baseline over the reals; a
+        candidate that is not proved is passed over, whatever it costs.
+        """
         # --- Tier 0: Flat-Arena Generation, Hash-Cons Dedup, Analytical Screening ---
         t0_start = time.perf_counter_ns()
         base_term, resolved_stmt_idx, baseline_root, ctx_tag = _extract_term_and_stmt(
@@ -688,19 +721,16 @@ class TieredRSIOptimizer:
             t2_failed = 0
         tier2_ms = (time.perf_counter_ns() - t2_start) / 1_000_000.0
 
-        winner = self._select_winner(baseline_t2, t2_candidates)
-
-        # --- Tier 3: Proof Receipt & Verification ---
+        # --- Tier 3: Proof Gate ---
+        # No winner without a proof, whatever the ranking, the inputs or the flags
+        # say. ``run_tier3`` only asks for the e-graph's step-by-step receipt.
         t3_start = time.perf_counter_ns()
-        proof_ver: Any = None
-        if run_tier3:
-            winner, proof_ver = self.certify_tier3(
-                baseline_t2, winner, egraph_session=egraph_session
-            )
-            t2_candidates = [
-                winner if c.candidate_id == winner.candidate_id else c
-                for c in t2_candidates
-            ]
+        winner, proof_ver, t2_candidates = self._select_certified(
+            baseline_t2,
+            t2_candidates,
+            egraph_session=egraph_session,
+            search_proof=run_tier3,
+        )
         tier3_ms = (time.perf_counter_ns() - t3_start) / 1_000_000.0
 
         cost_reduction = (
