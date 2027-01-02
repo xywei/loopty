@@ -48,9 +48,6 @@ __all__ = [
     "CostBalancedResult",
     "CostChunk",
     "CostPartition",
-    "cost_greedy_boundaries",
-    "cost_prefix_sum",
-    "cost_search_boundaries",
     "partition_by_cost",
     "run_cost_balanced",
 ]
@@ -721,4 +718,4 @@ def __getattr__(name: str) -> Any:
 
 
 def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(__all__))
+    return sorted(set(globals()) | set(__all__) | set(_KERNEL_NAMES))
