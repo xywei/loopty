@@ -148,6 +148,21 @@ def test_the_example_runs(tmp_path, capsys) -> None:
     assert "start: difference 0 within 0 (exact) -> tested" in capsys.readouterr().out
 
 
+@needs_cc
+def test_a_run_without_inputs_runs_nothing_and_exits_0(tmp_path, capsys) -> None:
+    """Rule 3: the row of a real run is there only when the kernel ran."""
+    path = Path(_write(tmp_path))
+    source = path.read_text(encoding="utf-8")
+    row = "the scheduled run of row_offsets agrees with the native run"
+    for text, ran in (
+        (source, True),
+        (source[: source.index("def example_inputs")], False),
+    ):
+        path.write_text(text, encoding="utf-8")
+        assert main(["run", str(path)]) == 0
+        assert (row in capsys.readouterr().out) == ran
+
+
 def test_the_claim_has_teeth(tmp_path, capsys) -> None:
     body = "        start[r + 1] = start[r] + count[r]\n"
     path = _write(tmp_path, body, body.replace("count[r]", "count[0]"))
