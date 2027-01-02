@@ -152,6 +152,23 @@ _LOOPY_DIRECT_COMPILE_KERNELS: frozenset[str] = frozenset(
 )
 
 
+_OPTIONAL_DEP_ROOTS: frozenset[str] = frozenset(
+    {
+        "cuda",
+        "egglog",
+        "jax",
+        "ml_dtypes",
+        "mpmath",
+        "pyopencl",
+        "scipy",
+        "sympy",
+        "torch",
+        "wasmtime",
+        "ziglang",
+    }
+)
+
+
 def _discover_shipped_library_kernels() -> list[tuple[str, Kernel]]:
     """Discover all top-level shipped ``@kernel`` instances across ``loopty``."""
     root = Path(loopty.__file__).parent
@@ -166,7 +183,13 @@ def _discover_shipped_library_kernels() -> list[tuple[str, Kernel]]:
                 continue
             rel = py_path.relative_to(root).with_suffix("")
             modname = "loopty." + ".".join(rel.parts)
-            mod = importlib.import_module(modname)
+            try:
+                mod = importlib.import_module(modname)
+            except ModuleNotFoundError as exc:
+                missing_root = (exc.name or "").partition(".")[0]
+                if missing_root in _OPTIONAL_DEP_ROOTS:
+                    continue
+                raise
             for attr, val in sorted(vars(mod).items()):
                 if isinstance(val, Kernel) and id(val) not in seen:
                     seen.add(id(val))

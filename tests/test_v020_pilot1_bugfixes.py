@@ -225,6 +225,12 @@ def test_assume_propagates_through_batch_epilogue_and_prologue(layout: str) -> N
         )
     )
 
+    # Lowered loopy kernel must retain the .assume(k_len <= n) constraint across
+    # lazy materialization after batch/prologue/scale/epilogue (loopy main checks
+    # array bounds strictly against entry.assumptions).
+    entry_assumptions = str(sched.kernel.default_entrypoint.assumptions)
+    assert "k_len" in entry_assumptions and "n" in entry_assumptions
+
     csb = StageBundle({"f": sched}, name=f"bug2_{layout}").compile(
         openmp=False, native=False, cache=False
     )
