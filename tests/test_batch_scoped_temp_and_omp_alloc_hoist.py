@@ -70,6 +70,8 @@ from loopty.ir.lir_schedule import LIRSchedule
 
 
 def _run_subprocess(script: str, env_overrides: dict[str, str] | None = None) -> str:
+    import tempfile
+
     env = dict(os.environ)
     repo_root = str(Path(__file__).resolve().parents[1])
     src_root = str(Path(__file__).resolve().parents[1] / "src")
@@ -79,13 +81,18 @@ def _run_subprocess(script: str, env_overrides: dict[str, str] | None = None) ->
     )
     if env_overrides:
         env.update(env_overrides)
-    proc = subprocess.run(
-        [sys.executable, "-c", script],
-        capture_output=True,
-        text=True,
-        env=env,
-        check=False,
-    )
+    # Write to a real .py file rather than passing `-c`: on Python 3.12,
+    # inspect.getsource() cannot read source for @kernel definitions in `<string>`.
+    with tempfile.TemporaryDirectory(prefix="loopty_subproc_") as tmp_dir:
+        script_path = Path(tmp_dir) / "run_kernel.py"
+        script_path.write_text(script, encoding="utf-8")
+        proc = subprocess.run(
+            [sys.executable, str(script_path)],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
     assert proc.returncode == 0, (
         f"Subprocess failed (rc={proc.returncode}):\n"
         f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"

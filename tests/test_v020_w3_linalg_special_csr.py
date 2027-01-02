@@ -33,7 +33,6 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from scipy import special as sp
 
 import loopty
 from loopty import (
@@ -454,6 +453,7 @@ def test_solid_harmonics_regular_and_singular_parity() -> None:
 
     ref_reg = np.empty_like(reg_out)
     ref_sing = np.empty_like(sing_out)
+    sp = pytest.importorskip("scipy.special")
     for n_deg in range(p + 1):
         for m_ord in range(n_deg + 1):
             idx = solid_harmonic_index(n_deg, m_ord)
@@ -468,6 +468,7 @@ def test_solid_harmonics_regular_and_singular_parity() -> None:
 
 
 def test_miller_sph_bessel_j_y_i_k_parity() -> None:
+    sp = pytest.importorskip("scipy.special")
     p = 14
 
     # 1. Ordinary spherical Bessel j_n(x): x = 0, small x, x = pi (j_0(pi)=0), large x
@@ -522,6 +523,7 @@ def test_miller_sph_bessel_j_y_i_k_parity() -> None:
 
 
 def test_hankel_01_and_bessel_01_parity() -> None:
+    sp = pytest.importorskip("scipy.special")
     x = np.geomspace(1e-10, 1e4, 400, dtype=np.float64)
 
     # Complex Hankel H_0^(1), H_1^(1)

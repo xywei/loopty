@@ -269,6 +269,48 @@ class _ScheduleLoweringMixin:
             active = [entry for entry in active if written not in entry[5]]
         return out
 
+    def _apply_prior_assumes_to_loopy(
+        self,
+        kernel: Any,
+        prior_assumes: Sequence[tuple[str, tuple[Any, ...], dict[str, Any]]],
+    ) -> Any:
+        """Apply ``assume`` steps recorded before ``_term_steps`` to a loopy unit."""
+        if kernel is None or not prior_assumes:
+            return kernel
+        import re as _re
+
+        from pymbolic import parse
+
+        from loopty.ir.handles import Condition
+        from loopty.schedule.helpers import (
+            _assumption_text,
+            _parse_existential_assumption,
+        )
+        from loopty.schedule.records import _transformed
+        from loopty.schedule.schedule._backend import _assume_sizes
+
+        sizes = set(self._term.sizes) | set(self._params)
+        for _op, args, _kw in prior_assumes:
+            if not args:
+                continue
+            condition = args[0]
+            if isinstance(condition, str):
+                if not _re.match(r"^\s*exists\b", condition):
+                    continue
+                text, names, _expr, _assumed = _parse_existential_assumption(
+                    condition, sizes
+                )
+            elif isinstance(condition, Condition):
+                expr = parse(condition.text)
+                text = _assumption_text(expr, sizes, repr(condition))
+                names = sorted(
+                    sizes & set(_re.findall(r"[A-Za-z_][A-Za-z_0-9]*", text))
+                )
+            else:
+                continue
+            kernel = _transformed(kernel, _assume_sizes, text, names)
+        return kernel
+
     def _ensure_loopy(self) -> None:
         """Lazily materialize the ``loopy`` lowering/kernel when needed."""
         if self._lowering is not None:
@@ -277,6 +319,7 @@ class _ScheduleLoweringMixin:
             self.__dict__.get("_term_steps", 0),
             self.__dict__.get("_source_steps", 0),
         )
+        prior_assumes = [st for st in self._steps[:skip] if st[0] == "assume"]
         replay_steps = self._steps[skip:]
         replay_at = self._steps_at[skip:]
         if not replay_steps:
@@ -284,7 +327,9 @@ class _ScheduleLoweringMixin:
                 self._term, self._raw_target, self._layouts
             )
             self._lowering = lowering
-            self._kernel = lowering.kernel
+            self._kernel = self._apply_prior_assumes_to_loopy(
+                lowering.kernel, prior_assumes
+            )
             self._code = self._kernel
             self._code_origin = self._code
             self._strides = {}
@@ -296,6 +341,14 @@ class _ScheduleLoweringMixin:
         tok = _FORCE_LOOPY_CTX.set(True)
         try:
             base = _rewrites._ensure_loopy_base(self, skip)
+            if prior_assumes:
+                base._kernel = base._apply_prior_assumes_to_loopy(
+                    base._kernel, prior_assumes
+                )
+                base._code = base._apply_prior_assumes_to_loopy(
+                    base._code, prior_assumes
+                )
+                base._code_origin = base._code
             if self.__dict__.get("_blocks") is not None:
                 base._blocks = self._blocks
                 base._walk = self.__dict__.get("_walk")
