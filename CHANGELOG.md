@@ -19,6 +19,9 @@ All notable changes to loopty are recorded here. The format follows
   - The compiled Lean files are made from the text they are kept under, and kept by the
     exact build of Lean. They are not read from a directory that other users can write to,
     and with the cache off no longer from a known place in `/tmp`.
+  - The compiled AVX-512 templates, the BLAS sweep driver, the fast call extension and the
+    WebAssembly modules are not loaded from a known place in `/tmp` either. The first two
+    are made again for another compiler or processor.
   - `loopty run` gives no answer for a file that was edited while it ran.
   - An array of Python objects has no digest. Its bytes are addresses.
 

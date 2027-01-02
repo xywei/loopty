@@ -48,10 +48,11 @@ fixed multiples of loop variables. `x[i*i]` is not one of them. The kernel is th
 an open fact, and the warning names it. Set `LOOPTY_STRICT=1` to get an error instead. An
 open question about an index is also checked when you call the kernel.
 
-**Each call checks its arguments.** The shapes have to fit. Two arrays may not overlap if
+**Each call of a kernel from `compile_c()` checks its arguments.** The shapes have to fit. Two arrays may not overlap if
 the kernel writes one of them. An array that is written may not be read-only.
 `compile_c(check_contract=False)` turns off the checks of overlaps and of index values. Then
-these are your responsibility.
+these are your responsibility. Some other ways to run a kernel
+[check less](#known-holes).
 
 ## What is trusted
 
@@ -67,11 +68,11 @@ A mistake in one of these can make a wrong answer look right.
   `loopty check --show-lean` prints the Lean, so you can read it.
 - **The printers of code.** By default [Loopy](https://github.com/inducer/loopy) turns a
   schedule into loops and prints them. With `backend="lir"` Loopty does it.
-- **Hand-written templates.** Some fast kernels for AVX-512 and CUDA are not printed from
-  your schedule. Loopty puts in C or CUDA that a person wrote. Before that it checks that the
-  loops and the mask of your kernel fit the template. Only the AVX-512 template for attention
-  has a check of the arithmetic there too. Nothing compares the text of a template with your
-  kernel.
+- **Hand-written templates.** Some fast kernels for AVX-512, WebAssembly and CUDA are not
+  printed from your schedule. Loopty puts in C or CUDA that a person wrote. Before that it
+  compares the loops, the mask and the arithmetic of your kernel with the pattern the template
+  is for. That comparison is trusted, and nothing checks that the text of a template computes
+  its pattern.
 - **The reader of generated C.** It is tested on C with planted mistakes, and not proved.
 - **The compilers, and the flags they are given.** Loopty tries a compiler on
   [the faults it knows](compiler-faults.md) and avoids them. It cannot know the others.
@@ -115,7 +116,8 @@ everything it depends on. Change one of those and the question is asked again.
 | Lean's answers, kept by [Lanky](https://github.com/xywei/lanky/blob/main/docs/trust-boundary.md) | the whole statement and its proof, the version of Lean and of Mathlib |
 
 `LOOPTY_CACHE_DIR=off` and `LOOPTY_BUILD_CACHE=off` keep nothing of Loopty's.
-`LANKY_LEAN_PROOF_CACHE=off` does the same for Lean's answers.
+`LANKY_LEAN_PROOF_CACHE=off` does the same for Lean's answers. Loopy keeps a cache of its own
+for the code it prints, and it is trusted with Loopy.
 
 If you save a file while `loopty run` works on it, you get no answer. It tells you to run it
 again.
@@ -126,6 +128,10 @@ again.
   an index array once. If you then write a bad index into the same array, the next call reads
   or writes outside. Until [this is fixed](https://github.com/xywei/loopty/issues/1117), pass
   `checking_once=False`, or call `invalidate_checked` after a change, as below.
+- **Some other ways to run a kernel check less.** `compile_wasm` does not check the values of
+  an index array. A compiled pipeline and `compile_wasm` do not check what you said with
+  `Schedule.assume`. An `AOTLibrary` does not check whether a written array overlaps another.
+  All three are [one issue](https://github.com/xywei/loopty/issues/1113).
 - **A quick edit can be missed.** Python keeps a compiled copy of each file. It takes the old
   copy if you save twice within a second and the length stays the same. `loopty run` and
   `loopty check` then answer for the old text. Lanky 0.19 has this hole, and
@@ -134,7 +140,7 @@ again.
 - **An imported file can change during a run.** With Lanky 0.19, `loopty run` looks again at the
   file you named, and not at the files it imports. The same Lanky issue covers this.
 
-The first hole, and two ways around it:
+The first hole in code, and two ways around it:
 
 ```python
 import numpy as np

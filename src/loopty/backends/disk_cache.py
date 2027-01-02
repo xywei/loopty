@@ -1,6 +1,6 @@
 """Content-addressed persistent on-disk cache for Loopty.
 
-Caches five cross-process tiers under ``$LOOPTY_CACHE_DIR`` (or
+Caches these cross-process tiers under ``$LOOPTY_CACHE_DIR`` (or
 ``$XDG_CACHE_HOME/loopty``, defaulting to ``~/.cache/loopty``), alongside
 :mod:`loopty.backends.build_cache` (``builds/``):
 
@@ -12,7 +12,7 @@ Caches five cross-process tiers under ``$LOOPTY_CACHE_DIR`` (or
    target, options, and full source/package environment fingerprint.
 3. **Tier 3 (``isl_verdicts/``)** — Pure-math Presburger ``isl`` oracle
    verdicts (exact discharged or refuted answers with witnesses) keyed by
-   ``islpy`` version, ``oracle.py`` digest, query kind, and canonical ISL
+   ``islpy`` version, digest of the code that decides, query kind, and canonical ISL
    operand strings.
 4. **Tier 4 (``checked_kernels/``)** — What :meth:`loopty.Kernel.compile_c`
    needs to call a kernel's shared library, keyed before tracing
@@ -20,6 +20,8 @@ Caches five cross-process tiers under ``$LOOPTY_CACHE_DIR`` (or
    kernel nor checks its schedule.
 5. **Tier 5 (``compiler_checks/``)** — Which known faults each compiler has
    (:mod:`loopty.backends.known_faults`), so that it is tried only once.
+6. **``isa_simd/`` and ``blas_sweep/``** — Hand-written C for AVX-512 and for tensor
+   sweeps, compiled for one compiler, its flags and one processor.
 
 Design invariants:
 - Zero heavy top-level imports (stdlib only) to preserve ``loopty``'s lazy
@@ -34,6 +36,7 @@ Design invariants:
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import json
 import os
@@ -48,6 +51,7 @@ import time
 import warnings
 from collections import OrderedDict
 from collections.abc import Sequence
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -74,6 +78,8 @@ __all__ = [
     "isl_verdict_key",
     "max_cache_bytes",
     "native_lib_key",
+    "own_directory",
+    "private_dir",
     "put_checked_kernel",
     "put_emitted_code",
     "put_isl_verdict",
@@ -105,6 +111,8 @@ TIERS = (
     "isl_verdicts",
     "checked_kernels",
     "compiler_checks",
+    "isa_simd",
+    "blas_sweep",
 )
 
 _TRUE_TOKENS = frozenset({"1", "true", "yes", "on"})
@@ -243,6 +251,29 @@ def _safe_tier_dir(
     if tier_dir is None:
         return None
     return tier_dir / shard if shard is not None else tier_dir
+
+
+def private_dir(tier: str) -> Path:
+    """Where compiled files of ``tier`` are kept and loaded from.
+
+    With the cache off, or where other users can write to it, this is a directory of
+    the process. It is never a place in ``/tmp`` whose name is known: a library that
+    somebody else put there would be loaded.
+    """
+    return _safe_tier_dir(tier, create=True) or own_directory()
+
+
+@cache
+def own_directory() -> Path:
+    """A new directory that only this process knows, removed when it ends."""
+    made, owner = tempfile.mkdtemp(prefix="loopty-"), os.getpid()
+
+    def remove() -> None:
+        if os.getpid() == owner:  # and not a fork of it
+            shutil.rmtree(made, ignore_errors=True)
+
+    atexit.register(remove)
+    return Path(made)
 
 
 def _touch_lazy(path: Path, st: os.stat_result) -> None:

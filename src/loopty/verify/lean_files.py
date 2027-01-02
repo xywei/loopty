@@ -6,7 +6,6 @@ Lean, into loopty's cache directory.
 
 from __future__ import annotations
 
-import atexit
 import hashlib
 import os
 import re
@@ -16,7 +15,6 @@ import tempfile
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
-from functools import cache
 from pathlib import Path
 
 __all__ = [
@@ -119,7 +117,7 @@ def compiled(
     Raises:
         Refused: Lean does not accept a file.
     """
-    from loopty.backends.disk_cache import _safe_tier_dir
+    from loopty.backends.disk_cache import private_dir
 
     version = subprocess.run(
         [lean, "--version"], capture_output=True, text=True, timeout=60, check=True
@@ -130,8 +128,7 @@ def compiled(
     for name, text in texts.items():
         digest.update(f"{name}:{len(text)}:".encode())
         digest.update(text)
-    kept = _safe_tier_dir("lean", create=True) or _own_directory()
-    done = kept / digest.hexdigest()[:24]
+    done = private_dir("lean") / digest.hexdigest()[:24]
     if done.is_dir():
         return done
     made = Path(tempfile.mkdtemp(dir=done.parent))
@@ -151,14 +148,6 @@ def compiled(
     finally:
         shutil.rmtree(made, ignore_errors=True)
     return done
-
-
-@cache
-def _own_directory() -> Path:
-    """A new directory that only this process knows, removed when it ends."""
-    made = tempfile.mkdtemp(prefix="loopty-lean-")
-    atexit.register(shutil.rmtree, made, ignore_errors=True)
-    return Path(made)
 
 
 def _compiled(lean: str, version: str, modules: tuple[str, ...]) -> Path:

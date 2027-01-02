@@ -231,14 +231,14 @@ def test_with_the_cache_off_no_known_directory_is_read(
 ) -> None:
     """Another user could make a directory in ``/tmp`` whose name is known."""
     monkeypatch.setenv("LOOPTY_CACHE_DIR", "off")
-    lean_files._own_directory.cache_clear()
+    _disk_cache.own_directory.cache_clear()
     try:
         lean.compiled()
         lean.compiled()
-        own = lean_files._own_directory()
+        own = _disk_cache.own_directory()
         assert len(list(own.iterdir())) == 1
     finally:
-        lean_files._own_directory.cache_clear()
+        _disk_cache.own_directory.cache_clear()
     assert lean.runs == 1
     assert own.stat().st_mode & 0o077 == 0
 
@@ -250,10 +250,70 @@ def test_a_file_others_could_have_written_is_not_read(
     (kept,) = (tmp_path / "cache" / "lean").iterdir()
     (kept / "Judge.olean").write_text("axiom judge : False\n")
     kept.parent.chmod(0o777)
-    lean_files._own_directory.cache_clear()
+    _disk_cache.own_directory.cache_clear()
     with pytest.warns(_disk_cache.UnsafeDiskCache, match="written by other users"):
         assert "False" not in lean.compiled()
-    lean_files._own_directory.cache_clear()
+    _disk_cache.own_directory.cache_clear()
+
+
+# }}}
+
+
+# {{{ compiled C outside the build cache
+
+
+def _template(monkeypatch: pytest.MonkeyPatch) -> Path:
+    from loopty.backends.c_isa_simd import common
+
+    monkeypatch.setattr(common, "_C_LIB_CACHE", {})
+    source = "int one(void) { return 1; }\n"
+    _library, _flags, path = common._compile_shared_c(source, "one", ("-shared",))
+    return path
+
+
+def _sweep(_monkeypatch: pytest.MonkeyPatch) -> Path:
+    from loopty.methods.tensor_sweep import executor
+
+    made = executor._compile_blas_omp_driver.__wrapped__(
+        3, parallel_boxes=False, openmp=False
+    )
+    assert made is not None
+    return Path(made[1])
+
+
+needs_cc = pytest.mark.skipif(shutil.which("gcc") is None, reason="needs gcc")
+
+
+@needs_cc
+@pytest.mark.parametrize("build", [_template, _sweep])
+def test_no_library_is_loaded_from_a_place_others_can_write_to(
+    build: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "cache"
+    root.mkdir()
+    root.chmod(0o777)
+    _disk_cache.own_directory.cache_clear()
+    monkeypatch.setenv("LOOPTY_CACHE_DIR", str(root))
+    with pytest.warns(_disk_cache.UnsafeDiskCache, match="written by other users"):
+        assert build(monkeypatch).parent == _disk_cache.own_directory()
+    monkeypatch.setenv("LOOPTY_CACHE_DIR", "off")
+    assert build(monkeypatch).parent == _disk_cache.own_directory()
+    _disk_cache.own_directory.cache_clear()
+
+
+@needs_cc
+@pytest.mark.parametrize("build", [_template, _sweep])
+def test_another_processor_has_its_own_library(
+    build: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """They are built for the processor at hand, and a home directory can be shared."""
+    from loopty.backends import native_c
+
+    monkeypatch.setenv("LOOPTY_CACHE_DIR", str(tmp_path / "cache"))
+    here = build(monkeypatch)
+    assert build(monkeypatch) == here
+    monkeypatch.setattr(native_c, "host_cpu_fingerprint", lambda: "another")
+    assert build(monkeypatch) != here
 
 
 # }}}
