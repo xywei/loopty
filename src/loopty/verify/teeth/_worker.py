@@ -28,26 +28,51 @@ _POSTS = ("postcondition", "real-postcondition", "binary64-postcondition")
 
 
 @contextlib.contextmanager
-def reading_as(path: Path, source: str) -> Iterator[None]:
-    """Have an import of ``path``, and whoever asks for its lines, read ``source``."""
+def reading_as(path: Path, source: str) -> Iterator[list[Path]]:
+    """Have an import of ``path``, and whoever asks for its lines, read ``source``.
+
+    Gives a list that names the file once its text was compiled. An import that never
+    reads ``source`` would check the file as it is, and find no claim with teeth.
+    """
     loader = importlib.machinery.SourceFileLoader
-    original = loader.get_code
-
-    def get_code(self: Any, fullname: str) -> Any:
-        if Path(self.path).resolve() != path:
-            return original(self, fullname)
-        return compile(source, self.path, "exec", dont_inherit=True)
-
+    plain = {
+        name: getattr(loader, name)
+        for name in ("path_stats", "get_data", "source_to_code")
+    }
     found = path.stat()
     name = str(path)
     # with the size and time of the file, so that linecache keeps the entry
-    lines = source.splitlines(True)
-    linecache.cache[name] = (found.st_size, found.st_mtime, lines, name)
-    loader.get_code = get_code  # type: ignore[method-assign]
+    lines = (found.st_size, found.st_mtime, source.splitlines(True), name)
+    read: list[Path] = []
+
+    def path_stats(self: Any, file: str) -> Any:
+        if Path(file).resolve() == path:
+            raise OSError("a changed file has no compiled copy")
+        return plain["path_stats"](self, file)
+
+    def get_data(self: Any, file: str) -> bytes:
+        if Path(file).resolve() == path:
+            return source.encode()
+        return plain["get_data"](self, file)
+
+    def source_to_code(self: Any, *args: Any, **options: Any) -> Any:
+        code = plain["source_to_code"](self, *args, **options)
+        if Path(self.path).resolve() == path:
+            linecache.cache[name] = lines
+            read.append(path)
+        return code
+
+    own = {name: vars(loader).get(name) for name in plain}
+    for patched in (path_stats, get_data, source_to_code):
+        setattr(loader, patched.__name__, patched)
     try:
-        yield
+        yield read
     finally:
-        loader.get_code = original  # type: ignore[method-assign]
+        for name_, was in own.items():
+            if was is None:
+                delattr(loader, name_)
+            else:
+                setattr(loader, name_, was)
         linecache.cache.pop(name, None)
 
 
@@ -120,8 +145,10 @@ def _failure_of(test: Any) -> str:
         return "takes arguments"
     try:
         test()
-    except (Exception, SystemExit) as exc:  # noqa: BLE001 - a test that fails
-        return _told(exc)
+    except KeyboardInterrupt:
+        raise
+    except BaseException as exc:  # noqa: BLE001 - pytest's failures are no Exception
+        return "skipped" if type(exc).__name__ == "Skipped" else _told(exc)
     return ""
 
 
@@ -145,6 +172,11 @@ def _compared(before: Any, after: Any) -> dict[str, Any]:
     return {"differs": False, "why": "its results agree on the drawn inputs"}
 
 
+def _must_have(read: list[Path]) -> None:
+    if not read:
+        raise RuntimeError("the import did not read the text it was given")
+
+
 def main(argv: list[str]) -> int:
     """Answer each task of the spec named in ``argv``, a line of JSON for each."""
     spec = json.loads(Path(argv[0]).read_text(encoding="utf-8"))
@@ -164,16 +196,17 @@ def main(argv: list[str]) -> int:
     registry.load_entry_points()
     path = Path(spec["file"])
     with oracle_env(no_lean=True):
-        with reading_as(path, spec["source"]):
+        with reading_as(path, spec["source"]) as read:
             plain, before = check_file(
                 path, spec["source"], spec["kernels"], spec["tests"]
             )
+        _must_have(read)
         answer(plain)
         for task in spec["tasks"][int(argv[1]) :]:
             # the caller stops a slow task; if the caller is gone, this does
             faulthandler.dump_traceback_later(spec["seconds"] + 10, exit=True)
             source = task["source"]
-            with reading_as(path, source):
+            with reading_as(path, source) as read:
                 said, after = check_file(path, source, task["kernels"], task["tests"])
                 if not task["schedule"]:
                     said["compared"] = {
@@ -181,6 +214,7 @@ def main(argv: list[str]) -> int:
                         for name, kernel in after.items()
                         if name in before and name not in said["unread"]
                     }
+            _must_have(read)
             answer(said)
     return 0
 

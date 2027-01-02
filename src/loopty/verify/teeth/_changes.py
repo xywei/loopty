@@ -100,8 +100,10 @@ class Outline:
 
     kernels: dict[str, ast.FunctionDef] = field(default_factory=dict)
     functions: dict[str, ast.FunctionDef] = field(default_factory=dict)
-    #: The module-level statements that bind a public name, by that name.
+    #: The module-level assignments that bind a public name, by that name.
     values: dict[str, ast.stmt] = field(default_factory=dict)
+    #: Every other statement that binds a name of the module, which is not changed.
+    others: dict[str, list[ast.stmt]] = field(default_factory=dict)
 
     def reaches(self, name: str) -> set[str]:
         """Every name of the file that ``name`` leads to, itself included."""
@@ -109,11 +111,15 @@ class Outline:
         pending, seen = {name}, set()
         while pending:
             at = pending.pop()
-            if at in seen or at not in known:
+            nodes = [*self.others.get(at, []), *([known[at]] if at in known else [])]
+            if at in seen or not nodes:
                 continue
             seen.add(at)
             pending |= {
-                node.id for node in ast.walk(known[at]) if isinstance(node, ast.Name)
+                inner.id
+                for node in nodes
+                for inner in ast.walk(node)
+                if isinstance(inner, ast.Name)
             }
         return seen
 
@@ -133,7 +139,19 @@ def outline(tree: ast.Module) -> Outline:
             for target in targets:
                 if isinstance(target, ast.Name) and not target.id.startswith("_"):
                     found.values[target.id] = node
+                else:
+                    _bind(found, target, node)
+        else:
+            _bind(found, node, node)
     return found
+
+
+def _bind(found: Outline, target: ast.AST, node: ast.stmt) -> None:
+    for inner in ast.walk(target):
+        if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+            found.others.setdefault(inner.id, []).append(node)
+        elif isinstance(inner, ast.ClassDef | ast.FunctionDef):
+            found.others.setdefault(inner.name, []).append(node)
 
 
 def _called(mark: ast.expr) -> str:

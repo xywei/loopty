@@ -339,6 +339,73 @@ def test_a_change_that_never_ends_is_stopped_and_the_rest_go_on(tmp_path: Path) 
     assert claim.verdict == "teeth"
 
 
+_JUMPS = (
+    "@kernel\ndef jumps(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):\n"
+    "    for i in x.dom:\n        y[i] = x[i] - x[i - 1] if i > 0 else 0\n\n\n"
+)
+
+
+def test_a_test_that_asserts_nothing_has_no_teeth(tmp_path: Path) -> None:
+    # it does fail on an index past the end, which Loopty refuses without it
+    path = write(
+        tmp_path,
+        _JUMPS + "def test_runs():\n    jumps(np.ones(3), np.zeros(3))\n",
+    )
+    report = check_teeth(path, budget=100)
+    (claim,) = report.claims
+    assert report.own_checks
+    assert (claim.verdict, claim.rejected) == ("NO TEETH", ())
+
+
+def test_a_test_is_found_through_any_name_of_the_module(tmp_path: Path) -> None:
+    path = write(
+        tmp_path,
+        _JUMPS + "_blocks, _run = Schedule(jumps).split(jumps.i, 4), jumps\n\n\n"
+        "def test_jumps():\n    y = np.zeros(3)\n"
+        "    _run(np.array([1.0, 4.0, 2.0]), y)\n"
+        "    assert y.tolist() == [0, 3, -2]\n",
+    )
+    report = check_teeth(path, budget=100)
+    (claim,) = report.claims
+    assert claim.verdict == "teeth"
+    assert not report.blind_spots
+
+
+def test_a_failure_or_a_skip_by_pytest_is_no_crash(tmp_path: Path) -> None:
+    path = write(
+        tmp_path,
+        "import pytest\n\n\n" + _JUMPS + "def test_jumps():\n    y = np.zeros(3)\n"
+        "    jumps(np.array([1.0, 4.0, 2.0]), y)\n"
+        "    if y.tolist() != [0, 3, -2]:\n        pytest.fail('wrong')\n\n\n"
+        "def test_later():\n    pytest.skip('not today')\n",
+    )
+    report = check_teeth(path, budget=100)
+    assert {c.name: (c.verdict, c.not_judged) for c in report.claims} == {
+        "test_jumps": ("teeth", ""),
+        "test_later": ("not judged", "it is skipped"),
+    }
+    assert not report.not_tried and not report.blind_spots
+
+
+def test_a_wrong_kernel_a_test_does_not_run_is_not_held_against_it(
+    tmp_path: Path,
+) -> None:
+    path = write(
+        tmp_path,
+        "def half(v):\n    return v / 2\n\n\n"
+        "@kernel\ndef halved(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):\n"
+        "    for i in x.dom:\n        y[i] = half(x[i])\n\n\n"
+        "@kernel\ndef zeros(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):\n"
+        "    for i in x.dom:\n        y[i] = 0 * half(x[i])\n\n\n"
+        "def test_zeros():\n    y = np.ones(3)\n    zeros(np.ones(3), y)\n"
+        "    assert y.tolist() == [0, 0, 0]\n",
+    )
+    report = check_teeth(path, budget=100)
+    (claim,) = report.claims
+    assert claim.verdict == "teeth" and not claim.passed
+    assert {c.owner for c, _why in report.blind_spots} == {"half", "halved"}
+
+
 # {{{ the command
 
 

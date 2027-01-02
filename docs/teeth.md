@@ -75,7 +75,7 @@ def test_jumps():
 With it in the file, the report has the line
 
 ```text
-  teeth       test_jumps              rejected 13 of 13
+  teeth       test_jumps              rejected 8 of 8
 ```
 
 and no blind spot is left.
@@ -85,20 +85,25 @@ and no blind spot is left.
 | Line | What it says |
 | --- | --- |
 | `teeth` | The claim or the test rejected at least one change. |
-| `NO TEETH` | It passed under every change that gives a wrong kernel. |
-| `unclear` | It rejected nothing, and too few changes were tried or compared to say more. |
+| `NO TEETH` | It rejected nothing, and passed under at least one change that gives a wrong kernel. |
+| `unclear` | It rejected nothing. It passed under fewer than three wrong kernels, and other changes were not tried or not decided. |
 | `not judged` | It could not take part. The line gives the reason. |
 | `Loopty's own checks` | What Loopty checks unasked: bounds, order, writes, and each step of a schedule. |
 | `Blind spots` | The changed kernel computes something else, and nothing in the file rejects it. |
 | `Survived, may be equivalent` | Nothing rejects the change, and no drawn input shows a difference. |
 | `Not counted` | The changed file could not be checked, or the changed schedule is a legal one. |
 
-A claim is **rejected** when isl refutes it or a run of the kernel breaks it.
+A claim **rejects** a change when isl refutes the claim under it, or a run of the changed
+kernel breaks it. A test rejects a change when it fails.
+
+Loopty refuses some changed kernels by itself, such as one that reads past the end of an
+array. Those count for `Loopty's own checks` only. Otherwise a test that runs the kernel and
+asserts nothing would seem to have teeth.
 
 Some changes leave the kernel's meaning as it was, and that is no fault of a claim. So
 Loopty runs the kernel and the changed kernel on the same drawn inputs. Only a change that
-shows another result, and that Loopty's own checks let pass, is held against a claim. A change that compiles to the same Python
-program is left out from the start.
+shows another result, and that Loopty's own checks let pass, is held against a claim. A
+change that compiles to the same Python program is left out from the start.
 
 ## What is changed
 
@@ -115,19 +120,22 @@ In a module-level `Schedule(...)`, a step is dropped, a size is changed, or two 
 swapped. Loopty refuses such a schedule or it computes the same values, so an accepted one
 counts against nothing.
 
-Claims, tests and signatures stay as they are. So do kernels in other files.
+Claims, tests and signatures stay as they are. So do kernels in other files. Only
+postconditions and tests are judged: for an `@claim` about a plain function, use
+`lanky check --teeth`.
 
 ## Choose how much to try
 
 - `--budget N` tries at most `N` changes. The default is 24, spread over the kernels and
   the kinds of change. The first line says how many there are.
-- `--seed N` picks another selection. The same seed gives the same report.
+- `--seed N` picks another selection. The same seed picks the same changes.
 - `--strict` exits with 1 when a claim or a test has no teeth. Use it in a test run.
 - `--json OUT` writes the report as data.
 
-A change is given up after 30 seconds. Your file is not written to, and the changed kernels
-do not enter your build cache. The child process runs your file as Python, as
-`loopty check` does.
+A change is given up after 30 seconds, so a slow machine may decide fewer. Your file is not
+written to, and the changed kernels do not enter your build cache. The changed file and its
+tests do run, in a process of their own, so do not try this on a file that deletes or
+overwrites things.
 
 From Python:
 

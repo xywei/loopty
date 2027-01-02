@@ -32,8 +32,8 @@ __all__ = ["Change", "ClaimTeeth", "TeethReport", "check_teeth"]
 
 #: How many changes are tried when nobody says.
 BUDGET = 24
-#: How many changes a claim has to let pass before it is called toothless, where the
-#: budget left out others it is about.
+#: How many changes a claim has to let pass before it is called toothless, where there
+#: are others it is about that gave no answer.
 ENOUGH = 3
 #: How long the checks may take under one change, in seconds.
 SECONDS = 30.0
@@ -51,7 +51,7 @@ class ClaimTeeth:
     undecided: tuple[Change, ...] = ()
     #: Why it was not judged, or the empty string.
     not_judged: str = ""
-    #: Whether changes it is about were left out by the budget.
+    #: Whether changes it is about were left out by the budget, or could not be checked.
     more: bool = False
 
     @property
@@ -66,7 +66,7 @@ class ClaimTeeth:
             return "not judged"
         if self.rejected:
             return "teeth"
-        few = self.more and len(self.passed) < ENOUGH
+        few = (self.more or self.undecided) and len(self.passed) < ENOUGH
         return "NO TEETH" if self.passed and not few else "unclear"
 
 
@@ -139,7 +139,11 @@ class TeethReport:
         out = [f"{name}: {len(self.tried)} of {self.possible} small changes tried"]
         if len(self.tried) < self.possible:
             out[0] += f" (--budget {self.possible} tries all)"
-        rows = [(claim.verdict, claim.name, _tally(claim)) for claim in self.claims]
+        some_left = len(self.tried) < self.possible
+        rows = [
+            (claim.verdict, claim.name, _tally(claim, some_left))
+            for claim in self.claims
+        ]
         counted = len(self.tried) - len(self.accepted) - len(self.not_tried)
         rows.append(
             ("", "Loopty's own checks", f"rejected {len(self.own_checks)} of {counted}")
@@ -175,13 +179,13 @@ class TeethReport:
         return "\n".join(out)
 
 
-def _tally(claim: ClaimTeeth) -> str:
+def _tally(claim: ClaimTeeth, some_left: bool) -> str:
     if claim.not_judged:
         return claim.not_judged
     text = f"rejected {len(claim.rejected)} of {claim.tried}"
     if claim.undecided:
         text += f", no verdict on {len(claim.undecided)}"
-    if claim.verdict == "unclear" and claim.more:
+    if claim.verdict == "unclear" and some_left:
         text += "; a larger --budget tries more"
     return text
 
@@ -232,9 +236,7 @@ def check_teeth(
                 # a step of a schedule changes no value, so no test can see it
                 "tests": []
                 if change.schedule
-                else [
-                    name for name in tests if _may_see(change.owner, leads, name, file)
-                ],
+                else [name for name in tests if change.owner in leads[name]],
             }
             for change in tried
         ],
@@ -244,23 +246,16 @@ def check_teeth(
         raise RuntimeError(
             f"{path.name} could not be checked as it is: {before['import']}"
         )
-    left_out = {
-        change.owner for change in set(every) - set(tried) if not change.schedule
+    answered = {
+        change
+        for change, said in zip(tried, answers, strict=True)
+        if not _unchecked(said, before)
     }
+    left_out = {change.owner for change in set(every) - answered if not change.schedule}
     more = {name for name in file.kernels if left_out & leads[name]} | {
-        name
-        for name in tests
-        if any(_may_see(owner, leads, name, file) for owner in left_out)
+        name for name in tests if left_out & leads[name]
     }
-    return _report(path, seed, every, tried, before, answers, more)
-
-
-def _may_see(owner: str, leads: dict[str, set[str]], test: str, file: Any) -> bool:
-    """Whether a test leads to ``owner``, directly or through a value of the module."""
-    reached = leads[test]
-    return owner in reached or any(
-        owner in leads[name] for name in reached if name in file.values
-    )
+    return _report(path, seed, every, tried, before, answers, more, leads)
 
 
 # {{{ what the answers say
@@ -274,6 +269,7 @@ def _report(
     before: dict[str, Any],
     answers: list[dict[str, Any]],
     more: set[str],
+    leads: dict[str, set[str]],
 ) -> TeethReport:
     excused: dict[str, str] = {}
     lists: dict[str, dict[str, list[Change]]] = {}
@@ -286,11 +282,10 @@ def _report(
             excused[title] = "nothing here decides it without Lean"
     for name, why in before["tests"].items():
         if why:
-            excused[name] = (
-                "it takes arguments"
-                if why == "takes arguments"
-                else "it fails before anything is changed"
-            )
+            excused[name] = {
+                "takes arguments": "it takes arguments",
+                "skipped": "it is skipped",
+            }.get(why, "it fails before anything is changed")
     for name, why in before["unread"].items():
         excused[name] = f"Loopty cannot read the kernel: {why}"
     for title in (*before["unread"], *posts, *before["tests"]):
@@ -300,6 +295,9 @@ def _report(
     for change, said in zip(tried, answers, strict=True):
         if "error" in said:
             not_tried.append((change, said["error"]))
+            continue
+        if why := _newly_unread(said, before):
+            not_tried.append((change, f"Loopty cannot read the kernel: {why}"))
             continue
         refuted = said.get("refused") or any(
             status == "refuted" and before["facts"].get(key, [""])[0] != "refuted"
@@ -312,20 +310,23 @@ def _report(
             for title, name in posts.items()
             if (rows := said["posts"].get(name))
         } | {
-            name: ("rejected" if why else "passed", _worst(compared))
+            name: (
+                "undecided" if why == "skipped" else ("rejected" if why else "passed"),
+                # only kernels the test runs can be wrong for it
+                _worst({k: v for k, v in compared.items() if k in leads[name]}),
+            )
             for name, why in said["tests"].items()
         }
         for title, (outcome, seen) in outcomes.items():
-            # a step of a schedule changes no value, so no claim has to see it
-            if title in excused or change.schedule:
+            # a step of a schedule changes no value, so no claim has to see it, and a
+            # kernel Loopty refuses is to the credit of Loopty's own checks: a test
+            # that only runs the kernel fails there too, on an index past the end
+            if title in excused or change.schedule or refuted:
                 continue
             if outcome == "passed":
                 outcome = _held_against(seen)
             if outcome == "rejected":
                 rejected = True
-            elif refuted:
-                # Loopty refuses this kernel, so no claim has to
-                continue
             if outcome:
                 lists[title][outcome].append(change)
         if refuted:
@@ -349,6 +350,18 @@ def _report(
         accepted=tuple(accepted),
         not_tried=tuple(not_tried),
     )
+
+
+def _newly_unread(said: dict[str, Any], before: dict[str, Any]) -> str:
+    """Why Loopty cannot read a kernel that it could read before the change."""
+    for name, why in said["unread"].items():
+        if name not in before["unread"]:
+            return why
+    return ""
+
+
+def _unchecked(said: dict[str, Any], before: dict[str, Any]) -> bool:
+    return "error" in said or bool(_newly_unread(said, before))
 
 
 def _sort_out(
