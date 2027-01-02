@@ -616,6 +616,17 @@ def test_integers_that_may_wrap_round_are_refused(kind, most: int, body) -> None
     assert f"which {np.dtype(kind).name} does not hold" in unknown(wraps)
 
 
+def test_integers_added_to_a_cell_may_wrap_round_too() -> None:
+    """``y[i] += x[i] + q[i] + q[i]`` adds the two ``int8`` numbers first."""
+    @kernel(within=1.0, bounds={"q": (0, 127), "x": (0, 1)})
+    def adds(q: Arr[Fin[n], np.int8], x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+        for i in y.dom:
+            y[i] = 0.0
+            y[i] += x[i] + q[i] + q[i]
+
+    assert "which int8 does not hold" in unknown(adds)
+
+
 def test_a_sum_of_integers_that_may_wrap_round_is_refused() -> None:
     @kernel(within=1.0, bounds={"q": (0, 100_000)})
     def total(q: Arr[Fin[n], np.int32], s: Arr[Fin[1], Real]):

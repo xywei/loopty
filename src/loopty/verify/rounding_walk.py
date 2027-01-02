@@ -402,9 +402,9 @@ class _Walk:
             parts, steps = [value], 0
             for count, terms in added:
                 steps += count * len(terms)
-                parts += [
-                    _times(self.typed(self.value(each), at), count) for each in terms
-                ]
+                values = [self.value(each) for each in terms]
+                self.wrap(values, terms)
+                parts += [_times(self.typed(each, at), count) for each in values]
             value = self.summed(parts, steps, self.shared(parts).narrower(at))
         value = self.kept(value, at)
         narrow = self.stored_as.get(name)
@@ -591,11 +591,15 @@ class _Walk:
                 "number of the first one, as in 1.0 * k[i]"
             )
 
-    def sum(self, children: Sequence[Any]) -> Moved:
-        parts = [self.value(each) for each in children]
+    def wrap(self, parts: Sequence[Moved], terms: Sequence[Any]) -> None:
+        """Refuse a sum whose integers may wrap round, added to each other first."""
         whole = [each for each in parts if each.whole is not None]
         if len(whole) > 1:
-            self.fits(whole, *_sums(whole), " + ".join(map(_said, children)))
+            self.fits(whole, *_sums(whole), " + ".join(map(_said, terms)))
+
+    def sum(self, children: Sequence[Any]) -> Moved:
+        parts = [self.value(each) for each in children]
+        self.wrap(parts, children)
         # adding an exact zero does not round
         parts = [each for each in parts if each.most or each.off] or parts[:1]
         if len(parts) == 1:
