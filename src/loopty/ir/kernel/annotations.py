@@ -78,9 +78,13 @@ def _annotations(fn: Any) -> dict[str, Any]:
 
 def _is_annotation_token(value: Any) -> bool:
     """Whether a local variable holds an immutable annotation token value."""
+    from typing import Optional as TypingOptional
+    from typing import Union as TypingUnion
+
     from lanky.prelude import FinType, LankyType, SumType
     from lanky.terms import Dim, Var
 
+    from loopty.ir._dim_iter import MultiFin
     from loopty.ir.arr import Ragged, RaggedSpec
     from loopty.ir.domain import Polyhedron, Union, Where
     from loopty.ir.idx import Fin
@@ -89,6 +93,9 @@ def _is_annotation_token(value: Any) -> bool:
 
     tokens = (
         Annotated,
+        TypingOptional,
+        TypingUnion,
+        MultiFin,
         _arr.Arr,
         Fin,
         Where,
@@ -103,6 +110,7 @@ def _is_annotation_token(value: Any) -> bool:
         value,
         (
             ModuleType,
+            MultiFin,
             Var,
             RaggedSpec,
             _specialize.DType,

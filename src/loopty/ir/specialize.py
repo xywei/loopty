@@ -17,8 +17,10 @@ __all__ = [
     "Const",
     "ConstSpec",
     "DType",
+    "OptionalArrConstSpec",
     "active_specialization",
     "extract_const_params",
+    "extract_optional_array_params",
     "extract_type_params",
     "format_specialization",
     "infer_type_bindings",
@@ -175,6 +177,28 @@ class ConstSpec:
 
     def __repr__(self) -> str:
         return f"Const[{self.value_type.__name__}]"
+
+
+@dataclass(frozen=True)
+class OptionalArrConstSpec(ConstSpec):
+    """Compile-time presence spec for ``Optional[Arr[...]]`` / ``Arr[...] | None``."""
+
+    value_type: type = type(None)
+
+    def check(self, value: Any, name: str = "") -> bool:
+        """Normalize presence token: ``None``/``False`` -> False, ``True`` -> True."""
+        if value is None or value is False:
+            return False
+        if value is True:
+            return True
+        at = f" for {name}" if name else ""
+        raise TypeError(
+            f"Optional[Arr[...]] specialization{at} expects None, False "
+            f"(absent), or True (present), got {value!r} ({type(value).__name__})"
+        )
+
+    def __repr__(self) -> str:
+        return "Optional[Arr[...]]"
 
 
 class Const:
@@ -337,6 +361,28 @@ def extract_const_params(
     return out
 
 
+def extract_optional_array_params(
+    fn: Any, raw_annotations: Mapping[str, Any]
+) -> dict[str, tuple[Any, Any]]:
+    """``{name: (ArrSpec, default)}`` for every ``Optional[Arr[...]]`` parameter."""
+    from loopty.ir.arr import ArrSpec
+
+    sig = inspect.signature(fn)
+    out: dict[str, tuple[Any, Any]] = {}
+    for name, param in sig.parameters.items():
+        ann = raw_annotations.get(name)
+        if not (isinstance(ann, ArrSpec) and ann.optional):
+            continue
+        default = param.default
+        if default is not inspect.Parameter.empty and default is not None:
+            raise TypeError(
+                f"Optional array parameter {name!r} default must be None, "
+                f"got {default!r}"
+            )
+        out[name] = (ann, default)
+    return out
+
+
 def _subst_int_expr(expr: Any, int_consts: Mapping[str, int]) -> Any:
     """``expr`` with every ``Const[int]`` name it mentions replaced by its value.
 
@@ -384,9 +430,12 @@ def substitute_annotations(
     raw_annotations: Mapping[str, Any],
     type_bindings: Mapping[DType, Any],
     const_values: Mapping[str, Any],
+    *,
+    optional_arrays: Mapping[str, bool] | None = None,
 ) -> dict[str, Any]:
-    """Resolve ``DType`` and ``Const`` parameters out of ``raw_annotations``."""
-    from loopty.ir.arr import ArrSpec
+    """Resolve ``DType``, ``Const``, ``MultiFin``, and ``Optional[Arr]`` annotations."""
+    from loopty.ir._dim_iter import MultiFin
+    from loopty.ir.arr import ArrSpec, _normalize_axis
 
     int_consts = {
         name: value
@@ -400,20 +449,39 @@ def substitute_annotations(
         if isinstance(ann, DType):
             out[name] = type_bindings.get(ann, ann.default)
         elif isinstance(ann, ArrSpec):
+            if name != "return" and ann.optional:
+                if optional_arrays is not None and name in optional_arrays:
+                    if not optional_arrays[name]:
+                        continue
+                    ann = replace(ann, optional=False)
+                elif name in const_values and const_values[name] is None:
+                    continue
             # The element sort may name a constant too: Arr[Fin[n], Fin[tile_b]].
             new_dtype = (
                 type_bindings.get(ann.dtype, ann.dtype.default)
                 if isinstance(ann.dtype, DType)
                 else _subst_int_expr(ann.dtype, int_consts)
             )
-            new_axes = (
-                tuple(_subst_int_expr(axis, int_consts) for axis in ann.axes)
-                if int_consts
-                else ann.axes
-            )
-            axes_changed = new_axes is not ann.axes and any(
-                a is not b for a, b in zip(new_axes, ann.axes, strict=True)
-            )
+            expanded_axes: list[Any] = []
+            axes_changed = False
+            for axis in ann.axes:
+                if isinstance(axis, MultiFin):
+                    resolved = axis.resolve(int_consts) if int_consts else axis
+                    if not resolved.is_symbolic_dim:
+                        expanded_axes.extend(
+                            _normalize_axis(e) for e in resolved.extents
+                        )
+                        axes_changed = True
+                    else:
+                        expanded_axes.append(resolved)
+                        if resolved is not axis:
+                            axes_changed = True
+                else:
+                    new_ax = _subst_int_expr(axis, int_consts) if int_consts else axis
+                    expanded_axes.append(new_ax)
+                    if new_ax is not axis:
+                        axes_changed = True
+            new_axes = tuple(expanded_axes) if axes_changed else ann.axes
             if new_dtype is not ann.dtype or axes_changed:
                 ann = replace(ann, axes=new_axes, dtype=new_dtype)
             out[name] = ann
@@ -442,6 +510,7 @@ def _dtype_label(value: Any) -> str:
 def format_specialization(
     type_bindings: Mapping[DType, Any],
     const_values: Mapping[str, Any],
+    optional_arrays: Mapping[str, bool] | None = None,
 ) -> tuple[str, str]:
     """Return ``(qualname_label, identifier_suffix)`` for a specialization."""
     parts: list[str] = []
@@ -451,6 +520,8 @@ def format_specialization(
         parts.append(f"{dt.name}={lbl}")
         ident_parts.append(f"{dt.name}_{lbl}")
     for key, val in const_values.items():
+        if optional_arrays and key in optional_arrays:
+            continue
         parts.append(f"{key}={val!r}")
         if isinstance(val, str):
             safe = "".join(ch if ch.isalnum() else "_" for ch in val) or "empty"
@@ -458,6 +529,14 @@ def format_specialization(
         else:
             safe = str(val).replace("-", "neg")
             ident_parts.append(f"{key}_{safe}")
+    if optional_arrays:
+        for key, present in optional_arrays.items():
+            if present:
+                parts.append(f"{key}=present")
+                ident_parts.append(f"{key}_present")
+            else:
+                parts.append(f"{key}=None")
+                ident_parts.append(f"{key}_none")
     return ", ".join(parts), "__".join(ident_parts)
 
 

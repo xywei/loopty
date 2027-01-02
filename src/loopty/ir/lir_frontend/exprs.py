@@ -40,6 +40,8 @@ class _ExprLoweringMixin:
 
     if TYPE_CHECKING:
         ns: dict[str, Any]
+        const_values: dict[str, Any]
+        _present_optional_arrays: frozenset[str]
         vars_scope: dict[str, LIRType]
         bufs_scope: dict[str, _BufMeta]
 
@@ -60,6 +62,133 @@ class _ExprLoweringMixin:
             *,
             extra_out_buf: str | None = None,
         ) -> tuple[LIRExpr | str, ...]: ...
+
+    def _eval_static_const(self, node: ast.AST) -> tuple[bool, Any]:
+        """Evaluate ``node`` at lowering time using ``Const`` / ``Optional[Arr]``."""
+        if not self.const_values and not self._present_optional_arrays:
+            return False, None
+        return self._eval_static_expr(node)
+
+    def _eval_static_expr(self, node: ast.AST) -> tuple[bool, Any]:
+        if isinstance(node, ast.Constant):
+            return True, node.value
+        if isinstance(node, ast.Name):
+            if node.id in self.const_values:
+                return True, self.const_values[node.id]
+            return False, None
+        if isinstance(node, ast.UnaryOp):
+            ok, val = self._eval_static_expr(node.operand)
+            if not ok:
+                return False, None
+            if isinstance(node.op, ast.Not):
+                return True, not val
+            if isinstance(node.op, ast.USub):
+                return True, -val
+            if isinstance(node.op, ast.UAdd):
+                return True, +val
+            return False, None
+        if isinstance(node, ast.BoolOp):
+            if isinstance(node.op, ast.And):
+                all_const = True
+                last: Any = True
+                for v in node.values:
+                    ok, val = self._eval_static_expr(v)
+                    if ok:
+                        if not val:
+                            return True, False
+                        last = val
+                    else:
+                        all_const = False
+                return (True, bool(last)) if all_const else (False, None)
+            if isinstance(node.op, ast.Or):
+                all_const = True
+                last = False
+                for v in node.values:
+                    ok, val = self._eval_static_expr(v)
+                    if ok:
+                        if val:
+                            return True, True
+                        last = val
+                    else:
+                        all_const = False
+                return (True, bool(last)) if all_const else (False, None)
+            return False, None
+        if isinstance(node, ast.BinOp):
+            ok_l, lv = self._eval_static_expr(node.left)
+            ok_r, rv = self._eval_static_expr(node.right)
+            if not (ok_l and ok_r):
+                return False, None
+            if isinstance(node.op, ast.Add):
+                return True, lv + rv
+            if isinstance(node.op, ast.Sub):
+                return True, lv - rv
+            if isinstance(node.op, ast.Mult):
+                return True, lv * rv
+            if isinstance(node.op, ast.FloorDiv) and rv != 0:
+                return True, lv // rv
+            if isinstance(node.op, ast.Mod) and rv != 0:
+                return True, lv % rv
+            return False, None
+        if isinstance(node, ast.Compare):
+            # Support `w is None` / `w is not None` for Optional[Arr[...]] params.
+            if len(node.ops) == 1 and isinstance(node.ops[0], (ast.Is, ast.IsNot)):
+                is_not = isinstance(node.ops[0], ast.IsNot)
+                left_n, right_n = node.left, node.comparators[0]
+                if (
+                    isinstance(left_n, ast.Name)
+                    and isinstance(right_n, ast.Constant)
+                    and right_n.value is None
+                ):
+                    if left_n.id in self._present_optional_arrays:
+                        return True, is_not
+                    if left_n.id in self.const_values:
+                        is_none = self.const_values[left_n.id] is None
+                        return True, (not is_none) if is_not else is_none
+                if (
+                    isinstance(right_n, ast.Name)
+                    and isinstance(left_n, ast.Constant)
+                    and left_n.value is None
+                ):
+                    if right_n.id in self._present_optional_arrays:
+                        return True, is_not
+                    if right_n.id in self.const_values:
+                        is_none = self.const_values[right_n.id] is None
+                        return True, (not is_none) if is_not else is_none
+            ok_l, lv = self._eval_static_expr(node.left)
+            if not ok_l:
+                return False, None
+            cur = lv
+            for op, comp in zip(node.ops, node.comparators, strict=True):
+                ok_r, rv = self._eval_static_expr(comp)
+                if not ok_r:
+                    return False, None
+                if isinstance(op, ast.Is):
+                    res = cur is rv
+                elif isinstance(op, ast.IsNot):
+                    res = cur is not rv
+                elif isinstance(op, ast.Eq):
+                    res = cur == rv
+                elif isinstance(op, ast.NotEq):
+                    res = cur != rv
+                elif isinstance(op, ast.Lt):
+                    res = cur < rv
+                elif isinstance(op, ast.LtE):
+                    res = cur <= rv
+                elif isinstance(op, ast.Gt):
+                    res = cur > rv
+                elif isinstance(op, ast.GtE):
+                    res = cur >= rv
+                elif isinstance(op, ast.In):
+                    res = cur in rv
+                elif isinstance(op, ast.NotIn):
+                    res = cur not in rv
+                else:
+                    return False, None
+                if not res:
+                    return True, False
+                cur = rv
+            return True, True
+        return False, None
 
     # -------------------------------------------------------------------
     # Expression Lowering

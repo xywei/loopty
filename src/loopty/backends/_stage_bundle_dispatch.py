@@ -35,6 +35,7 @@ __all__ = [
     "_apply_target_schedule_to_stage",
     "_compile_non_c_stage_bundle",
     "_normalize_bundle_target",
+    "_resolve_for_params_args",
     "_specialize_stage_item",
 ]
 
@@ -190,7 +191,8 @@ def _specialize_stage_item(
         origin = getattr(origin.kernel, "_origin", None) or origin.kernel
     type_params = tuple(getattr(origin, "type_params", ()) or ())
     const_params = dict(getattr(origin, "const_params", {}) or {})
-    if not type_params and not const_params:
+    opt_params = dict(getattr(origin, "optional_array_params", {}) or {})
+    if not type_params and not const_params and not opt_params:
         return item
 
     type_by_name = {dt.name: dt for dt in type_params}
@@ -202,11 +204,97 @@ def _specialize_stage_item(
             accepted[type_by_name[key]] = val
         elif isinstance(key, str) and key in const_params:
             accepted[key] = val
+        elif isinstance(key, str) and key in opt_params:
+            accepted[key] = val
         elif key == "dtype" and len(type_params) == 1:
             accepted[type_params[0]] = val
     if not accepted:
         return item
     return item.specialize(accepted)
+
+
+def _bundle_type_param_names(bundle: Any) -> tuple[str, ...]:
+    """Collect unique ``DType`` parameter names declared across all stages."""
+    names: list[str] = []
+    seen: set[str] = set()
+    for _explicit_name, raw_item in bundle._raw_items:
+        item = raw_item.kernel if isinstance(raw_item, StageSpec) else raw_item
+        origin = (
+            getattr(item, "_first_source", None)
+            or getattr(item, "_origin", None)
+            or item
+        )
+        if hasattr(origin, "kernel") and not hasattr(origin, "type_params"):
+            origin = getattr(origin.kernel, "_origin", None) or origin.kernel
+        for dt in getattr(origin, "type_params", ()) or ():
+            nm = getattr(dt, "name", None)
+            if isinstance(nm, str) and nm not in seen:
+                seen.add(nm)
+                names.append(nm)
+    return tuple(names)
+
+
+def _resolve_for_params_args(
+    bundle: Any,
+    mapping: Mapping[Any, Any] | None,
+    *,
+    dtype: Any,
+    params: Mapping[str, Any],
+) -> tuple[Any, dict[str, Any]]:
+    """Split flat ``for_params`` bindings into canonical ``(dtype_arg, const_args)``.
+
+    Canonicalizes single-``DType`` bindings (whether passed via ``dtype=...``
+    or by ``DType`` name / object such as ``T=np.float32``) so ``for_params``
+    and ``for_target`` share the exact same LRU cache entries with zero user
+    array retention.
+    """
+    from loopty.ir.specialize import DType
+
+    merged: dict[Any, Any] = {}
+    if mapping is not None:
+        if not hasattr(mapping, "items"):
+            raise TypeError(
+                "for_params() positional argument must be a mapping, "
+                f"got {type(mapping).__name__}"
+            )
+        merged.update(mapping)
+    merged.update(params)
+
+    known_type_names = _bundle_type_param_names(bundle)
+    dtype_map: dict[str, Any] = {}
+    single_dtype: Any = None
+    if dtype is not None:
+        if isinstance(dtype, Mapping):
+            for k, v in dtype.items():
+                k_name = k.name if isinstance(k, DType) else str(k)
+                dtype_map[k_name] = v
+        else:
+            single_dtype = dtype
+
+    const_args: dict[str, Any] = {}
+    for key, val in merged.items():
+        if isinstance(key, DType):
+            dtype_map[key.name] = val
+        elif isinstance(key, str) and key in known_type_names:
+            dtype_map[key] = val
+        else:
+            const_args[str(key)] = val
+
+    # Canonicalize single-DType map to scalar dtype so for_params(T=fp32) and
+    # for_target(dtype=fp32) hit the same LRU cache slot.
+    if dtype_map and single_dtype is None:
+        if len(known_type_names) == 1 and set(dtype_map) == {known_type_names[0]}:
+            eff_dtype: Any = dtype_map[known_type_names[0]]
+        else:
+            eff_dtype = dtype_map
+    elif dtype_map and single_dtype is not None:
+        eff_dtype = dict(dtype_map)
+        if len(known_type_names) == 1:
+            eff_dtype.setdefault(known_type_names[0], single_dtype)
+    else:
+        eff_dtype = single_dtype
+
+    return eff_dtype, const_args
 
 
 def _invoke_schedule_builder(
