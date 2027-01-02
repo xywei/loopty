@@ -498,7 +498,8 @@ class RunVerb:
         return ledger, claims, failures, left_out
 
     def _report(
-        self, args: Any, ledger: Any, claims: _Claims, failures: int, left_out: list[str]
+        self, args: Any, ledger: Any, claims: _Claims, failures: int,
+        left_out: list[str],
     ) -> int:
         from lanky.cli import refutation_lines, report_raised
         from lanky.ledger import Status
