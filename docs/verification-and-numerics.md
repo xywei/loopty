@@ -231,6 +231,6 @@ assert report_data["telemetry"]["calls"] == 1
 assert report_data["source_path"] is not None
 ```
 
-See also [Lean checks](lean-checks.md), [The Lean checker](lean-meaning.md),
+See also [Can your claim fail?](teeth.md), [Lean checks](lean-checks.md), [The Lean checker](lean-meaning.md),
 [Transform contracts](contracts.md), [CPU builds & SIMD](host.md), and
 [AOT libraries & peer backends](aot.md).

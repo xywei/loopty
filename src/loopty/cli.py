@@ -3,7 +3,8 @@
 Verbs:
 - ``loopty run FILE``: imports the file, lowers its kernels through loopy, runs
   them on the requested target, and compares against the native numpy run.
-- ``loopty check FILE``: alias of ``lanky check FILE``.
+- ``loopty check FILE``: alias of ``lanky check FILE``. With ``--teeth``, breaks the
+  file's kernels in small ways and says which of its claims and tests notice.
 - ``loopty migrate FILE``: lifts a legacy Loopy/OpenCL/CUDA/Python/Julia kernel
   into verified Loopty.
 - ``loopty roofline FILE``: offline 3-layer hardware-pipe roofline analysis.
@@ -577,6 +578,32 @@ def build_parser() -> argparse.ArgumentParser:
             flag, nargs="?", const="", default=None, metavar="TEXT", help=help_s
         )
 
+    check_p.add_argument(
+        "--teeth",
+        action="store_true",
+        help=(
+            "break the kernels of the file in small ways instead, and say which "
+            "postconditions and test_* functions notice"
+        ),
+    )
+    check_p.add_argument(
+        "--budget",
+        type=int,
+        metavar="N",
+        help="with --teeth: try at most N changes (default: 24)",
+    )
+    check_p.add_argument(
+        "--seed",
+        type=int,
+        metavar="N",
+        help="with --teeth: which changes the budget picks (default: 0)",
+    )
+    check_p.add_argument(
+        "--strict",
+        action="store_true",
+        help="with --teeth: exit non-zero if a claim or a test rejects no change",
+    )
+
     mig_p = verbs.add_parser(
         "migrate",
         help=(
@@ -923,10 +950,41 @@ def _idiom_hints(path: Path) -> list[str]:
     return [msg for _, msg in findings]
 
 
+def _check_teeth(args: Any) -> int:
+    """``loopty check --teeth``: which claims and tests notice a broken kernel."""
+    import json
+
+    from loopty.verify.teeth import BUDGET, check_teeth
+
+    budget = BUDGET if args.budget is None else args.budget
+    if budget < 1:
+        print("loopty check: --budget is a number of changes, at least 1")
+        return 2
+    if not Path(args.file).is_file():
+        print(f"loopty check: no such file: {args.file}")
+        return 2
+    try:
+        report = check_teeth(args.file, budget=budget, seed=args.seed or 0)
+    except (RuntimeError, SyntaxError) as exc:
+        print(f"loopty check: {exc}")
+        return 1
+    print(report)
+    if args.json_out:
+        text = json.dumps(report.to_dict(), indent=2)
+        Path(args.json_out).write_text(text, encoding="utf-8")
+    return 1 if args.strict and report.toothless else 0
+
+
 def check(args: Any) -> int:
     """Run ``lanky check`` on the file, so that one ledger covers both halves."""
     from lanky.cli import CheckVerb
 
+    if getattr(args, "teeth", False):
+        return _check_teeth(args)
+    for option in ("budget", "seed", "strict"):
+        if getattr(args, option, None) not in (None, False):
+            print(f"loopty check: --{option} goes with --teeth")
+            return 2
     code = CheckVerb().run(
         argparse.Namespace(
             file=args.file,

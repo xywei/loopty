@@ -6,6 +6,15 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`loopty check --teeth FILE`** says which claims would also hold of a wrong kernel (#1108).
+  It makes small changes to the kernels of a file, such as a bound off by one or a term dropped,
+  and runs the checks again under each. A postcondition or a `test_*` function that rejects no
+  wrong kernel has no teeth. A wrong kernel that nothing rejects is listed as a blind spot.
+  `--budget` and `--seed` choose the changes, and `--strict` fails on a claim without teeth.
+  From Python, `loopty.verify.teeth.check_teeth(path)`. See `docs/teeth.md`.
+
 ## [0.22.0] - 2026-12-30
 
 ### Added
