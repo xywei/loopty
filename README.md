@@ -170,11 +170,13 @@ With Loopty from PyPI, check out the tag of your version instead and leave out `
 
 | If you want to | Start here |
 | --- | --- |
-| See the one-page playbook (`Fin.loop`, `StageBundle`, `PrecisionBudget`, `lint_numerics`) | [Cheat sheet](https://xywei.github.io/loopty/cheatsheet.html) |
+| See the one-page playbook (`Fin.loop`, `MultiFin`, `Optional[Arr]`, `StageBundle`, `PrecisionBudget`, `lint_numerics`) | [Cheat sheet](https://xywei.github.io/loopty/cheatsheet.html) |
 | Browse verified numerical methods (`loopty.methods`: Krylov, FFT, Cholesky, ODE, CSR) | [Numerical methods catalogue](https://xywei.github.io/loopty/methods.html) |
-| Ship single-`cc` `StageBundle`s, `DispatchBundle`s, AOT wheels, or `@loopty.foreign` C/Fortran FFI | [AOT libraries, wheels & FFI](https://xywei.github.io/loopty/aot.html) |
+| Ship single-`cc` target-polymorphic `StageBundle`s (`from_specs`/`for_target`/`for_params`), `DispatchBundle`s, AOT wheels, or `@loopty.foreign` C/Fortran FFI | [AOT libraries, wheels & FFI](https://xywei.github.io/loopty/aot.html) |
 | Understand Soundness-by-Construction (`CheckedCallGate`, Lean proofs, `PrecisionBudget`, `lint_numerics`) | [Soundness, precision & numerics](https://xywei.github.io/loopty/verification-and-numerics.html) · [Lean checks](https://xywei.github.io/loopty/lean-checks.html) |
-| Write zero-`noqa` typed kernels with `local(...)` and `Annotated[Arr, ...]` | [Local arrays & static typing](https://xywei.github.io/loopty/typing.html) |
+| Write zero-`noqa` typed kernels with `local(...)`, `Annotated[Arr, ...]`, and `Optional[Arr[...]]` | [Local arrays & static typing](https://xywei.github.io/loopty/typing.html) |
+| Write one 1D/2D/3D kernel with `MultiFin`, `unroll_sum`, and `stencil_offsets` | [Canonical recipes](https://xywei.github.io/loopty/idioms.html) |
+| Attach opt-in compiler hints (`Schedule.with_compiler_hint`) & ABBA quirk benchmarks | [Compiler hints & quirks](https://xywei.github.io/loopty/compiler-hints.html) |
 | Learn what a kernel is, in the browser | [Your first computation](https://xywei.github.io/loopty/first.html) |
 | Build a complete program, step by step | [Steps](https://xywei.github.io/loopty/steps.html) |
 | See what each example prints | [Examples](https://github.com/xywei/loopty/blob/main/examples/README.md) |

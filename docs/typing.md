@@ -162,3 +162,99 @@ alongside `work = local(...)`, `ruff check` still passes with zero `# noqa`
 when dimensions are bound via `dims(...)`, and you can limit pyright
 suppression to `# pyright: reportInvalidTypeForm=false, reportGeneralTypeIssues=false`
 rather than excluding the entire file.
+
+## Nullable array parameters (`Optional[Arr[...]]` and `Arr[...] | None`)
+
+Optional weights, masks, or bias buffers can be expressed directly on one
+`@kernel` using any standard Python optional spelling:
+
+- `w: Optional[Arr[Fin[n], T]] = None`
+- `w: Arr[Fin[n], T] | None = None` (or `None | Arr[Fin[n], T] = None`)
+- `w: Optional[Annotated[Arr, Fin[n], T]] = None` (zero-`noqa` for `ruff`, `basedpyright`, and `mypy`)
+
+```python
+from __future__ import annotations
+
+from typing import Annotated, Optional
+
+import numpy as np
+from loopty import Arr, DType, Fin, Real, Schedule, dims, kernel
+
+(n,) = dims("n")
+T = DType("T", default=Real, kind="floating")
+
+
+@kernel
+def affine_scale(
+    x: Annotated[Arr, Fin[n], T],
+    y: Annotated[Arr, Fin[n], T],
+    w: Optional[Annotated[Arr, Fin[n], T]] = None,
+) -> None:
+    for i in y.dom:
+        if w is not None:
+            y[i] = x[i] * w[i]
+        else:
+            y[i] = x[i] * 2.0
+
+
+# Compile-time dead-branch elimination:
+k_absent = affine_scale.specialize(T=np.float64, w=None)   # same cache slot as w=False
+k_present = affine_scale.specialize(T=np.float64, w=True)
+
+fn_absent = Schedule(k_absent, target="c").compile("c", verify_readback="strict")
+fn_present = Schedule(k_present, target="c").compile("c", verify_readback="strict")
+```
+
+How Loopty lowers and checks nullable arrays (in both polyhedral `@kernel` and
+`@kernel(non_polyhedral=True)` LIR, as well as nested sub-`@kernel` calls):
+
+- **Zero unused pointers or sizes when absent:** `.specialize(w=None)` (or
+  `.specialize(w=False)`) prunes the `w is not None` branch at trace/lowering
+  time and drops `w`—and any size symbol used only by `w`—from the compiled
+  signature (`"w" not in k_absent.term.param_names`), with `0 REFUTED` ISL
+  facts and `verify_readback="strict"`.
+- **Fail-closed at trace time and call time:** An unguarded `w[i]` under
+  `w=None` raises `TraceError` (or a lowering error in LIR) immediately. Calling
+  a `w=None`-compiled function with a real array raises `TypeError`; calling a
+  `w=True`-compiled function with `None` or omitting `w` likewise fails closed.
+  An `Optional[Arr[...]]` parameter without `= None` requires explicit
+  `.specialize(w=...)` before scheduling.
+- **Automatic dispatch:** `Schedule(affine_scale, target="c").compiled()`
+  (`PolymorphicCompiled`) and `StageBundle.for_params(T=np.float64, w=None)`
+  dispatch lazily across `(dtype, presence)` combinations with zero user-array
+  retention.
+
+### Dead-in-`Const`-branch array parameters (`Term.set_aside`)
+
+When an ordinary (non-optional) `Arr` parameter becomes unreachable solely
+because a `Const[bool | int | str]` specialization pruned the only branch that
+touched it, Loopty records the parameter in `term.set_aside` and compiles
+cleanly across `compile`, `compile_c`, `compiled`, and `StageBundle`:
+
+```python
+from loopty import Arr, Const, Fin, Real, Schedule, dims, kernel
+
+n, m = dims("n m")
+
+@kernel
+def weighted_scale(
+    x: Arr[Fin[n], Real],
+    w: Arr[Fin[m], Real],
+    y: Arr[Fin[n], Real],
+    use_weights: Const[int] = 1,
+):
+    for i in y.dom:
+        if use_weights == 1:
+            y[i] = x[i] * w[0]
+        else:
+            y[i] = x[i] * 2.0
+
+s0 = Schedule(weighted_scale, target="c").specialize(use_weights=0)
+assert s0.term.set_aside == ("w",)
+fn0 = s0.compile("c", verify_readback="strict")
+```
+
+Genuinely forgotten array parameters (never referenced on *any* branch of the
+unspecialized kernel) still fail loudly with `LoweringError`. Constant boolean
+expressions such as `(flag == 0) | (i + 1 < y.dom.size)` (and `or` in LIR)
+fold before ISL narrowing so dead disjuncts never pollute bounds proofs.
