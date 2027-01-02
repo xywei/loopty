@@ -543,7 +543,13 @@ def synthesize_safe_lir_kernel(
     require_safe: bool = False,
     extra_funcs: Mapping[str, Any] = (),
 ) -> SynthesizedLIRKernel:
-    """Synthesize a certified guarded ``LIRIf`` kernel and verify its accuracy."""
+    """Synthesize a certified guarded ``LIRIf`` kernel and verify its accuracy.
+
+    ``extra_rules`` are proposals that lanky does not prove, so their kernel always
+    has to pass the accuracy check.
+    """
+    if extra_rules and not verify_accuracy:
+        raise PiecewiseAccuracyError("extra_rules are not proved: keep verify_accuracy")
     if not _IDENT_RE.match(name):
         raise PiecewiseAccuracyError(f"Invalid LIR kernel name: {name!r}")
     lir_dtype = LIRType.from_dtype(dtype)
@@ -665,7 +671,7 @@ def synthesize_safe_lir_kernel(
         except Exception:
             compiled.close()
             raise
-        if synth.is_safe and not verification.passed:
+        if (synth.is_safe or extra_rules) and not verification.passed:
             compiled.close()
             raise PiecewiseAccuracyError(
                 f"Synthesized LIRKernel {name!r} failed numerical accuracy check: "

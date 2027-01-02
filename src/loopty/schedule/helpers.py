@@ -453,6 +453,13 @@ class IllegalCast(TypeError):
         )
 
 
+def refuse_unproved(term: Any) -> None:
+    """Refuse a term that a search proposed and nothing proved."""
+    if unproved := term.__dict__.get("_unproved"):
+        message, fix = unproved
+        raise IllegalCast(message, fix=fix)
+
+
 class UnbuildableSchedule(TypeError):
     """A schedule the checker accepts and the backend cannot generate code for."""
 
