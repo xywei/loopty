@@ -30,7 +30,258 @@ _trace: Any = _lazy_module("loopty.ir.trace", globals(), "_trace")
 
 
 class _KernelExecutionMixin:
-    """Native reference call and argument-preparation methods for ``Kernel``."""
+    """Native reference call, optional-array specialization, and argument helpers."""
+
+    # {{{ optional array specialization & overrides over _Decorated
+
+    @property
+    def optional_array_params(self) -> dict[str, tuple[Any, Any]]:
+        """``{name: (ArrSpec, default)}`` for every ``Optional[Arr[...]]`` parameter."""
+        cached = getattr(self, "_optional_array_params_cache", None)
+        if cached is not None:
+            return dict(cached)
+        origin = getattr(self, "_origin", None)
+        if origin is not None:
+            out = dict(origin.optional_array_params)
+            self._optional_array_params_cache = out
+            return dict(out)
+        if getattr(self, "_is_composition", False):
+            try:
+                raw = self._raw_annotations
+            except Exception:  # noqa: BLE001
+                raw = {}
+        else:
+            raw = self._raw_annotations
+        out = _specialize.extract_optional_array_params(self.fn, raw)
+        self._optional_array_params_cache = out
+        return dict(out)
+
+    @property
+    def _optional_array_bindings(self) -> dict[str, bool]:
+        return dict(getattr(self, "_optional_arrays", None) or {})
+
+    @property
+    def unbound_optional_array_params(self) -> dict[str, tuple[Any, Any]]:
+        """``Optional[Arr[...]]`` parameters not yet specialized to present/absent."""
+        bound = self._optional_array_bindings
+        return {
+            name: entry
+            for name, entry in self.optional_array_params.items()
+            if name not in bound
+        }
+
+    @property
+    def is_generic(self) -> bool:
+        """Whether unbound ``DType``, ``Const``, or ``Optional[Arr]`` params remain."""
+        return bool(
+            self.unbound_type_params
+            or self.unbound_const_params
+            or self.unbound_optional_array_params
+        )
+
+    @property
+    def is_specialized(self) -> bool:
+        """Whether any ``DType``, ``Const``, or ``Optional[Arr]`` binding is active."""
+        return bool(
+            self._type_bindings
+            or self._const_values
+            or self._optional_array_bindings
+        )
+
+    def _effective_optional_arrays(
+        self, *, allow_unbound: bool = False
+    ) -> dict[str, bool]:
+        """Presence map (``True``=present, ``False``=absent) for optional arrays."""
+        opt_params = self.optional_array_params
+        if not opt_params:
+            return {}
+        bound = self._optional_array_bindings
+        out: dict[str, bool] = {}
+        for name, (_spec, default) in opt_params.items():
+            if name in bound:
+                out[name] = bool(bound[name])
+            elif default is None:
+                out[name] = False
+            elif allow_unbound:
+                continue
+            else:
+                raise _trace.TraceError(
+                    f"{self.qualname}: optional array parameter {name} has no "
+                    f"default; bind it with .specialize({name}=None) or "
+                    f".specialize({name}=True)"
+                )
+        return out
+
+    @property
+    def annotations(self) -> dict[str, Any]:
+        """Annotations specialized for ``DType``, ``Const``, and ``Optional[Arr]``."""
+        from loopty.ir.kernel.annotations import _apply_precision_overrides
+
+        raw = self._raw_annotations
+        type_bindings = getattr(self, "_type_bindings", {})
+        const_values = self._effective_const_values_for_annotations()
+        opt_arrays = self._effective_optional_arrays(allow_unbound=True)
+        out = _specialize.substitute_annotations(
+            raw,
+            type_bindings,
+            const_values,
+            optional_arrays=opt_arrays or None,
+        )
+        precision_overrides = getattr(self, "_precision_overrides", None)
+        if precision_overrides:
+            out = _apply_precision_overrides(out, precision_overrides, self.qualname)
+        return out
+
+    def specialize(
+        self, mapping: Mapping[Any, Any] | None = None, /, **bindings: Any
+    ) -> Any:
+        """Return a cached kernel specialized on ``DType``/``Const``/``Optional``."""
+        origin = self._origin if self._origin is not None else self
+        opt_params = origin.optional_array_params
+        if not opt_params:
+            return super().specialize(mapping, **bindings)  # type: ignore[misc]
+
+        combined: list[tuple[Any, Any]] = []
+        if mapping is not None:
+            if not hasattr(mapping, "items"):
+                raise TypeError(
+                    "specialize() positional argument must be a mapping, "
+                    f"got {type(mapping).__name__}"
+                )
+            combined.extend(mapping.items())
+        combined.extend(bindings.items())
+        if not combined:
+            return self
+
+        by_name: dict[str, DType] = {dt.name: dt for dt in origin.type_params}
+        consts = origin.const_params
+        merged_types = dict(self._type_bindings)
+        merged_consts = {
+            k: v for k, v in self._const_values.items() if k in consts
+        }
+        merged_opt = dict(self._optional_array_bindings)
+        opt_spec = _specialize.OptionalArrConstSpec()
+
+        for key, value in combined:
+            if isinstance(key, _specialize.DType):
+                dt = by_name.get(key.name)
+                if dt is None or dt != key:
+                    known = ", ".join(
+                        [*(d.name for d in origin.type_params), *consts, *opt_params]
+                    ) or "none"
+                    raise TypeError(
+                        f"{origin.qualname} has no DType parameter {key!r}; "
+                        f"specializable parameters are: {known}"
+                    )
+                merged_types[dt] = dt.check(value)
+            elif isinstance(key, str):
+                if key in by_name:
+                    dt = by_name[key]
+                    merged_types[dt] = dt.check(value)
+                elif key in consts:
+                    spec, _default = consts[key]
+                    merged_consts[key] = spec.check(value, key)
+                elif key in opt_params:
+                    merged_opt[key] = opt_spec.check(value, key)
+                else:
+                    known = ", ".join(
+                        [*(d.name for d in origin.type_params), *consts, *opt_params]
+                    ) or "none"
+                    raise TypeError(
+                        f"{origin.qualname} has no DType, Const, or Optional[Arr] "
+                        f"parameter {key!r}; specializable parameters are: {known}"
+                    )
+            else:
+                raise TypeError(
+                    f"specialize() keys must be DType or str, got {key!r}"
+                )
+
+        current_real_consts = {
+            k: v for k, v in self._const_values.items() if k in consts
+        }
+        if (
+            merged_types == self._type_bindings
+            and merged_consts == current_real_consts
+            and merged_opt == self._optional_array_bindings
+        ):
+            return self
+
+        ordered_types = {
+            dt: merged_types[dt] for dt in origin.type_params if dt in merged_types
+        }
+        ordered_consts = {
+            name: merged_consts[name] for name in consts if name in merged_consts
+        }
+        ordered_opt = {
+            name: merged_opt[name] for name in opt_params if name in merged_opt
+        }
+        prec_overrides = getattr(self, "_precision_overrides", None) or {}
+        accum_dtype = getattr(self, "_accum_dtype", None)
+        cache_key = (
+            tuple(ordered_types.items()),
+            tuple(ordered_consts.items()),
+            tuple(sorted(prec_overrides.items())),
+            accum_dtype,
+            tuple(ordered_opt.items()),
+        )
+        cached = origin._specializations.get(cache_key)
+        if cached is not None:
+            return cached
+
+        absent_consts = {
+            name: None for name, present in ordered_opt.items() if not present
+        }
+        specialized = type(self)(
+            origin.fn,
+            uses=origin.uses,
+            non_polyhedral=origin.non_polyhedral,
+            _origin=origin,
+            _type_bindings=ordered_types,
+            _const_values={**ordered_consts, **absent_consts},
+            _precision_overrides=prec_overrides or None,
+            _accum_dtype=accum_dtype,
+            _warn=False,
+        )
+        specialized._optional_arrays = ordered_opt
+        if absent_consts:
+            specialized._const_params_cache = {
+                **consts,
+                **{k: (opt_spec, None) for k in absent_consts},
+            }
+        else:
+            specialized._const_params_cache = dict(consts)
+
+        # Format clean qualname and unique C symbol name including optional arrays.
+        label_parts: list[str] = []
+        suffix_parts: list[str] = []
+        lbl, sfx = _specialize.format_specialization(
+            ordered_types, ordered_consts, ordered_opt
+        )
+        if lbl:
+            label_parts.append(lbl)
+        if sfx:
+            suffix_parts.append(sfx)
+        if prec_overrides:
+            for k, v in sorted(prec_overrides.items()):
+                vname = _specialize._dtype_label(v)
+                if k == "*":
+                    label_parts.append(f"precision={vname}")
+                    suffix_parts.append(vname)
+                else:
+                    label_parts.append(f"{k}={vname}")
+                    suffix_parts.append(f"{k}_{vname}")
+        if accum_dtype is not None:
+            aname = _specialize._dtype_label(accum_dtype)
+            label_parts.append(f"accum={aname}")
+            suffix_parts.append(f"{aname}acc")
+        if suffix_parts:
+            specialized.__name__ = f"{origin._base_name}__{'__'.join(suffix_parts)}"
+            specialized.qualname = f"{origin.qualname}[{', '.join(label_parts)}]"
+
+        origin._specializations[cache_key] = specialized
+        return specialized
+
+    # }}}
 
     # {{{ running
 
@@ -55,7 +306,7 @@ class _KernelExecutionMixin:
     def _bound(self, args: tuple, kwargs: dict) -> dict[str, Any]:
         """The non-``Const`` arguments of one call, by parameter name."""
         consts = self.const_params
-        if not consts:
+        if not consts and not self.optional_array_params:
             sig = inspect.signature(self.fn)
             names = [
                 p.name
@@ -78,6 +329,8 @@ class _KernelExecutionMixin:
         """Bind ``(args, kwargs)`` via signature, splitting runtime vs ``Const``."""
         sig = inspect.signature(self.fn)
         consts = self.const_params
+        opt_params = self.optional_array_params
+        opt_bindings = self._optional_array_bindings
         pos_names = [
             p.name
             for p in sig.parameters.values()
@@ -87,8 +340,8 @@ class _KernelExecutionMixin:
                 inspect.Parameter.POSITIONAL_OR_KEYWORD,
             )
         ]
-        # On a specialized kernel with positional Const params, callers may omit
-        # already-bound positional Const params.
+        # On a specialized kernel with positional Const or absent-optional params,
+        # callers may omit already-bound positional Const / absent-optional params.
         non_const_pos = [name for name in pos_names if name not in consts]
         if (
             self._const_values
@@ -103,7 +356,28 @@ class _KernelExecutionMixin:
         runtime: dict[str, Any] = {}
         const_bound: dict[str, Any] = {}
         for name, value in bound.items():
-            if name in consts:
+            if name in opt_params:
+                if name in opt_bindings:
+                    if not opt_bindings[name]:
+                        if value is not None:
+                            raise TypeError(
+                                f"{self.qualname}: optional array parameter {name} "
+                                f"is specialized to None, got {type(value).__name__}"
+                            )
+                        const_bound[name] = None
+                    else:
+                        if value is None:
+                            raise TypeError(
+                                f"{self.qualname}: optional array parameter {name} "
+                                "is specialized as present, got None"
+                            )
+                        runtime[name] = value
+                else:
+                    if value is None:
+                        const_bound[name] = None
+                    else:
+                        runtime[name] = value
+            elif name in consts:
                 spec, _default = consts[name]
                 checked = spec.check(value, name)
                 if name in self._const_values and self._const_values[name] != checked:
@@ -133,12 +407,18 @@ class _KernelExecutionMixin:
                 active_types, active_consts = _specialize.active_specialization()
                 spec_types: dict[DType, Any] = {}
                 spec_consts: dict[str, Any] = {}
-                if self.const_params:
+                if self.const_params or self.optional_array_params:
                     runtime, passed_consts = self._split_call_args(args, kwargs)
                     spec_consts.update(passed_consts)
                     for cname in self.unbound_const_params:
                         if cname not in spec_consts and cname in active_consts:
                             spec_consts[cname] = active_consts[cname]
+                    unbound_opts = self.unbound_optional_array_params
+                    for oname, (_ospec, odef) in unbound_opts.items():
+                        if oname in runtime:
+                            spec_consts[oname] = True
+                        elif oname in spec_consts or odef is None:
+                            spec_consts[oname] = None
                     call_args = ()
                     call_kwargs = runtime
                 for dt in self.unbound_type_params:
@@ -153,7 +433,7 @@ class _KernelExecutionMixin:
                             spec_types[dt] = matched
                 if spec_types or spec_consts:
                     target = self.specialize(spec_types, **spec_consts)
-            elif self.const_params:
+            elif self.const_params or self.optional_array_params:
                 runtime, _passed = self._split_call_args(args, kwargs)
                 call_args = ()
                 call_kwargs = runtime
@@ -232,6 +512,18 @@ class _KernelExecutionMixin:
                     raise TypeError(
                         f"{self.qualname} requires Const argument {cname}"
                     )
+            for oname, (_ospec, odef) in self.unbound_optional_array_params.items():
+                if oname in runtime:
+                    const_bindings[oname] = True
+                elif oname in passed_consts:
+                    const_bindings[oname] = None
+                elif odef is None:
+                    const_bindings[oname] = None
+                else:
+                    raise TypeError(
+                        f"{self.qualname} requires optional array argument {oname} "
+                        "(pass an array or None)"
+                    )
             type_bindings = _specialize.infer_type_bindings(
                 self.unbound_type_params,
                 self._param_dtypes,
@@ -283,12 +575,19 @@ class _KernelExecutionMixin:
                     and _is_refinable_sort(sort := getattr(ann, "dtype", ann))
                     and not _specialize.is_complex_sort(sort)
                 }
+                opt_b = self._optional_array_bindings
                 if any(
                     _specialize.is_complex_sort(getattr(ann, "dtype", ann))
                     for ann in every.values()
                 ):
-                    return self.refine_precision(refined)(*args, **kwargs)
-                return self.refine_precision(chosen_dt)(*args, **kwargs)
+                    ref_k = self.refine_precision(refined)
+                    if opt_b:
+                        ref_k = ref_k.specialize(opt_b)
+                    return ref_k(*args, **kwargs)
+                ref_k = self.refine_precision(chosen_dt)
+                if opt_b:
+                    ref_k = ref_k.specialize(opt_b)
+                return ref_k(*args, **kwargs)
         filled = None
         if self.returns is not None:
             name = _trace.result_name(self.arg_types)
@@ -405,9 +704,12 @@ class _KernelExecutionMixin:
         """The native run of the body: the contract, the copies, the call."""
         kwargs, extra_sizes = self._extract_extra_size_kwargs(kwargs)
         kwargs = self._with_scratch(args, kwargs, extra_sizes)
-        if self.const_params:
+        if self.const_params or self.optional_array_params:
             bound, passed_consts = self._split_call_args(args, kwargs)
             const_vals = {**self._effective_const_values(), **passed_consts}
+            for oname, is_present in self._effective_optional_arrays().items():
+                if not is_present:
+                    const_vals[oname] = None
         else:
             bound = self._bound(args, kwargs)
             const_vals = {}
@@ -473,7 +775,7 @@ class _KernelExecutionMixin:
         declared = self._over_declared_domains(bound, stored)
         written = self._written_parameters() if declared else set()
         copies = {**stored, **declared, **self._scalar_copies(bound)}
-        if self.const_params:
+        if self.const_params or self.optional_array_params:
             sig = inspect.signature(self.fn)
             prepared: dict[str, Any] = {}
             for pname in sig.parameters:

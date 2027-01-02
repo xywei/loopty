@@ -93,6 +93,16 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
         if callable(eff_const_fn):
             self.const_values = dict(eff_const_fn())
             self.ns.update(self.const_values)
+        present_opts: set[str] = set()
+        eff_opt_fn = getattr(kernel_obj, "_effective_optional_arrays", None)
+        if callable(eff_opt_fn):
+            for oname, is_present in eff_opt_fn().items():
+                if is_present:
+                    present_opts.add(oname)
+                else:
+                    self.const_values[oname] = None
+                    self.ns[oname] = None
+        self._present_optional_arrays: frozenset[str] = frozenset(present_opts)
         self.type_bindings: dict[str, Any] = {}
         raw_tb = getattr(kernel_obj, "_type_bindings", None)
         if isinstance(raw_tb, Mapping):
@@ -132,105 +142,6 @@ class _ASTToLIRLowerer(_ExprLoweringMixin, _CallLoweringMixin):
                 and cand not in self.scalar_allocs
             ):
                 return cand
-
-    def _eval_static_const(self, node: ast.AST) -> tuple[bool, Any]:
-        """Evaluate ``node`` at lowering time if it uses only ``Const`` values."""
-        if not self.const_values:
-            return False, None
-        return self._eval_static_expr(node)
-
-    def _eval_static_expr(self, node: ast.AST) -> tuple[bool, Any]:
-        if isinstance(node, ast.Constant):
-            return True, node.value
-        if isinstance(node, ast.Name):
-            if node.id in self.const_values:
-                return True, self.const_values[node.id]
-            return False, None
-        if isinstance(node, ast.UnaryOp):
-            ok, val = self._eval_static_expr(node.operand)
-            if not ok:
-                return False, None
-            if isinstance(node.op, ast.Not):
-                return True, not val
-            if isinstance(node.op, ast.USub):
-                return True, -val
-            if isinstance(node.op, ast.UAdd):
-                return True, +val
-            return False, None
-        if isinstance(node, ast.BoolOp):
-            if isinstance(node.op, ast.And):
-                all_const = True
-                last: Any = True
-                for v in node.values:
-                    ok, val = self._eval_static_expr(v)
-                    if ok:
-                        if not val:
-                            return True, False
-                        last = val
-                    else:
-                        all_const = False
-                return (True, bool(last)) if all_const else (False, None)
-            if isinstance(node.op, ast.Or):
-                all_const = True
-                last = False
-                for v in node.values:
-                    ok, val = self._eval_static_expr(v)
-                    if ok:
-                        if val:
-                            return True, True
-                        last = val
-                    else:
-                        all_const = False
-                return (True, bool(last)) if all_const else (False, None)
-            return False, None
-        if isinstance(node, ast.BinOp):
-            ok_l, lv = self._eval_static_expr(node.left)
-            ok_r, rv = self._eval_static_expr(node.right)
-            if not (ok_l and ok_r):
-                return False, None
-            if isinstance(node.op, ast.Add):
-                return True, lv + rv
-            if isinstance(node.op, ast.Sub):
-                return True, lv - rv
-            if isinstance(node.op, ast.Mult):
-                return True, lv * rv
-            if isinstance(node.op, ast.FloorDiv) and rv != 0:
-                return True, lv // rv
-            if isinstance(node.op, ast.Mod) and rv != 0:
-                return True, lv % rv
-            return False, None
-        if isinstance(node, ast.Compare):
-            ok_l, lv = self._eval_static_expr(node.left)
-            if not ok_l:
-                return False, None
-            cur = lv
-            for op, comp in zip(node.ops, node.comparators, strict=True):
-                ok_r, rv = self._eval_static_expr(comp)
-                if not ok_r:
-                    return False, None
-                if isinstance(op, ast.Eq):
-                    res = cur == rv
-                elif isinstance(op, ast.NotEq):
-                    res = cur != rv
-                elif isinstance(op, ast.Lt):
-                    res = cur < rv
-                elif isinstance(op, ast.LtE):
-                    res = cur <= rv
-                elif isinstance(op, ast.Gt):
-                    res = cur > rv
-                elif isinstance(op, ast.GtE):
-                    res = cur >= rv
-                elif isinstance(op, ast.In):
-                    res = cur in rv
-                elif isinstance(op, ast.NotIn):
-                    res = cur not in rv
-                else:
-                    return False, None
-                if not res:
-                    return True, False
-                cur = rv
-            return True, True
-        return False, None
 
     def _collect_mutated_buffers(
         self, stmts: Sequence[ast.stmt]

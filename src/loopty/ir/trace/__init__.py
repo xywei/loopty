@@ -349,10 +349,22 @@ def trace(
     post_annotation = types.pop("return", None)
     returns = returned_sort(post_annotation)
     consts = dict(const_values or {})
+    # Optional arrays specialized as absent (None) are passed as Python None
+    # during tracing so `if w is not None:` dead-branch eliminates cleanly
+    # and unguarded `w[i]` raises TraceError immediately.
+    absent_opt_arrays: set[str] = set()
+    eff_opt_fn = getattr(kernel, "_effective_optional_arrays", None)
+    if callable(eff_opt_fn):
+        for oname, is_present in eff_opt_fn().items():
+            if not is_present:
+                absent_opt_arrays.add(oname)
+                types.pop(oname, None)
+                consts[oname] = None
     # Strip any ConstSpec annotations if trace() received raw annotations
     sig = inspect.signature(function)
     for pname, sparam in sig.parameters.items():
-        if isinstance(types.get(pname), ConstSpec):
+        ann_p = types.get(pname)
+        if isinstance(ann_p, ConstSpec):
             spec = types.pop(pname)
             if pname not in consts:
                 if sparam.default is inspect.Parameter.empty:
@@ -361,6 +373,18 @@ def trace(
                         f"specialize it with .specialize({pname}=...)"
                     )
                 consts[pname] = spec.check(sparam.default, pname)
+        elif (
+            isinstance(ann_p, ArrSpec)
+            and ann_p.optional
+            and pname not in absent_opt_arrays
+        ):
+            if pname in consts and consts[pname] is None:
+                absent_opt_arrays.add(pname)
+                types.pop(pname, None)
+            elif sparam.default is None and pname not in consts:
+                absent_opt_arrays.add(pname)
+                types.pop(pname, None)
+                consts[pname] = None
     body_specs = dict(getattr(kernel, "body_annotations", None) or {})
     all_specs = {**types, **body_specs}
     explicit_offsets = explicit_ragged_offsets(all_specs)
@@ -489,7 +513,14 @@ def trace(
         with _untraced(), _writing_differences(), _answering_branches(), body_ctx:
             tracer.root = sys._getframe()
             _run_every_path(
-                tracer, name, exec_fn, arguments, result, post_annotation, kwarguments
+                tracer,
+                name,
+                exec_fn,
+                arguments,
+                result,
+                post_annotation,
+                kwarguments,
+                absent_opt_arrays=absent_opt_arrays,
             )
             stmts, calls = tracer.joined()
     except SymbolicBoolError as exc:
@@ -657,6 +688,8 @@ def _run_every_path(
     result: SymArr | None,
     annotation: Any,
     kwarguments: Mapping[str, Any] = (),
+    *,
+    absent_opt_arrays: frozenset[str] | set[str] = (),
 ) -> None:
     """Run the body once per path through its branches."""
     pending: list[list[bool]] = [[]]
@@ -712,6 +745,18 @@ def _run_every_path(
             refusal = TraceError(f"{inner} (on the branch where {path})")
             refusal.branch = path
             raise refusal from inner
+        except TypeError as exc:
+            if absent_opt_arrays and "NoneType" in str(exc):
+                names_str = ", ".join(sorted(absent_opt_arrays))
+                raise TraceError(
+                    f"{name}: accessed optional array ({names_str}) specialized "
+                    "to None without guarding with 'if <param> is not None:' "
+                    f"({exc})"
+                ) from exc
+            path = tracer.path_text()
+            if not path or _numbers_message(exc) is not None:
+                raise
+            raise TraceError(_branch_message(name, exc, path)) from exc
         except Exception as exc:
             path = tracer.path_text()
             if not path or _numbers_message(exc) is not None:

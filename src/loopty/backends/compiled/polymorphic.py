@@ -288,6 +288,7 @@ class PolymorphicCompiled:
         source = self._source
         unbound_consts = source.unbound_const_params
         unbound_types = source.unbound_type_params
+        unbound_opt = getattr(source, "unbound_optional_array_params", {}) or {}
 
         call_args = dict(arguments)
         const_vals: dict[str, Any] = {}
@@ -299,6 +300,21 @@ class PolymorphicCompiled:
             else:
                 raise TypeError(
                     f"{source.qualname} requires Const argument {cname}"
+                )
+        for oname, (_ospec, odef) in unbound_opt.items():
+            if oname in call_args:
+                val = call_args[oname]
+                if val is None:
+                    call_args.pop(oname)
+                    const_vals[oname] = None
+                else:
+                    const_vals[oname] = True
+            elif odef is None:
+                const_vals[oname] = None
+            else:
+                raise TypeError(
+                    f"{source.qualname} requires optional array argument {oname} "
+                    "(pass an array or None)"
                 )
 
         param_dtypes = source._param_dtypes
