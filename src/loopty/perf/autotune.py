@@ -466,6 +466,46 @@ def _default_kernel_builder(
     return _build
 
 
+def _of_the_baseline(
+    builder: Callable[[dict[str, Any]], Any], baseline: Any
+) -> Callable[[dict[str, Any]], Any]:
+    """``builder``, refused where what would run is another kernel than ``baseline``.
+
+    A builder may return a launch plan next to its schedule. The plan is what gets
+    compiled, so both are compared.
+    """
+    from loopty.schedule import IllegalCast
+    from loopty.schedule.guards import _same_kernel_family
+
+    def scheduled(item: Any) -> Any:
+        return item if hasattr(item, "term") else getattr(item, "schedule", item)
+
+    def name_of(item: Any) -> str:
+        return getattr(getattr(item, "term", None), "name", type(item).__name__)
+
+    base = scheduled(baseline)
+    source = getattr(base, "_first_source", None)
+
+    def _build(cfg: dict[str, Any]) -> Any:
+        built = builder(cfg)
+        pair = built if isinstance(built, tuple) and len(built) == 2 else (built, None)
+        for sched in (scheduled(item) for item in pair if item is not None):
+            if source is not None and getattr(sched, "_first_source", None) is source:
+                continue
+            if _same_kernel_family(base, sched):
+                continue
+            raise IllegalCast(
+                f"{cfg} would run {name_of(sched)}, which could not be shown to be "
+                f"the kernel of the baseline, {name_of(base)}",
+                fix="Build every candidate from the baseline's kernel, or pass "
+                "verify_parity=True to accept another kernel that computes the "
+                "same outputs on these inputs.",
+            )
+        return built
+
+    return _build
+
+
 def _static_rank_score(
     sched: Any, target: str, *, flops: float | None = None
 ) -> tuple[bool, float, str]:
@@ -976,7 +1016,14 @@ def autotune(
     atol: float = 1e-5,
     cache_dir: Path | str | None = None,
 ) -> AutotuneResult:
-    """Verified, cost-model-pruned autotuning over ``space``."""
+    """Verified, cost-model-pruned autotuning over ``space``.
+
+    The space, the ranking and the measurements only choose among schedules that
+    the checker accepted. A builder that returns a schedule of another kernel than
+    ``baseline_schedule`` is refused, unless ``verify_parity=True`` compares the
+    outputs on ``inputs`` instead, which is a test and no proof. Without a
+    baseline, the builder is what says which kernel is meant.
+    """
     from loopty.perf.cost_model import PerformanceWarning
     from loopty.schedule import IllegalCast, Schedule, UnbuildableSchedule
 
@@ -989,6 +1036,8 @@ def autotune(
         if is_kernel
         else kernel_or_builder
     )
+    if baseline_schedule is not None and not verify_parity:
+        builder = _of_the_baseline(builder, baseline_schedule)
     dev = (
         device_profile
         if device_profile is not None

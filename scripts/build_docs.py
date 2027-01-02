@@ -123,6 +123,7 @@ GROUPS = {
         "laws": "Order laws",
     },
     "Evidence & search": {
+        "trust": "What you can rely on",
         "verification-and-numerics": "Soundness, precision & numerics",
         "teeth": "Can your claim fail?",
         "lean-checks": "Lean checks",

@@ -19,6 +19,7 @@ from loopty.ir.handles import (
 from loopty.schedule.helpers import (
     _HOST_TAGS,
     _dim_names,
+    refuse_unproved,
 )
 from loopty.schedule.private_axes import (
     _collapse_private_hw_axes as _collapse_private_hw_axes,
@@ -368,11 +369,13 @@ def definition_of(obj: Any, term: Term) -> dict[str, Any]:
 def _term_of(obj: Any) -> Term:
     """The term of a kernel, a schedule, or a term."""
     if isinstance(obj, _term_mod.Term):
+        refuse_unproved(obj)
         return obj
     term = getattr(obj, "term", None)
     if term is None and hasattr(obj, "trace"):
         term = obj.trace()
     if isinstance(term, _term_mod.Term):
+        refuse_unproved(term)
         return term
     raise TypeError(f"{obj!r} is not a kernel and has no term to schedule")
 
