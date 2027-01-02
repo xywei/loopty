@@ -7,6 +7,8 @@ was, so that the ids of the file's facts, which hold their line, stay the same.
 from __future__ import annotations
 
 import ast
+import dis
+import functools
 import random
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
@@ -209,15 +211,19 @@ def choose(changes: list[Change], budget: int, seed: int) -> list[Change]:
     return [changes[index] for index in sorted(taken)]
 
 
+@functools.lru_cache(maxsize=4096)
 def _program(code: CodeType) -> tuple:
-    """The instructions of a code object and of those in it, wherever they stand."""
-    constants = tuple(
-        _program(value)
-        if isinstance(value, CodeType)
-        else (type(value).__name__, repr(value))
-        for value in code.co_consts
+    """The instructions of a code object and of those in it, wherever they stand.
+
+    Each argument is read as the value it stands for. The table of constants is not
+    compared: Python 3.14 leaves constants there that no instruction uses.
+    """
+    return tuple(
+        (step.opname, _program(step.argval))
+        if isinstance(step.argval, CodeType)
+        else (step.opname, step.argrepr, type(step.argval).__name__, repr(step.argval))
+        for step in dis.get_instructions(code)
     )
-    return (code.co_code, code.co_names, code.co_varnames, code.co_freevars, constants)
 
 
 class _Text:
