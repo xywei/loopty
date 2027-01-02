@@ -442,6 +442,12 @@ class Pipeline(_PipelineAnalysisMixin):
 
         return pipeline_assumptions(self, entry)
 
+    def _what_calls_cover(self) -> tuple[bool, bool]:
+        """Whether a check of a call sees all values and all overlaps of the stages."""
+        from loopty.pipeline.call_checks import passed_twice, reads_every_value
+
+        return reads_every_value(self), not any(passed_twice(self))
+
     def compile_wasm(
         self,
         *,

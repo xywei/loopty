@@ -337,16 +337,15 @@ def _wasm(module: Any) -> _Build:
 
 def _of_stages(pipeline: Any, checked: bool, who: str) -> Checks:
     """What ``who`` checks of the stages of a pipeline."""
-    from loopty.pipeline.call_checks import passed_twice, reads_every_value
-
     if not checked:
         return Checks(arguments=who)
+    every_value, apart = pipeline._what_calls_cover()
     return Checks(
         requires=who,
         assumes=who,
         arguments=who,
-        values=who if reads_every_value(pipeline) else NOBODY,
-        overlap=NOBODY if any(passed_twice(pipeline)) else who,
+        values=who if every_value else NOBODY,
+        overlap=who if apart else NOBODY,
     )
 
 
