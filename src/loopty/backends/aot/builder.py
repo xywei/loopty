@@ -52,6 +52,7 @@ def _verdict_beside(
     out_dir: Path,
     *,
     wanted: bool,
+    main: str | None = None,
 ) -> tuple[Any, Path | None]:
     """Write ``NAME.verdict.json`` next to the files of a build, where wanted."""
     from loopty.backends.verdict.gather import of_library, write_beside
@@ -65,7 +66,7 @@ def _verdict_beside(
         item.evidence.name for item in prepared if item.bounds_checker is not None
     }
     return write_beside(
-        lambda: of_library(specs, manifest, looked_at),
+        lambda: of_library(specs, manifest, looked_at, main),
         out_dir,
         manifest.name,
     )
@@ -823,7 +824,7 @@ def build_binary(
         )
 
     found, verdict_path = _verdict_beside(
-        specs, prepared, manifest, out_dir, wanted=verdict
+        specs, prepared, manifest, out_dir, wanted=verdict, main=driver_source
     )
     return AOTBuildArtifact(
         name=raw_name,

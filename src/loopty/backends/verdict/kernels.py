@@ -17,7 +17,7 @@ from loopty.backends.verdict.record import (
     canonical,
 )
 
-__all__ = ["Checks", "Parts", "described", "plain_text"]
+__all__ = ["Checks", "Parts", "described", "plain_flag", "plain_text"]
 
 
 @dataclass(frozen=True)
@@ -159,6 +159,13 @@ def plain_text(text: Any) -> str:
     said = _ADDRESS.sub("", said)
     said = _FOLDERS.sub(lambda found: re.split(r"[/\\]", found[0])[-1], said)
     return " ".join(said.split())
+
+
+def plain_flag(flag: Any) -> str:
+    """A flag of a compiler without the folder it names: ``-I/home/me/inc``."""
+    begin = re.match(r"-[A-Za-z]+(?=[/\\])", str(flag))
+    at = begin.end() if begin else 0
+    return str(flag)[:at] + plain_text(str(flag)[at:])
 
 
 class _NoDigest(Exception):
@@ -552,7 +559,8 @@ def _calls(parts: Parts) -> list[dict[str, Any]]:
             if call.spec.external_module_sha256:
                 entry["sha256"] = call.spec.external_module_sha256
             out[entry["name"]] = entry
-    for name in names - _INLINE:
+    # A @library function may have the name of one of these.
+    for name in names - (_INLINE - set(_REGISTRY)):
         known = _REGISTRY.get(name)
         if known is None:
             out.setdefault(name, {"name": name, "kind": "math function"})

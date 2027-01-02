@@ -140,6 +140,8 @@ def read(path: str | Path) -> Verdict:
         outputs=whole.get("outputs") or {},
     )
     wrong = _malformed(found.content)
+    if not (isinstance(found.places, dict) and isinstance(found.outputs, dict)):
+        wrong = wrong or "'places' and 'outputs' are not both lists of names"
     if wrong:
         raise VerdictError(f"{path} is not a whole verdict: {wrong}")
     if found.digest != whole.get("digest"):
@@ -161,6 +163,8 @@ def _malformed(content: Any) -> str:
     for kernel in content["kernels"]:
         if not isinstance(kernel, dict) or not isinstance(kernel.get("name"), str):
             return "a kernel has no name"
+        if not isinstance(kernel.get("steps"), list):
+            return f"'steps' of {kernel['name']} is missing"
         for key, fields in _KERNEL_LISTS.items():
             entries = kernel.get(key)
             if not isinstance(entries, list):

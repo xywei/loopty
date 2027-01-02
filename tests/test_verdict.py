@@ -171,6 +171,20 @@ def test_what_it_says_is_checked_is_checked(tmp_path) -> None:
                 pytest.fail(f"{fast!r} did not check {what}")
 
 
+def test_a_build_without_its_contract_says_what_nobody_checks() -> None:
+    fast = Schedule(gather, target="c").compile_c(check_contract=False)
+    who = {i: each["checked_by"] for i, each in
+           _by_id(_kernel(verdict_of(fast))["assumes"]).items()}
+    assert who["overlap"] == who["values:idx"] == "nobody"
+    assert who["arguments"] == who["assume:n >= 1"] == "every call"
+    idx, x = np.array([1, 4]), np.arange(5.0)
+    fast(idx, x, x[1:3])  # the overlap passes
+    with pytest.raises(ValueError):
+        fast(idx, x, np.zeros(3))
+    with pytest.raises(ValueError):
+        fast(idx[:0], x, np.zeros(0))
+
+
 @needs_wasm
 def test_what_wasm_says_is_checked_is_checked() -> None:
     from loopty.backends.wasm import detect_wasm_runtime
@@ -198,6 +212,60 @@ def test_an_undecided_access_is_listed_and_so_is_its_waiver() -> None:
     # The waiver was in force at the build, and not when the verdict is asked for.
     (entry,) = _kernel(verdict_of(built))["not_proved"]
     assert entry["accepted"] == "the caller sorts idx"
+
+
+def test_a_waiver_made_after_the_build_is_not_said_of_it() -> None:
+    built = Schedule(open_gather, target="c").compile()
+    (entry,) = _kernel(verdict_of(built))["not_proved"]
+    with waive(entry["id"], reason="too late"):
+        (entry,) = _kernel(verdict_of(built))["not_proved"]
+    assert "accepted" not in entry
+
+
+@pytest.mark.parametrize("name", ["cast", "min", "where"])
+def test_a_library_function_cannot_hide_behind_an_operator(name, monkeypatch) -> None:
+    from loopty.ir import library as libraries
+
+    monkeypatch.setattr(libraries, "_REGISTRY", dict(libraries._REGISTRY))
+
+    def size(v: float) -> float:
+        return abs(v)
+
+    size.__name__ = size.__qualname__ = name
+    trusted = libraries.library(c="fabs", within=1e-12)(size)
+
+    @kernel
+    def sizes(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+        for i in y.dom:
+            y[i] = trusted(x[i])
+
+    (call,) = _kernel(verdict_of(sizes))["calls"]
+    assert (call["name"], call["kind"]) == (name, "library function")
+
+
+def test_a_flag_does_not_name_a_folder() -> None:
+    from loopty.backends.verdict.kernels import plain_flag
+
+    for flag, said in {
+        "-I/home/me/inc": "-Iinc",
+        "-L/home/me/lib": "-Llib",
+        "-isystem/home/me/inc": "-isysteminc",
+        "--sysroot=/home/me/root": "--sysroot=root",
+        "-O3": "-O3",
+        "-ffp-contract=off": "-ffp-contract=off",
+    }.items():
+        assert plain_flag(flag) == said
+
+
+def test_a_cuda_kernel_names_the_flags_of_nvcc() -> None:
+    from types import SimpleNamespace
+
+    from loopty.backends.verdict.gather import _cuda
+
+    flags = ("-std=c++17", "-use_fast_math")
+    made = _cuda(SimpleNamespace(diagnostics=SimpleNamespace(compile_flags=flags)))
+    assert made.compiler is not None
+    assert made.compiler["flags"] == list(flags)
 
 
 def test_it_lists_the_functions_that_are_trusted_as_they_are() -> None:
@@ -316,7 +384,13 @@ def test_a_file_that_was_edited_is_refused(tmp_path) -> None:
     path.write_text(json.dumps(whole))
     with pytest.raises(VerdictError, match="changed after it was written"):
         read(path)
-    del whole["verdict"]["kernels"][0]["assumes"]
+    for key in ("assumes", "steps"):
+        cut = json.loads(json.dumps(whole))
+        del cut["verdict"]["kernels"][0][key]
+        path.write_text(json.dumps(cut))
+        with pytest.raises(VerdictError, match="not a whole verdict"):
+            read(path)
+    whole["verdict"] = []
     path.write_text(json.dumps(whole))
     with pytest.raises(VerdictError, match="not a whole verdict"):
         read(path)
@@ -432,6 +506,11 @@ def test_a_program_writes_it_and_nobody_checks(tmp_path) -> None:
     found = read(tmp_path / f"prog{SUFFIX}")
     assert found == art.verdict
     assert {each["checked_by"] for each in _kernel(found)["assumes"]} == {"nobody"}
+    other = build_binary(
+        [gather], "int main(void) { return 0 * 1; }\n", tmp_path / "prog", name="prog"
+    ).verdict
+    assert ["main is another given C program" in each
+            for each in _weaker(found, other)] == [True]
 
 
 def test_a_build_does_not_fail_for_its_verdict(tmp_path, monkeypatch) -> None:
@@ -583,6 +662,17 @@ _WEAKENINGS = {
         lambda c: _compiler(c)["flags"].append("-ffast-math"),
         "is given -ffast-math",
     ),
+    "another standard": (
+        lambda c: _compiler(c)["flags"].append("-std=gnu99"),
+        "is given -std=gnu99",
+    ),
+    "oracle that guesses": (
+        lambda c: c["kernels"][0]["facts"].append({
+            "id": "x", "text": "x is 1", "tier": "decided (heuristic)",
+            "by": "sympy", "under": [],
+        }),
+        "only sympy, which may be wrong, decides that x is 1",
+    ),
     "kernel gone": (lambda c: c["kernels"].clear(), "the kernel is gone"),
     "target": (lambda c: c.update(target="wasm"), "it is for wasm"),
 }
@@ -621,6 +711,26 @@ def test_equal_passes_and_so_do_a_new_version_and_a_new_processor(
     assert _weaker(base, new) == []
     assert len(compare(base, new)) == 2
     assert len(_weaker(base, new, same_tools=True)) == 2
+
+
+def test_it_says_where_another_kernel_passes(base: Verdict) -> None:
+    def times(factor: float) -> Verdict:
+        @kernel
+        def scaled(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+            for i in y.dom:
+                y[i] = factor * x[i]
+
+        return verdict_of(scaled)
+
+    (note,) = compare(times(2.0), times(3.0))
+    assert not note.weaker
+    assert note.text == "the kernel is another one"
+
+    def nameless(content: dict) -> None:
+        content["kernels"][0]["kernel_sha256"] = None
+
+    (note,) = compare(_changed(base, nameless), _changed(base, nameless))
+    assert "nobody can tell" in note.text
 
 
 def test_the_last_of_two_flags_that_disagree_counts(base: Verdict) -> None:

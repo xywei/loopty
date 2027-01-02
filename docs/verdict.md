@@ -88,7 +88,8 @@ Each kernel has these lists:
   `proved`, `certified`.
 - `templates`: hand-written code that replaced the generated loops.
 - `calls`: functions of other libraries, which are trusted to compute what their
-  name says. C that was given to the build has its SHA-256.
+  name says. C that was given to the build, such as the `main` of a program, has its
+  SHA-256.
 - `kernel_sha256` and `schedule_sha256`. They are `null` where a part of the kernel
   has no content that can be named in every process.
 
@@ -121,16 +122,19 @@ verdict is weaker where
 - it assumes one more condition, or a condition is checked less often;
 - one more fact is not proved, or was waived;
 - a fact is gone, says something else, rests on more, or has weaker evidence;
-- it uses one more template, library function, tool or Lean axiom;
+- it uses one more template, library function, tool or Lean axiom, or the C that was
+  given is another;
 - the compiler is given a flag that may change results, such as `-ffast-math`, or
   lost one that loopty needs, such as `-fwrapv`.
 
 Everything else passes. Another compiler, another version and flags such as
 `-march=native` are only told. `--same-tools` makes them fail too.
 
-A new verdict that proves more passes, and so does one that assumes less. Where a
-kernel was changed on purpose, its facts have other names, so the comparison fails.
-Read the difference, and commit the new file.
+A new verdict that proves more passes, and so does one that assumes less. The
+comparison does not ask whether the kernel still computes the same. A change from
+`2 * x[i]` to `3 * x[i]` rests on the same facts, so it passes with the note `the
+kernel is another one`. Where a change gives the accesses other names, the old facts
+are gone and the comparison fails. Read the difference, and commit the new file.
 
 For continuous integration, build and then run the command. In a test, use the same
 comparison from Python:

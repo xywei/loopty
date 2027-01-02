@@ -7,7 +7,7 @@ import hashlib
 import importlib.metadata
 import re
 import warnings
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -19,6 +19,7 @@ from loopty.backends.verdict.kernels import (
     Parts,
     checked_once,
     described,
+    plain_flag,
     plain_text,
 )
 from loopty.backends.verdict.record import (
@@ -105,7 +106,7 @@ def _compiler(name: str, version: str, flags: Iterable[Any]) -> dict[str, Any]:
         "role": "compiles the code",
         "name": name,
         "version": plain_text(version).removeprefix(name).strip(),
-        "flags": [plain_text(flag) for flag in flags],
+        "flags": [plain_flag(flag) for flag in flags],
     }
 
 
@@ -234,6 +235,8 @@ def _native(handle: Any) -> _Build:
             CALLED_BY_LOOPTY,
             values=_values(handle, (), EVERY_CALL),
             accesses=NOBODY if handle._bounds_checker is None else EVERY_CALL,
+            # check_contract=False leaves out the values and the overlap.
+            overlap=EVERY_CALL if handle._check_contract else NOBODY,
         ),
         compiler=compiler,
         evidence=handle.evidence,
@@ -283,7 +286,7 @@ def _cuda(handle: Any) -> _Build:
     return _Build(
         target="cuda",
         checks=Checks(requires=EVERY_CALL, assumes=EVERY_CALL, arguments=EVERY_CALL),
-        compiler=_compiler("nvcc", "", ()),
+        compiler=_compiler("nvcc", "", handle.diagnostics.compile_flags),
     )
 
 
@@ -428,7 +431,7 @@ def verdict_of(built: Any) -> Verdict:
         kind = type(handle).__name__
         raise VerdictError(f"loopty writes no verdict for a {kind} yet")
     if kept is None:
-        return _of_sources((built,), None, {})
+        return _of_sources((built,), None, None)
     sources = kept.sources if isinstance(kept.sources, tuple) else kept.sources()
     assert reader is not None
     build = reader(handle)
@@ -493,7 +496,7 @@ def _name_of(handle: Any) -> str | None:
 def _of_sources(
     sources: Sequence[Any],
     build: _Build | None,
-    waivers: Mapping[str, str],
+    waivers: Mapping[str, str] | None,
     *,
     name: str | None = None,
     names: Sequence[str] | None = None,
@@ -501,8 +504,10 @@ def _of_sources(
     labels: Sequence[Iterable[str]] | None = None,
     extra_calls: Iterable[dict[str, Any]] = (),
 ) -> Verdict:
-    """The verdict of the kernels ``sources``, built as ``build`` says."""
-    from loopty.verify.decided import under_waivers
+    """The verdict of the kernels ``sources``, built as ``build`` says.
+
+    ``waivers`` are those the build was made under, or ``None`` for those in force.
+    """
 
     entries: list[dict[str, Any]] = []
     places: dict[str, str] = {}
@@ -510,7 +515,7 @@ def _of_sources(
     lean: set[str] = set()
     taken: dict[str, int] = {}
     shared = () if build is None else tuple(build.templates.get("", ()))
-    with under_waivers(waivers):
+    with _only_waivers(waivers):
         for position, source in enumerate(sources):
             given = None if names is None else names[position]
             entry, found = described(
@@ -570,6 +575,18 @@ def _of_sources(
     if build is not None and build.code:
         outputs["source code"] = hashlib.sha256(build.code.encode()).hexdigest()
     return Verdict(content=content, places=places, outputs=outputs)
+
+
+@contextlib.contextmanager
+def _only_waivers(waivers: Mapping[str, str] | None) -> Iterator[None]:
+    """Read the facts under ``waivers`` and no other, such as one made since."""
+    from loopty.verify.decided import _WAIVERS
+
+    token = _WAIVERS.set(_WAIVERS.get() if waivers is None else dict(waivers))
+    try:
+        yield
+    finally:
+        _WAIVERS.reset(token)
 
 
 def _outside(calls: list[dict[str, Any]]) -> dict[str, Any]:
@@ -646,12 +663,15 @@ def _given_code(entry: dict[str, Any], code: str) -> None:
 
 
 def of_library(
-    specs: Sequence[Any], manifest: Any, looked_at: Collection[str] = ()
+    specs: Sequence[Any],
+    manifest: Any,
+    looked_at: Collection[str] = (),
+    main: str | None = None,
 ) -> Verdict:
     """The verdict of an ahead-of-time build, from its kernels and its manifest.
 
     ``looked_at`` names the kernels whose undecided accesses are checked by a call
-    through loopty.
+    through loopty. ``main`` is the C that a program was given to start it.
     """
     from loopty.schedule.certificate.certify import LEAN_PROVED
     from loopty.schedule.schedule import _SKIP_LOOPY_BUILDABLE_CTX
@@ -689,7 +709,7 @@ def of_library(
             "name": each.name, "kind": "foreign function",
             "library": each.module_name, "sha256": each.c_source_sha256,
             "flags": [
-                plain_text(flag)
+                plain_flag(flag)
                 for flag in (
                     *built[each.module_name].extra_cflags,
                     *built[each.module_name].link_libs,
@@ -698,6 +718,11 @@ def of_library(
         }
         for each in manifest.external_functions
     ]
+    if main is not None:
+        outside.append({
+            "name": "main", "kind": "given C program",
+            "sha256": hashlib.sha256(main.encode()).hexdigest(),
+        })
     token = _SKIP_LOOPY_BUILDABLE_CTX.set(True)
     try:
         found = _of_sources(
@@ -705,7 +730,7 @@ def of_library(
             _Build(
                 target=target, checks=Checks(), compiler=compiler, loopy=False
             ),
-            {},
+            None,
             name=manifest.name,
             names=[evidence.name for evidence in manifest.kernels],
             checks=checks,

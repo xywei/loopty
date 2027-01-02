@@ -35,9 +35,9 @@ class VerdictWeaker(Exception):  # noqa: N818 - it names what is so
 #: A change of any of them is told and does not fail. All others can change what a
 #: program computes as far as loopty knows, so a new one does.
 _HARMLESS = re.compile(
-    r"-(?:O[0-3sz]|g\d?|W(?![lap],).*|march=.*|mtune=.*|mcpu=.*|std=.*|[IL].*|lm|"
+    r"-(?:O[0-3sz]|g\d?|W(?![lap],).*|march=.*|mtune=.*|mcpu=.*|[IL].*|lm|"
     r"m(?:avx|sse|amx|fma|f16c|simd128|sign-ext|bulk-memory).*|pipe|pthread|"
-    r"shared|f(?:PIC|pic|PIE|pie|openmp.*|visibility=.*|diagnostics.*|lto.*)|"
+    r"shared|f(?:PIC|pic|PIE|pie|openmp(?:-simd)?|visibility=.*|diagnostics.*|lto.*)|"
     r"f(?:no-)?(?:tree-vectorize|tree-slp-vectorize|split-loops|unroll-loops))\Z"
 )
 #: Flags that keep C to what loopty proved about it. Losing one fails, and so adding
@@ -114,6 +114,8 @@ def _kernel(
         old = _NOTHING
     elif old.get("kernel_sha256") != new.get("kernel_sha256"):
         yield say(False, "the kernel is another one")
+    elif None in (old.get("kernel_sha256"), new.get("kernel_sha256")):
+        yield say(False, "nobody can tell whether it is the same code as before")
     elif old.get("schedule_sha256") != new.get("schedule_sha256"):
         yield say(False, "the schedule is another one")
     yield from _assumed(say, old, new)
@@ -202,6 +204,13 @@ def _facts(
     say: _Say, old: Mapping[str, Any], new: Mapping[str, Any]
 ) -> Iterable[Change]:
     now = {each["id"]: each for each in new["facts"]}
+    was = {each["id"] for each in old["facts"]}
+    for each in new["facts"]:
+        if each["id"] not in was and each["tier"] == "decided (heuristic)":
+            yield say(
+                True, f"only {each['by']}, which may be wrong, decides that "
+                f"{each['text']}",
+            )
     same_steps = old["steps"] == new["steps"]
     for before in old["facts"]:
         each = now.get(before["id"])
@@ -221,6 +230,12 @@ def _facts(
             yield say(
                 _lower(TIERS, before["tier"], each["tier"]),
                 f"{each['tier']}, and was {before['tier']}: {each['text']}",
+            )
+        elif before["by"] != each["by"]:
+            yield say(
+                False,
+                f"{each['by'] or 'nobody'} says so, and {before['by'] or 'nobody'} "
+                f"did: {each['text']}",
             )
         for more in _added(before["under"], each["under"]):
             yield say(True, f"{each['text']!r} now rests on {more}")
