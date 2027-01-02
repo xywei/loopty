@@ -303,6 +303,10 @@ def _report_duplicates(claims: _Claims) -> bool:
     return bool(duplicated)
 
 
+class _NoSuchKernel(LookupError):
+    """``loopty run --only PREFIX`` names no kernel of the file."""
+
+
 class RunVerb:
     """The ``run`` subcommand, registered with lanky under ``lanky.verbs``."""
 
@@ -358,10 +362,14 @@ class RunVerb:
 
     def run(self, args: Any, /) -> int:
         from loopty.verify.edited import answered
-        found = answered(args.file, lambda: self._establish(args))
+        try:
+            found = answered(args.file, lambda: self._establish(args))
+        except _NoSuchKernel as exc:
+            print(f"loopty run: {exc}")
+            return 2
         return 1 if found is None else self._report(args, *found)
 
-    def _establish(self, args: Any) -> tuple[Any, _Claims, int]:
+    def _establish(self, args: Any) -> tuple[Any, _Claims, int, list[str]]:
         from lanky.check import import_path
         from lanky.ledger import Ledger
         from lanky.plugins import registry
@@ -384,11 +392,10 @@ class RunVerb:
             names = list(dict.fromkeys(map(_name_of, [*schedules, *kernels])))
             left_out = [name for name in names if not (only and name.startswith(only))]
             if len(left_out) == len(names):
-                print(
-                    f"loopty run: {args.file} has no kernel whose name starts with "
-                    f"{only!r}; it has {', '.join(names) or 'no kernels at all'}"
+                raise _NoSuchKernel(
+                    f"{args.file} has no kernel whose name starts with {only!r}; "
+                    f"it has {', '.join(names) or 'no kernels at all'}"
                 )
-                return 2
             schedules = [s for s in schedules if _name_of(s) not in left_out]
             kernels = [k for k in kernels if _name_of(k) not in left_out]
 
@@ -488,9 +495,11 @@ class RunVerb:
                 getattr(fact.term, "lean_obligation", None)
             ):
                 ledger.add(prove(fact))
-        return ledger, claims, failures
+        return ledger, claims, failures, left_out
 
-    def _report(self, args: Any, ledger: Any, claims: _Claims, failures: int) -> int:
+    def _report(
+        self, args: Any, ledger: Any, claims: _Claims, failures: int, left_out: list[str]
+    ) -> int:
         from lanky.cli import refutation_lines, report_raised
         from lanky.ledger import Status
         if len(ledger):

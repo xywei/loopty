@@ -21,10 +21,11 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Changed
 
-- **Lean stops at a count of its steps, the same on every machine.** Each
-  definition and theorem of a certificate has 4,000,000 heartbeats, where a certificate had no
-  limit but ten minutes. One that uses them up is `not checked` and says so. An answer that only a clock decided reads
-  `timed out (machine-dependent)`, in `Schedule.certify()` and in `right_value()` (#1123).
+- **Lean stops at a count of its steps, the same on every machine.** Each definition and
+  theorem of a certificate has 4,000,000 heartbeats, where a certificate had no limit but ten
+  minutes. One that uses them up is `not checked` and says so. An answer that only a clock
+  decided reads `timed out (machine-dependent)`, in `Schedule.certify()` and in
+  `right_value()` (#1123).
 
 ### Fixed
 
