@@ -127,6 +127,7 @@ GROUPS = {
         "lean-checks": "Lean checks",
         "lean-meaning": "The Lean checker",
         "right-values": "The right value",
+        "tolerance": "How close is close enough",
         "plan-models": "Models of shared memory",
         "reuse": "Reuse proof decisions",
         "egraphs": "E-graphs",

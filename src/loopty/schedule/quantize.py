@@ -1332,8 +1332,10 @@ def quantize_kernel(
     from loopty.schedule.fusion import _discharge_obligations
     from loopty.schedule.rewrites import derived
     from loopty.verify.tcb_gate import verify_template_domain_contract
+    from loopty.verify.tolerance_claim import refuse_unfollowed
 
     bq = BlockQuant.from_spec(scheme)
+    refuse_unfollowed(kernel_or_sched, f"quantize({arg!r}, {scheme!r})")
     if k_tile is not None:
         if not bq.is_w7a8:
             raise ValueError(

@@ -372,6 +372,8 @@ _INFORMATION: Mapping[str, str] = {
     "postcondition-in-scope": "it says what a call leaves behind",
     "exactness": "it says how a sum may be rounded",
     "rounding-bound": "it says how far rounding may move a result",
+    "within": "check_claim refuses it",
+    "tie-margin": "check_claim refuses it",
     "buildable": "require_buildable refuses it",
 }
 
@@ -509,9 +511,14 @@ def basis_of(obj: Any, *, checked_by_calls: bool = False) -> Basis:
                 owner=term.name,
             ),
         )
+    from loopty.verify.tolerance_claim import claim_facts
+
+    stated = (
+        as_decided(fact) for fact in claim_facts(obj) if fact.status is Status.ASSUMED
+    )
     return _basis(
         term.name,
-        _rested_on(facts, checked_by_calls=checked_by_calls),
+        (*_rested_on(facts, checked_by_calls=checked_by_calls), *stated),
         extra_waivers=sched_waivers,
     )
 
@@ -753,6 +760,9 @@ def check_basis(
 
     Each fact not said before is a warning. In strict mode the build is refused.
     """
+    from loopty.verify.tolerance_claim import check_claim
+
+    check_claim(obj)
     basis = basis_of(obj, checked_by_calls=checked_by_calls)
     effective_strict = (
         strict_soundness
@@ -767,8 +777,11 @@ def check_basis(
 
 def check_kept_basis(basis: Basis) -> Basis:
     """:func:`check_basis` of code built earlier, under the waivers in force now."""
-    accepted = (fact for fact, _reason in basis.waived)
+    from loopty.verify.tolerance_claim import check_kept_claim
+
+    accepted = tuple(fact for fact, _reason in basis.waived)
     extra = dict(basis.schedule_waivers) if basis.schedule_waivers else None
+    check_kept_claim(accepted, extra or {})
     return _say(_basis(basis.name, (*basis.open, *accepted), extra_waivers=extra))
 
 

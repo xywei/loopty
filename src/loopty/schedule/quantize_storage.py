@@ -95,6 +95,20 @@ class StorageMeta:
         rounding = Rounding(_INT8_PEAK, -_INT8_PEAK, _INT8_PEAK, least)
         return rounded_up(half_step(rounding, np.float64))
 
+    def farthest(self, most: Fraction) -> Fraction:
+        """How far a stored number is from the one it was made from, at most, where
+        no number of the array is larger than ``most``."""
+        compute = np.finfo(self.compute)
+        least = Fraction(float(compute.smallest_normal))
+        u = Fraction(float(compute.eps))
+        if self.storage == "int8":
+            # the scale is the largest number over 127, rounded up in the compute type
+            return self._int8_step()[0] * (most / 127 * (1 + 2 * u) + least)
+        bits, smallest = _HALF[self.storage]
+        # the scale is a power of two, and no more than twice the largest number
+        scale = Fraction(1) if self.scale is None else 2 * most + 8 * least
+        return max(most / 2**bits, scale / 2**smallest)
+
     def check(self) -> None:
         """Decide :attr:`bound`, or raise ``NotSo``: see ``quantize_facts``.
 
@@ -480,7 +494,7 @@ def quantize_storage(
     out = rewrites.rescheduled(schedule, made, text, recipe)
     out._facts = (*schedule._facts, fact)
     out._storage_metas = (*schedule._storage_metas, meta)
-    return out
+    return schedule._kept_within(out, text)
 
 
 def _asks(node: Any, reads: Any) -> bool:

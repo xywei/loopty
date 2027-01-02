@@ -238,13 +238,18 @@ _REORDERING = (
 )
 
 
+#: What :func:`rounding_step` returns for a kernel that states a tolerance.
+_STATED = "a stated tolerance"
+
+
 def rounding_step(source: Any) -> str:
     """The step of ``loopty.derive`` in ``source`` that fast math would undo, or ``""``.
 
     It is a step that corrects how operations round, such as a compensated sum: one
     with a ``rounding-bound`` fact, or of the tier ``ACCURACY_RESCUE``. A compiler that
     may treat the sums as exact cancels the correction. ``source`` is a schedule or a
-    kernel, and the kernels it was made from count too.
+    kernel, and the kernels it was made from count too. A kernel that states a
+    tolerance counts as well: its bound is for the operations as they are written.
     """
     waiting, seen = [source], set()
     while waiting:
@@ -256,6 +261,8 @@ def rounding_step(source: Any) -> str:
         known = getattr(each, "__dict__", {})
         if known.get("_rounding_step"):
             return str(known["_rounding_step"])
+        if known.get("_tolerance") is not None:
+            return _STATED
         evidence, report = known.get("evidence"), known.get("_derivation_report")
         for step in (evidence, *getattr(report, "steps", ())):
             if is_accuracy_rescue(getattr(step, "tier", None)):
@@ -286,6 +293,11 @@ def mark_rounding_step(kernel: Any, tier: Any, name: str) -> None:
 
 
 def _off_because(step: str, name: str) -> str:
+    if step == _STATED:
+        return (
+            f"{name} states a tolerance in @kernel(...), and nothing bounds how far "
+            "fast math moves a result"
+        )
     return (
         f"{name} comes from the step {step}, which corrects how operations round, and "
         "fast math lets the compiler cancel the correction"

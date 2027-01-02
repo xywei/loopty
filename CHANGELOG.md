@@ -6,6 +6,14 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **A tolerance stated once on the kernel (`@kernel(within=..., tie_margin=..., bounds=...)`)** (#1114):
+  - `within` says how far each real number a kernel writes may be from its value in exact arithmetic. `tie_margin` says which numbers are a tie, where either answer of a comparison, an `argmin` or an `argmax` is right. `precision`, `quantize_storage`, `rewrite`, steps that regroup a sum, and every build are refused where they are not shown to keep to it. The refusal names the step that spends too much. `quantize` and fast math are always refused on such a kernel (**decided with intervals of fractions**, not checked by Lean).
+  - `precision(tol=...)` works as before, and is refused where it allows more than `within`. `precision("auto")` needs no `tol` on such a kernel.
+  - `Schedule.tolerance_report()` shows the bounds as written and as scheduled. `loopty.verify.allowed_answers.judge_answer` says whether a run returned an allowed answer (**numerically tested**).
+  - The new page [Say how close is close enough](docs/tolerance.md) works through nearest centres in `float32`.
+
 ## [0.22.0] - 2026-12-30
 
 ### Added

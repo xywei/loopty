@@ -184,7 +184,9 @@ class _ScheduleCommitMixin:
                 self, draft, text, recipe, tuple(facts), insert_pos
             )
             other._bind_exchange(unchanged_order_from=self)
-            return other
+            if other._reassoc == self._reassoc:
+                return other
+            return self._kept_within(other, text)
 
         is_identity_step = not draft.mappings and layout.coords == self._layout.coords
         step = (
@@ -561,7 +563,19 @@ class _ScheduleCommitMixin:
         )
         other._check_aliased(text)
         other._bind_exchange()
-        return other
+        if other._reassoc == self._reassoc:
+            return other
+        return self._kept_within(other, text)
+
+    def _kept_within(self, other: Schedule, text: str) -> Schedule:
+        """``other``, which ``text`` made, where the kernel's tolerance allows it."""
+        from loopty.schedule.helpers import _REPLAYED_AT
+        from loopty.verify.tolerance_claim import keep_within
+
+        if _REPLAYED_AT.get() is not None:
+            # a step taken again is checked with the step that takes it again
+            return other
+        return keep_within(other, self, text)
 
     def _exchange_fact(
         self,

@@ -63,6 +63,7 @@ def _resolve(
     """
     from loopty.schedule import Schedule
     from loopty.verify.decided import check_basis
+    from loopty.verify.tolerance_claim import check_claim
 
     if checked_by_calls is None:
         checked_by_calls = running
@@ -99,6 +100,7 @@ def _resolve(
         term = obj.trace()
     if not isinstance(term, Term):
         raise TypeError(f"{obj!r} is neither a kernel, a schedule, nor a term")
+    check_claim(obj)
     check_basis(term, checked_by_calls=checked_by_calls)
     from loopty.backends.lower import lower_generic, require_pyopencl
     from loopty.ir.library import _VERSION
@@ -1333,6 +1335,7 @@ def emit_code(
     from loopty.schedule.guards import DispatchSchedule
     from loopty.schedule.quantize import QuantizedSchedule
     from loopty.verify.decided import check_basis, strict
+    from loopty.verify.tolerance_claim import check_claim
 
     strict_ctx = (
         strict(strict_soundness)
@@ -1441,6 +1444,7 @@ def emit_code(
                 except Exception:  # noqa: BLE001
                     raw_term = None
             if isinstance(raw_term, Term):
+                check_claim(obj)
                 check_basis(
                     raw_term,
                     checked_by_calls=False,
