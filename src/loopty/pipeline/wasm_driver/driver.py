@@ -360,7 +360,7 @@ def compile_pipeline_wasm(
     )
     all_exports: dict[str, Any] = {entry_name: entry_sig, **wmod.exports}
     wmod.exports[entry_name] = entry_sig
-    from loopty.verify.verdict.gather import remember
+    from loopty.backends.verdict.gather import remember
 
     built = WasmPipelineModule(
         wasm_bytes=wmod.wasm_bytes, c_source=wmod.c_source,

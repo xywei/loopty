@@ -8,7 +8,7 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Added
 
-- **A verdict beside every build (`loopty.verify.verdict`, `loopty verdict`)** (#1112):
+- **A verdict beside every build (`loopty.backends.verdict`, `loopty verdict`)** (#1112):
   - `build_library`, `build_binary`, `WasmModule.save` and the `save` of Wasm pipelines and CUDA pipeline drivers write `NAME.verdict.json`. It lists what the build assumes and who checks it, what is not proved, the libraries and tools that are trusted, and the evidence of each fact. `verdict_of(built)` gives the same for builds that write no file.
   - `loopty verdict NAME` prints it, assumptions first. `loopty verdict NEW --against OLD` exits with 1 where the new build assumes or trusts more, or proves less.
 

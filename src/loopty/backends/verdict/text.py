@@ -7,7 +7,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from loopty.verify.verdict.record import (
+from loopty.backends.verdict.record import (
     EVERY_CALL,
     NOBODY,
     ONCE,

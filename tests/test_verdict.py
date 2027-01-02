@@ -13,12 +13,7 @@ import numpy as np
 import pytest
 
 from loopty import Arr, Dim, Fin, Int, Real, Schedule, dims, kernel, reduce_sum, waive
-from loopty.backends.wasm import compile_wasm, detect_wasm_toolchain
-from loopty.cli import main
-from loopty.ir.size_conditions import require
-from loopty.math import exp
-from loopty.pipeline.arena import Pipeline, Stage
-from loopty.verify.verdict import (
+from loopty.backends.verdict import (
     SUFFIX,
     Verdict,
     VerdictError,
@@ -28,7 +23,12 @@ from loopty.verify.verdict import (
     require_no_weaker,
     verdict_of,
 )
-from loopty.verify.verdict.gather import VerdictNotWritten
+from loopty.backends.verdict.gather import VerdictNotWritten
+from loopty.backends.wasm import compile_wasm, detect_wasm_toolchain
+from loopty.cli import main
+from loopty.ir.size_conditions import require
+from loopty.math import exp
+from loopty.pipeline.arena import Pipeline, Stage
 
 n, m = dims("n m")
 N = Dim("N")
@@ -247,7 +247,7 @@ import sys
 sys.path.insert(0, {folder!r})
 import it
 from loopty import Schedule
-from loopty.verify.verdict import verdict_of
+from loopty.backends.verdict import verdict_of
 print(verdict_of(Schedule(it.gather, target="c").assume(it.gather.m >= 4)).digest)
 """
 
@@ -436,7 +436,7 @@ def test_a_program_writes_it_and_nobody_checks(tmp_path) -> None:
 
 def test_a_build_does_not_fail_for_its_verdict(tmp_path, monkeypatch) -> None:
     from loopty.backends.aot import build_library
-    from loopty.verify.verdict import gather as gathering
+    from loopty.backends.verdict import gather as gathering
 
     build_library([twofold], tmp_path, name="lib")
 
@@ -481,6 +481,7 @@ def test_a_pipeline_has_its_stages_and_what_is_between_them(tmp_path) -> None:
     # The two stages run one kernel, which is listed once.
     assert names == ["scale", "twice (between its stages)"]
     assert found.kernels[1]["not_proved"][0]["id"] == "pipeline:memory"
+    assert _compiler(dict(found.content))["version"]
     who = _by_id(found.kernels[0]["assumes"])
     assert who["arguments"]["checked_by"] == "every call"
     assert who["overlap"]["checked_by"] == "nobody"

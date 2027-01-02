@@ -218,8 +218,8 @@ def compile_pipeline_c(
     native: bool | None = None,
 ) -> CompiledCPipeline:
     """Compile ``pipeline`` to native host C with a persistent static scratch arena."""
+    from loopty.backends.verdict.gather import remember
     from loopty.pipeline.arena import compile_pipeline
-    from loopty.verify.verdict.gather import remember
 
     align = pipeline.alignment if alignment is None else int(alignment)
     merged_sizes: dict[str, int] = {
@@ -772,7 +772,7 @@ def compile_pipeline_opencl(
         inst._ensure_device_arena(merged_sizes)
     except ValueError:
         pass
-    from loopty.verify.verdict.gather import remember
+    from loopty.backends.verdict.gather import remember
 
     return remember(inst, pipeline)
 
@@ -814,7 +814,7 @@ class CudaPipelineDriver:
         out_path = out_dir / f"{name or self.entry_name}.cu"
         out_path.write_text(self.cuda_source, encoding="utf-8")
         if verdict:
-            from loopty.verify.verdict.gather import verdict_of, write_beside
+            from loopty.backends.verdict.gather import verdict_of, write_beside
 
             write_beside(
                 lambda: verdict_of(self), out_dir, out_path.stem, [out_path]
@@ -1200,7 +1200,7 @@ def emit_cuda_driver(
         + "\n\n".join([*helpers, *stage_fn_defs, driver_fn])
         + "\n"
     )
-    from loopty.verify.verdict.gather import remember
+    from loopty.backends.verdict.gather import remember
 
     driver = CudaPipelineDriver(
         cuda_source=cuda_source,

@@ -10,7 +10,7 @@ one build, and it stays beside the files of that build.
 ```python
 import numpy as np
 from loopty import Arr, Fin, Real, Schedule, dims, kernel
-from loopty.verify.verdict import verdict_of
+from loopty.backends.verdict import verdict_of
 
 n, m = dims("n m")
 
@@ -136,7 +136,7 @@ For continuous integration, build and then run the command. In a test, use the s
 comparison from Python:
 
 ```python
-from loopty.verify.verdict import require_no_weaker
+from loopty.backends.verdict import require_no_weaker
 
 plain = Schedule(gather, target="c")
 before, now = verdict_of(plain.assume(gather.m >= 4)), verdict_of(plain)

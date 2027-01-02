@@ -223,7 +223,7 @@ class WasmModule:
             "wrangler": wrangler_path,
         }
         if verdict:
-            from loopty.verify.verdict.gather import verdict_of, write_beside
+            from loopty.backends.verdict.gather import verdict_of, write_beside
 
             _, path = write_beside(
                 lambda: verdict_of(self), out_dir, name, [wasm_path, mjs_path]
@@ -304,7 +304,7 @@ def compile_wasm(
         flags = (f"-O{opt_level}", *(["-ffast-math"] * use_fast_math))
         flags += ("-mrelaxed-simd",) * relaxed_simd
         before = _cross_checks(items, flags)
-    from loopty.verify.verdict.gather import remember
+    from loopty.backends.verdict.gather import remember
 
     made = WasmModule(
         wasm_bytes=wasm_bytes,

@@ -9,8 +9,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from loopty.verify.verdict.compare import compare
-from loopty.verify.verdict.record import SUFFIX, Verdict, VerdictError, read
+from loopty.backends.verdict.compare import compare
+from loopty.backends.verdict.record import SUFFIX, Verdict, VerdictError, read
 
 __all__ = ["add_parser", "against", "found", "run"]
 

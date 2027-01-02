@@ -54,8 +54,8 @@ def _verdict_beside(
     wanted: bool,
 ) -> tuple[Any, Path | None]:
     """Write ``NAME.verdict.json`` next to the files of a build, where wanted."""
-    from loopty.verify.verdict.gather import of_library, write_beside
-    from loopty.verify.verdict.record import SUFFIX
+    from loopty.backends.verdict.gather import of_library, write_beside
+    from loopty.backends.verdict.record import SUFFIX
 
     if not wanted:
         # That of an earlier build would speak of files that are gone.
@@ -113,7 +113,7 @@ def build_library(
     a SHA-256-verified ``manifest.json``.
 
     ``<name>.verdict.json`` says what the library assumes, trusts and has checked
-    (:mod:`loopty.verify.verdict`). ``verdict=False`` leaves it out.
+    (:mod:`loopty.backends.verdict`). ``verdict=False`` leaves it out.
 
     Any bundled :class:`AOTExternalCModule` helpers are linked into the exact
     same shared/static library or ``.wasm.c`` bundle while recorded strictly

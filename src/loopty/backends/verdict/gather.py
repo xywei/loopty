@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from loopty.verify.verdict.kernels import (
+from loopty.backends.verdict.kernels import (
     ALSO_CALLED_FROM_C,
     CALLED_BY_LOOPTY,
     Checks,
@@ -21,7 +21,7 @@ from loopty.verify.verdict.kernels import (
     described,
     plain_text,
 )
-from loopty.verify.verdict.record import (
+from loopty.backends.verdict.record import (
     EVERY_CALL,
     NOBODY,
     ONCE,
@@ -49,6 +49,8 @@ class Built:
     sources: tuple[Any, ...] | Callable[[], tuple[Any, ...]]
     #: The waivers in force where it was built.
     waivers: Mapping[str, str] = field(default_factory=dict)
+    #: The C compiler, for a build that keeps no note of it otherwise.
+    compiler: str = ""
 
     def __reduce__(self) -> tuple[Any, ...]:
         # A kernel cannot be pickled. What was built from it still can be, and its
@@ -56,7 +58,9 @@ class Built:
         return (type(None), ())
 
 
-def remember(handle: Any, *sources: Any, later: Any = None) -> Any:
+def remember(
+    handle: Any, *sources: Any, later: Any = None, compiler: str = ""
+) -> Any:
     """Keep on ``handle`` the schedules it was compiled from, and return it.
 
     The facts are not asked for here, so that a build costs what it did. ``later``
@@ -70,7 +74,7 @@ def remember(handle: Any, *sources: Any, later: Any = None) -> Any:
         map(_without_arrays, sources)
     )
     with contextlib.suppress(AttributeError, TypeError):
-        object.__setattr__(handle, _KEY, Built(kept, dict(held_waivers())))
+        object.__setattr__(handle, _KEY, Built(kept, dict(held_waivers()), compiler))
     return handle
 
 
@@ -105,17 +109,15 @@ def _compiler(name: str, version: str, flags: Iterable[Any]) -> dict[str, Any]:
     }
 
 
-def _compiler_here(find: Callable[[], str], flags: Iterable[Any]) -> dict[str, Any]:
-    """The compiler that ``find`` gives, for a build that keeps no note of it."""
+def _compiler_here(found: str, flags: Iterable[Any]) -> dict[str, Any]:
+    """The compiler ``found`` with its version, for a build that kept only its name."""
     import shutil
 
     from loopty.backends.c_cache import _probe_compiler
 
-    try:
-        found = find()
-        path, version = _probe_compiler(shutil.which(found) or found)[1].split("|")[:2]
-    except (RuntimeError, OSError):
-        path, version = "C compiler", ""
+    if not found:
+        return _compiler("C compiler", "", flags)
+    path, version = _probe_compiler(shutil.which(found) or found)[1].split("|")[:2]
     return _compiler(path, version, flags)
 
 
@@ -306,7 +308,7 @@ def _wasm_compiler(module: Any) -> dict[str, Any]:
     here = detect_wasm_toolchain()
     if here is None or here.kind != module.toolchain:
         return _compiler(module.toolchain, "", flags)
-    made = _compiler_here(lambda: here.compiler, flags)
+    made = _compiler_here(here.compiler, flags)
     return {**made, "name": here.kind, "version": f"{made['name']} {made['version']}"}
 
 
@@ -340,9 +342,8 @@ def _pipeline(handle: Any) -> _Build:
     if handle.target == "wasm":
         made = _wasm_compiler(handle.wasm_module)
     else:
-        from loopty.pipeline.arena.builder import _find_c_compiler
-
-        made = _compiler_here(_find_c_compiler, handle.compile_flags)
+        built = handle.__dict__.get(_KEY)
+        made = _compiler_here(getattr(built, "compiler", ""), handle.compile_flags)
     return _Build(
         target=handle.target,
         checks=Checks(arguments=EVERY_CALL),

@@ -115,7 +115,7 @@ class Verdict:
         return path
 
     def __str__(self) -> str:
-        from loopty.verify.verdict.text import shown
+        from loopty.backends.verdict.text import shown
 
         return shown(self)
 

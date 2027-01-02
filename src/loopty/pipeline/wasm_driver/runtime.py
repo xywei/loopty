@@ -251,7 +251,7 @@ class WasmPipelineModule:
         layout_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         saved["layout"] = layout_path
         if verdict:
-            from loopty.verify.verdict.gather import verdict_of, write_beside
+            from loopty.backends.verdict.gather import verdict_of, write_beside
 
             files = [saved["wasm"], saved["mjs"], layout_path]
             _, path = write_beside(

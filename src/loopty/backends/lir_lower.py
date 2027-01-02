@@ -514,7 +514,7 @@ def compile_lir_backed_schedule(
         )
 
     from loopty.backends.c_cache import compile_lir_c_cached
-    from loopty.verify.verdict.gather import remember
+    from loopty.backends.verdict.gather import remember
 
     built = compile_lir_c_cached(
         sched,

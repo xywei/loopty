@@ -7,20 +7,20 @@ assumptions first, and ``--against`` compares it with one that was committed.
 
 ::
 
-    from loopty.verify.verdict import verdict_of
+    from loopty.backends.verdict import verdict_of
 
     fast = Schedule(gather).compile()
     print(verdict_of(fast))
 """
 
-from loopty.verify.verdict.compare import (
+from loopty.backends.verdict.compare import (
     Change,
     VerdictWeaker,
     compare,
     require_no_weaker,
 )
-from loopty.verify.verdict.gather import verdict_of
-from loopty.verify.verdict.record import SUFFIX, Verdict, VerdictError, read
+from loopty.backends.verdict.gather import verdict_of
+from loopty.backends.verdict.record import SUFFIX, Verdict, VerdictError, read
 
 __all__ = [
     "SUFFIX",

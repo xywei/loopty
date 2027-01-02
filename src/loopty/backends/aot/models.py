@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from loopty.backends.aot.runtime import AOTLibrary
-    from loopty.verify.verdict.record import Verdict
+    from loopty.backends.verdict.record import Verdict
 
 _SHARED_LIB_SUFFIX: str = (
     ".dylib"

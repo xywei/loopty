@@ -9,7 +9,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from loopty.verify.verdict.record import (
+from loopty.backends.verdict.record import (
     EVERY_CALL,
     NOBODY,
     ONCE,
@@ -69,8 +69,8 @@ class Parts:
     @classmethod
     def of(cls, source: Any) -> Parts:
         """Read ``source``: a kernel, a program, a schedule, a term or LIR."""
+        from loopty.backends.verdict.record import VerdictError
         from loopty.ir.term import Term
-        from loopty.verify.verdict.record import VerdictError
 
         # Not getattr: a kernel answers an unknown name with one of its loops.
         held = getattr(source, "__dict__", {})

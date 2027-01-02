@@ -828,7 +828,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="print clear summary as JSON"
     )
     from loopty.backends.aot.wheel import _register_cli_subparser
-    from loopty.verify.verdict import command
+    from loopty.backends.verdict import command
 
     _register_cli_subparser(verbs)
     command.add_parser(verbs)
@@ -1475,7 +1475,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 0
     from loopty.backends.aot.wheel import _cli_aot_wheel_build
-    from loopty.verify.verdict import command
+    from loopty.backends.verdict import command
 
     dispatch = {
         "run": RunVerb().run,

@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from loopty.verify.verdict.record import CHECKED, TIERS, Verdict
+from loopty.backends.verdict.record import CHECKED, TIERS, Verdict
 
 __all__ = ["Change", "VerdictWeaker", "compare", "require_no_weaker"]
 

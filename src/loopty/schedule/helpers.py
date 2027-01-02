@@ -989,7 +989,7 @@ def _cell_names(
 
 def _from_schedule(built: Any, sched: Any) -> Any:
     """``built``, which now knows ``sched``, so that its verdict can be asked for."""
-    from loopty.verify.verdict.gather import remember
+    from loopty.backends.verdict.gather import remember
 
     return remember(built, sched)
 

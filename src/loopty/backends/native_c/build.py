@@ -824,7 +824,7 @@ def compile_native_c(
         or pkg._from_disk(unit)
         or pkg._build_alone(unit)
     )
-    from loopty.verify.verdict.gather import remember
+    from loopty.backends.verdict.gather import remember
 
     return remember(
         pkg._handle(
@@ -941,7 +941,7 @@ def compile_kernel(
         kept = pkg._load_kept(entry)
         if kept is not None:
             kept.basis = _check_basis_again(kept)
-            from loopty.verify.verdict.gather import remember
+            from loopty.backends.verdict.gather import remember
 
             def scheduled() -> Any:
                 from loopty.schedule import Schedule
