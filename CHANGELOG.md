@@ -6,6 +6,22 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **[What you can rely on](docs/trust.md)** (#1116): one page that says what is proved,
+  decided and tested, what is trusted, what is not claimed, and which holes we know of.
+
+### Fixed
+
+- **A kept answer stands only for what it was given to** (#1116):
+  - isl's answers are kept under the code of the fast paths too, which answer for isl.
+    Answers from before are asked again once.
+  - The compiled Lean files are made from the text they are kept under, and kept by the
+    exact build of Lean. They are not read from a directory that other users can write to,
+    and with the cache off no longer from a known place in `/tmp`.
+  - `loopty run` gives no answer for a file that was edited while it ran.
+  - An array of Python objects has no digest. Its bytes are addresses.
+
 ## [0.22.0] - 2026-12-30
 
 ### Added

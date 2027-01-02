@@ -42,6 +42,7 @@ The kernel says what to compute. The schedule says in which order, and where.
 [Quickstart](https://xywei.github.io/loopty/quickstart.html) ·
 [Methods catalogue](https://xywei.github.io/loopty/methods.html) ·
 [AOT, `StageBundle` & FFI](https://xywei.github.io/loopty/aot.html) ·
+[What you can rely on](https://xywei.github.io/loopty/trust.html) ·
 [Soundness & numerics](https://xywei.github.io/loopty/verification-and-numerics.html) ·
 [Documentation](https://xywei.github.io/loopty/)
 

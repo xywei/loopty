@@ -565,20 +565,34 @@ def emitted_code_key(
         return None
 
 
+def _isl_judges() -> tuple[Path, ...]:
+    """The files whose code gives a verdict that is kept."""
+    verify = Path(__file__).resolve().parents[1] / "verify"
+    return (
+        verify / "oracle.py",
+        verify / "isl_quota.py",
+        *sorted((verify / "isl_fastpaths").glob("*.py")),
+    )
+
+
+def _signatures(paths: Sequence[Path]) -> tuple[tuple[int, int], ...]:
+    """The size and the time of each file; :class:`OSError` where one is gone."""
+    return tuple((st.st_size, st.st_mtime_ns) for st in map(os.stat, paths))
+
+
 def _isl_env_fingerprint() -> tuple[Any, ...] | None:
-    """Return ``(format_v, islpy_version, oracle_py_digest)``, or ``None`` if edited."""
+    """Return ``(format_v, islpy_version, judges_digest)``, or ``None`` if edited."""
     now = time.monotonic()
     with _LOCK:
         cached = _ISL_ENV_CACHE.get("fp")
-        oracle_path: Path | None = _ISL_ENV_CACHE.get("oracle_path")
-        oracle_sig: tuple[int, int] | None = _ISL_ENV_CACHE.get("oracle_sig")
+        judges: tuple[Path, ...] | None = _ISL_ENV_CACHE.get("judges")
+        kept: tuple[tuple[int, int], ...] | None = _ISL_ENV_CACHE.get("signatures")
         checked_at: float = _ISL_ENV_CACHE.get("checked_at", 0.0)
         if cached is not None and (now - checked_at) < 5.0:
             return cached
-        if cached is not None and oracle_path is not None:
+        if cached is not None and judges is not None:
             try:
-                st = os.stat(oracle_path)
-                if (st.st_size, st.st_mtime_ns) == oracle_sig:
+                if _signatures(judges) == kept:
                     _ISL_ENV_CACHE["checked_at"] = now
                     return cached
             except OSError:
@@ -599,24 +613,27 @@ def _isl_env_fingerprint() -> tuple[Any, ...] | None:
         except Exception:  # noqa: BLE001
             isl_ver = "unknown"
 
-    oracle_file = Path(__file__).resolve().parents[1] / "verify" / "oracle.py"
+    judges = _isl_judges()
+    digest = hashlib.blake2b(digest_size=16)
     try:
-        st = os.stat(oracle_file)
-        sig = (st.st_size, st.st_mtime_ns)
+        signatures = _signatures(judges)
         imported = getattr(loopty, "_IMPORTED_NS", None)
-        if imported is not None and st.st_mtime_ns > imported:
+        if imported is not None and any(
+            time_ns > imported for _, time_ns in signatures
+        ):
             return None
-        oracle_digest = hashlib.blake2b(
-            oracle_file.read_bytes(), digest_size=16
-        ).hexdigest()
+        for path in judges:
+            text = path.read_bytes()
+            digest.update(f"{path.name}:{len(text)}:".encode())
+            digest.update(text)
     except OSError:
         return None
 
-    fp = (CACHE_FORMAT_VERSION, str(isl_ver), oracle_digest)
+    fp = (CACHE_FORMAT_VERSION, str(isl_ver), digest.hexdigest())
     with _LOCK:
         _ISL_ENV_CACHE["fp"] = fp
-        _ISL_ENV_CACHE["oracle_path"] = oracle_file
-        _ISL_ENV_CACHE["oracle_sig"] = sig
+        _ISL_ENV_CACHE["judges"] = judges
+        _ISL_ENV_CACHE["signatures"] = signatures
         _ISL_ENV_CACHE["checked_at"] = now
     return fp
 

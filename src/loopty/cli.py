@@ -349,9 +349,13 @@ class RunVerb:
         )
 
     def run(self, args: Any, /) -> int:
+        from loopty.verify.edited import answered
+        found = answered(args.file, lambda: self._establish(args))
+        return 1 if found is None else self._report(args, *found)
+
+    def _establish(self, args: Any) -> tuple[Any, _Claims, int]:
         from lanky.check import import_path
-        from lanky.cli import refutation_lines, report_raised
-        from lanky.ledger import Ledger, Status
+        from lanky.ledger import Ledger
         from lanky.plugins import registry
 
         from loopty.backends.executor import LoopyExecutor, differences, emit_code
@@ -464,7 +468,11 @@ class RunVerb:
                 getattr(fact.term, "lean_obligation", None)
             ):
                 ledger.add(prove(fact))
+        return ledger, claims, failures
 
+    def _report(self, args: Any, ledger: Any, claims: _Claims, failures: int) -> int:
+        from lanky.cli import refutation_lines, report_raised
+        from lanky.ledger import Status
         if len(ledger):
             print()
             print(_rendered(ledger))
@@ -473,7 +481,7 @@ class RunVerb:
             report_proved(ledger)
             if (report_missing := _missing_report()) is not None:
                 report_missing(ledger)
-            report_unproved(ledger, verbose=verbose)
+            report_unproved(ledger, verbose=getattr(args, "verbose", False))
         report_raised(ledger)
         if (
             show_lean := getattr(args, "show_lean", None)
