@@ -135,7 +135,7 @@ again.
 - **A quick edit can be missed.** Python keeps a compiled copy of each file. It takes the old
   copy if you save twice within a second and the length stays the same. `loopty run` and
   `loopty check` then answer for the old text. Lanky 0.19 has this hole, and
-  [the fix](https://github.com/xywei/lanky/issues/342) belongs there. Until you have it, set
+  [the fix](https://github.com/xywei/lanky/pull/346) comes with the next one. Until then, set
   `PYTHONDONTWRITEBYTECODE=1` and delete the `__pycache__` folders you have.
 - **An imported file can change during a run.** With Lanky 0.19, `loopty run` looks again at the
   file you named, and not at the files it imports. The same Lanky issue covers this.
