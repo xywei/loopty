@@ -165,82 +165,148 @@ def _certify_with_fallback(
         lemmas_used=lemmas,
     )
 
-    # First try exact lanky PolynomialOracle (available on lanky 0.12.1+) by
-    # abstracting pure LOADs to fresh Real vars and expanding fma(a,b,c) -> a*b+c.
+    if new := _does_something_new(arena, baseline.arena_root_id, winner.arena_root_id):
+        return proof, FallbackProofVerification(
+            verified=False,
+            status="declined",
+            oracle="arena-atoms",
+            steps_checked=1,
+            lemmas_used=lemmas,
+            detail=f"the candidate {new}, which the baseline does not",
+        )
+
+    # lanky's PolynomialOracle decides ring identities over the atoms.
     poly_ver = _verify_pair_with_polynomial_oracle(
         arena, baseline.arena_root_id, winner.arena_root_id, lemmas
     )
     if poly_ver is not None:
         return proof, poly_ver
 
-    # Exact rational multi-point evaluation fallback in TermArena.
-    verified, detail = _verify_pair_exact_rational(
+    # Exact evaluation at a few points can refute an identity, never prove it.
+    agreed, detail = _verify_pair_exact_rational(
         arena, baseline.arena_root_id, winner.arena_root_id
     )
     ver = FallbackProofVerification(
-        verified=verified,
-        status="decided" if verified else "refuted",
+        verified=False,
+        status="tested" if agreed else "refuted",
         oracle="arena-exact-rational",
         steps_checked=1,
         lemmas_used=lemmas,
-        detail=detail,
+        detail=detail or "agrees at a few points, which is no proof",
     )
     return proof, ver
+
+
+#: The constant exponents the polynomial check expands.
+_LARGEST_EXPONENT = 16
+
+
+def _small_power(arena: TermArena, nid: NodeId) -> bool:
+    exponent = arena.children[nid][1]
+    value = arena.literals[exponent]
+    return (
+        arena.op_tags[exponent] is OpTag.CONST
+        and type(value) is int
+        and 0 <= value <= _LARGEST_EXPONENT
+    )
+
+
+def _finite_constant(arena: TermArena, nid: NodeId) -> bool:
+    value = arena.literals[nid]
+    return (
+        arena.op_tags[nid] is OpTag.CONST
+        and isinstance(value, int | float | Fraction)
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
 
 
 def _arena_to_abstract_lanky_term(
     arena: TermArena,
     root_id: NodeId,
-    load_to_var: dict[NodeId, str],
-) -> tuple[Any, set[str]]:
-    """Convert an arena DAG to ``lanky.terms`` with LOADs abstracted and FMA lowered."""
+    atoms: dict[tuple[str, NodeId], str],
+) -> tuple[Any, set[tuple[str, NodeId]]]:
+    """Convert an arena DAG to a polynomial in ``lanky.terms`` over opaque atoms.
+
+    A variable, a read, a call and every other operation that is not ring
+    arithmetic is an atom, named by its node, and so is the inverse of a divisor
+    that is not a constant. What is inside an atom is not looked at: one node is
+    one expression. Returns the atoms met as well.
+    """
     import lanky.terms as lt
 
     memo: dict[NodeId, Any] = {}
-    free_names: set[str] = set()
-    op_tags = arena.op_tags
-    children = arena.children
-    literals = arena.literals
+    met: set[tuple[str, NodeId]] = set()
 
-    for nid in arena.topological_order(root_id):
-        op = op_tags[nid]
-        kids = tuple(memo[c] for c in children[nid])
-        lit = literals[nid]
+    def atom(kind: str, nid: NodeId) -> Any:
+        key = (kind, nid)
+        met.add(key)
+        return lt.Var(atoms.setdefault(key, f"__rsi_atom_{len(atoms)}"))
 
-        if op is OpTag.CONST:
-            if isinstance(lit, float) and math.isfinite(lit):
-                memo[nid] = Fraction(lit)
-            else:
-                memo[nid] = lit
-        elif op is OpTag.VAR:
-            name = str(lit)
-            free_names.add(name)
-            memo[nid] = lt.Var(name)
-        elif op is OpTag.LOAD:
-            vname = load_to_var.get(nid)
-            if vname is None:
-                vname = f"__rsi_load_{len(load_to_var)}"
-                load_to_var[nid] = vname
-            free_names.add(vname)
-            memo[nid] = lt.Var(vname)
-        elif op is OpTag.ADD:
-            memo[nid] = lt.Add(kids)
-        elif op is OpTag.SUB:
-            memo[nid] = lt.Add((kids[0], lt.Product((-1, kids[1]))))
-        elif op is OpTag.MUL:
-            memo[nid] = lt.Product(kids)
-        elif op is OpTag.NEG:
-            memo[nid] = lt.Product((-1, kids[0]))
-        elif op is OpTag.POW:
-            memo[nid] = lt.Power(kids[0], kids[1])
-        elif op is OpTag.DIV:
-            memo[nid] = lt.Quotient(kids[0], kids[1])
-        elif op is OpTag.CALL and lit == "fma" and len(kids) == 3:
-            memo[nid] = lt.Add((lt.Product((kids[0], kids[1])), kids[2]))
-        else:
-            raise TypeError(f"Non-polynomial op {op.name}")
+    def operands(nid: NodeId) -> tuple[NodeId, ...]:
+        """The children that the polynomial is built from."""
+        op, kids = arena.op_tags[nid], arena.children[nid]
+        if op in (OpTag.ADD, OpTag.SUB, OpTag.MUL, OpTag.NEG):
+            return kids
+        if op is OpTag.CALL and arena.literals[nid] == "fma" and len(kids) == 3:
+            return kids
+        if op is OpTag.DIV or (op is OpTag.POW and _small_power(arena, nid)):
+            return kids[:1]
+        return ()
 
-    return memo[root_id], free_names
+    def made(nid: NodeId) -> Any:
+        op, kids = arena.op_tags[nid], arena.children[nid]
+        if _finite_constant(arena, nid):
+            return Fraction(arena.literals[nid])
+        of = [memo[kid] for kid in operands(nid)]
+        if not of:
+            return atom("value", nid)
+        if op is OpTag.ADD:
+            return lt.Add(tuple(of))
+        if op is OpTag.SUB:
+            return lt.Add((of[0], lt.Product((-1, of[1]))))
+        if op is OpTag.MUL:
+            return lt.Product(tuple(of))
+        if op is OpTag.NEG:
+            return lt.Product((-1, of[0]))
+        if op is OpTag.POW:
+            return lt.Power(of[0], arena.literals[kids[1]])
+        if op is OpTag.DIV:
+            divisor = arena.literals[kids[1]]
+            if _finite_constant(arena, kids[1]) and divisor != 0:
+                return lt.Product((of[0], 1 / Fraction(divisor)))
+            return lt.Product((of[0], atom("inverse", kids[1])))
+        return lt.Add((lt.Product((of[0], of[1])), of[2]))  # fma
+
+    pending = [root_id]
+    while pending:
+        nid = pending[-1]
+        left = [kid for kid in operands(nid) if kid not in memo]
+        if left:
+            pending.extend(left)
+            continue
+        pending.pop()
+        if nid not in memo:
+            memo[nid] = made(nid)
+    return memo[root_id], met
+
+
+def _does_something_new(
+    arena: TermArena, baseline_id: NodeId, candidate_id: NodeId
+) -> str:
+    """What ``candidate_id`` evaluates that ``baseline_id`` does not, or nothing.
+
+    ``x[i+9] - x[i+9]`` is zero over the reals, and still reads ``x[i+9]``. Only
+    the baseline's accesses, calls and divisors were checked, so a candidate has
+    to do with those.
+    """
+    atoms: dict[tuple[str, NodeId], str] = {}
+    _term, had = _arena_to_abstract_lanky_term(arena, baseline_id, atoms)
+    _term, has = _arena_to_abstract_lanky_term(arena, candidate_id, atoms)
+    for kind, nid in sorted(has - had):
+        text = str(arena.to_expr(nid, dialect="lanky"))
+        return f"divides by {text}" if kind == "inverse" else f"evaluates {text}"
+    return ""
 
 
 def _verify_pair_with_polynomial_oracle(
@@ -257,14 +323,11 @@ def _verify_pair_with_polynomial_oracle(
     except ImportError:
         return None
 
-    load_to_var: dict[NodeId, str] = {}
-    try:
-        lhs_t, lhs_vars = _arena_to_abstract_lanky_term(arena, lhs_id, load_to_var)
-        rhs_t, rhs_vars = _arena_to_abstract_lanky_term(arena, rhs_id, load_to_var)
-    except TypeError:
-        return None
+    atoms: dict[tuple[str, NodeId], str] = {}
+    lhs_t, _met = _arena_to_abstract_lanky_term(arena, lhs_id, atoms)
+    rhs_t, _met = _arena_to_abstract_lanky_term(arena, rhs_id, atoms)
 
-    names = sorted(lhs_vars | rhs_vars)
+    names = sorted(atoms.values())
     eq_term = Comparison(lhs_t, "==", rhs_t)
     binders = tuple((Var(name), Real) for name in names)
     goal = Forall(binders, eq_term) if binders else eq_term
