@@ -531,7 +531,29 @@ def transform_schedule_precision(
     sizes = schedule.sizes
     owner = getattr(source, "__name__", getattr(source, "qualname", term.name))
 
-    if isinstance(spec, str) and spec.strip().lower() == "auto":
+    from loopty.verify.tolerance_claim import (
+        bounds_of,
+        check_tol,
+        fitting_precision,
+        has_claim,
+        keep_within,
+    )
+
+    automatic = isinstance(spec, str) and spec.strip().lower() == "auto"
+    stated = f"precision({getattr(spec, 'name', spec)!r})"
+    check_tol(schedule, tol, f"{stated[:-1]}, tol={tol})")
+    if bounds is None:
+        bounds = bounds_of(schedule)
+    if automatic and tol is None and has_claim(schedule):
+        return fitting_precision(
+            schedule,
+            lambda each, width: transform_schedule_precision(
+                schedule, each, accum=width if accum is None else accum,
+                bounds=bounds, reduction_len=reduction_len, cond_est=cond_est,
+                per_block_scale=per_block_scale, error_model=error_model,
+            ),
+        )
+    if automatic:
         primary_spec, accum_spec = _select_auto_precision(
             owner=owner,
             term=term,
@@ -702,7 +724,7 @@ def transform_schedule_precision(
         out._precision_runtime = (mp_meta, dict(arr_specs))
     else:
         out._precision_runtime = None
-    return out
+    return keep_within(out, schedule, stated) if strict else out
 
 
 def schedule_precision_report(schedule: Any) -> PrecisionReport:

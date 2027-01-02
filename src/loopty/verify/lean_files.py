@@ -13,10 +13,20 @@ import shutil
 import subprocess
 import tempfile
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-__all__ = ["AXIOMS", "Checked", "LeanMissing", "check", "directory", "find_lean"]
+__all__ = [
+    "AXIOMS",
+    "Checked",
+    "LeanMissing",
+    "Refused",
+    "check",
+    "compiled",
+    "directory",
+    "find_lean",
+]
 
 #: Lean's own axioms. ``sorryAx`` and ``Lean.ofReduceBool`` are not among them.
 AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
@@ -87,29 +97,49 @@ def _run(command: list[str], path: Path, cwd: Path, timeout: float) -> tuple[int
     return done.returncode, done.stdout + done.stderr
 
 
-def _compiled(lean: str, version: str, modules: tuple[str, ...]) -> Path:
-    """The directory of the compiled files, made once for each version of Lean."""
-    from loopty.backends.disk_cache import cache_root
+class Refused(RuntimeError):
+    """Lean does not accept one of the files, with the file and what Lean said."""
 
-    source = directory()
+    def __init__(self, name: str, said: str) -> None:
+        super().__init__(f"{name}.lean: {said}")
+        self.name, self.said = name, said
+
+
+def compiled(
+    lean: str, source: Path, modules: Sequence[str], *, timeout: float
+) -> Path:
+    """The directory of the compiled files of ``source``.
+
+    They are kept in loopty's cache directory by what ``lean --version`` says and by
+    the text of the files. With the cache off, or in a directory that other users can
+    write to, they are compiled once for the process.
+
+    Raises:
+        Refused: Lean does not accept a file.
+    """
+    from loopty.backends.disk_cache import private_dir
+
+    version = subprocess.run(
+        [lean, "--version"], capture_output=True, text=True, timeout=60, check=True
+    ).stdout
+    # Lean compiles the bytes read here. The file could change before Lean opened it.
+    texts = {name: source.joinpath(f"{name}.lean").read_bytes() for name in modules}
     digest = hashlib.sha256(version.encode())
-    for name in modules:
-        digest.update(source.joinpath(f"{name}.lean").read_bytes())
-    root = cache_root() or Path(tempfile.gettempdir()) / f"loopty-{os.getuid()}"
-    done = root / "lean" / digest.hexdigest()[:24]
+    for name, text in texts.items():
+        digest.update(f"{name}:{len(text)}:".encode())
+        digest.update(text)
+    done = private_dir("lean") / digest.hexdigest()[:24]
     if done.is_dir():
         return done
-    done.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     made = Path(tempfile.mkdtemp(dir=done.parent))
     try:
+        for name, text in texts.items():
+            made.joinpath(f"{name}.lean").write_bytes(text)
         for name in modules:
             command = [lean, "-o", str(made / f"{name}.olean"), f"{name}.lean"]
-            code, said = _run(command, made, source, 600)
+            code, said = _run(command, made, made, timeout)
             if code:
-                raise LeanMissing(
-                    f"Lean {version} does not accept loopty's {name}.lean, which is "
-                    f"written for Lean 4.29.1: {said.strip()[:300]}"
-                )
+                raise Refused(name, said)
         try:
             made.rename(done)
         except OSError:  # another process was first
@@ -118,6 +148,17 @@ def _compiled(lean: str, version: str, modules: tuple[str, ...]) -> Path:
     finally:
         shutil.rmtree(made, ignore_errors=True)
     return done
+
+
+def _compiled(lean: str, version: str, modules: tuple[str, ...]) -> Path:
+    """:func:`compiled` for the files of :func:`directory`."""
+    try:
+        return compiled(lean, directory(), modules, timeout=600)
+    except Refused as exc:
+        raise LeanMissing(
+            f"Lean {version} does not accept loopty's {exc.name}.lean, which is "
+            f"written for Lean 4.29.1: {exc.said.strip()[:300]}"
+        ) from exc
 
 
 def check(

@@ -93,7 +93,10 @@ Two recipes can produce the same iteration order through different steps. [Compa
 | How do I write good Loopty? | [Cheat sheet](cheatsheet.md), [The Zen of Loopty](zen.md), [Local arrays & static typing](typing.md), and the [skill for coding agents](../skills/idiomatic-loopty/SKILL.md) |
 | Is there a ready-made verified numerical method (Krylov, FFT, ODE, Cholesky, CSR)? | [Verified numerical methods (`loopty.methods`)](methods.md) |
 | How do I build self-contained `.so`/`.a`/Wasm/wheel AOT bundles, multi-stage `StageBundle`s, `DispatchBundle`s, or call C/Fortran via `@loopty.foreign`? | [AOT libraries, `StageBundle`, wheels & FFI](aot.md) |
+| Would my claim also hold of a wrong kernel? | [Can your claim fail?](teeth.md) |
+| What is proved, what is tested, and what do I have to trust? | [What you can rely on](trust.md) |
 | How do `CheckedCallGate`, `lanky` proof witnesses, `PrecisionBudget`, `lint_numerics`, and Lean checks guarantee soundness? | [Soundness, precision & numerics](verification-and-numerics.md) and [Lean checks](lean-checks.md) |
+| How far may a result be from the real value, and what is right at a tie? | [Say how close is close enough](tolerance.md) |
 | Which occurrence of a value do I mean? | [Select an expression](selection.md) |
 | When should a copy exist? | [Plan a movement](movement.md) |
 | How many device kernels run? | [Inspect the launch plan](compilation.md) |

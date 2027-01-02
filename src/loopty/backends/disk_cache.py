@@ -1,6 +1,6 @@
 """Content-addressed persistent on-disk cache for Loopty.
 
-Caches five cross-process tiers under ``$LOOPTY_CACHE_DIR`` (or
+Caches these cross-process tiers under ``$LOOPTY_CACHE_DIR`` (or
 ``$XDG_CACHE_HOME/loopty``, defaulting to ``~/.cache/loopty``), alongside
 :mod:`loopty.backends.build_cache` (``builds/``):
 
@@ -12,7 +12,7 @@ Caches five cross-process tiers under ``$LOOPTY_CACHE_DIR`` (or
    target, options, and full source/package environment fingerprint.
 3. **Tier 3 (``isl_verdicts/``)** — Pure-math Presburger ``isl`` oracle
    verdicts (exact discharged or refuted answers with witnesses) keyed by
-   ``islpy`` version, ``oracle.py`` digest, query kind, and canonical ISL
+   ``islpy`` version, digest of the code that decides, query kind, and canonical ISL
    operand strings.
 4. **Tier 4 (``checked_kernels/``)** — What :meth:`loopty.Kernel.compile_c`
    needs to call a kernel's shared library, keyed before tracing
@@ -20,6 +20,8 @@ Caches five cross-process tiers under ``$LOOPTY_CACHE_DIR`` (or
    kernel nor checks its schedule.
 5. **Tier 5 (``compiler_checks/``)** — Which known faults each compiler has
    (:mod:`loopty.backends.known_faults`), so that it is tried only once.
+6. **``isa_simd/`` and ``blas_sweep/``** — Hand-written C for AVX-512 and for tensor
+   sweeps, compiled for one compiler, its flags and one processor.
 
 Design invariants:
 - Zero heavy top-level imports (stdlib only) to preserve ``loopty``'s lazy
@@ -34,6 +36,7 @@ Design invariants:
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import json
 import os
@@ -48,6 +51,7 @@ import time
 import warnings
 from collections import OrderedDict
 from collections.abc import Sequence
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -74,6 +78,8 @@ __all__ = [
     "isl_verdict_key",
     "max_cache_bytes",
     "native_lib_key",
+    "own_directory",
+    "private_dir",
     "put_checked_kernel",
     "put_emitted_code",
     "put_isl_verdict",
@@ -105,6 +111,8 @@ TIERS = (
     "isl_verdicts",
     "checked_kernels",
     "compiler_checks",
+    "isa_simd",
+    "blas_sweep",
 )
 
 _TRUE_TOKENS = frozenset({"1", "true", "yes", "on"})
@@ -243,6 +251,29 @@ def _safe_tier_dir(
     if tier_dir is None:
         return None
     return tier_dir / shard if shard is not None else tier_dir
+
+
+def private_dir(tier: str) -> Path:
+    """Where compiled files of ``tier`` are kept and loaded from.
+
+    With the cache off, or where other users can write to it, this is a directory of
+    the process. It is never a place in ``/tmp`` whose name is known: a library that
+    somebody else put there would be loaded.
+    """
+    return _safe_tier_dir(tier, create=True) or own_directory()
+
+
+@cache
+def own_directory() -> Path:
+    """A new directory that only this process knows, removed when it ends."""
+    made, owner = tempfile.mkdtemp(prefix="loopty-"), os.getpid()
+
+    def remove() -> None:
+        if os.getpid() == owner:  # and not a fork of it
+            shutil.rmtree(made, ignore_errors=True)
+
+    atexit.register(remove)
+    return Path(made)
 
 
 def _touch_lazy(path: Path, st: os.stat_result) -> None:
@@ -565,20 +596,34 @@ def emitted_code_key(
         return None
 
 
+def _isl_judges() -> tuple[Path, ...]:
+    """The files whose code gives a verdict that is kept."""
+    verify = Path(__file__).resolve().parents[1] / "verify"
+    return (
+        verify / "oracle.py",
+        verify / "isl_quota.py",
+        *sorted((verify / "isl_fastpaths").glob("*.py")),
+    )
+
+
+def _signatures(paths: Sequence[Path]) -> tuple[tuple[int, int], ...]:
+    """The size and the time of each file; :class:`OSError` where one is gone."""
+    return tuple((st.st_size, st.st_mtime_ns) for st in map(os.stat, paths))
+
+
 def _isl_env_fingerprint() -> tuple[Any, ...] | None:
-    """Return ``(format_v, islpy_version, oracle_py_digest)``, or ``None`` if edited."""
+    """Return ``(format_v, islpy_version, judges_digest)``, or ``None`` if edited."""
     now = time.monotonic()
     with _LOCK:
         cached = _ISL_ENV_CACHE.get("fp")
-        oracle_path: Path | None = _ISL_ENV_CACHE.get("oracle_path")
-        oracle_sig: tuple[int, int] | None = _ISL_ENV_CACHE.get("oracle_sig")
+        judges: tuple[Path, ...] | None = _ISL_ENV_CACHE.get("judges")
+        kept: tuple[tuple[int, int], ...] | None = _ISL_ENV_CACHE.get("signatures")
         checked_at: float = _ISL_ENV_CACHE.get("checked_at", 0.0)
         if cached is not None and (now - checked_at) < 5.0:
             return cached
-        if cached is not None and oracle_path is not None:
+        if cached is not None and judges is not None:
             try:
-                st = os.stat(oracle_path)
-                if (st.st_size, st.st_mtime_ns) == oracle_sig:
+                if _signatures(judges) == kept:
                     _ISL_ENV_CACHE["checked_at"] = now
                     return cached
             except OSError:
@@ -599,24 +644,27 @@ def _isl_env_fingerprint() -> tuple[Any, ...] | None:
         except Exception:  # noqa: BLE001
             isl_ver = "unknown"
 
-    oracle_file = Path(__file__).resolve().parents[1] / "verify" / "oracle.py"
+    judges = _isl_judges()
+    digest = hashlib.blake2b(digest_size=16)
     try:
-        st = os.stat(oracle_file)
-        sig = (st.st_size, st.st_mtime_ns)
+        signatures = _signatures(judges)
         imported = getattr(loopty, "_IMPORTED_NS", None)
-        if imported is not None and st.st_mtime_ns > imported:
+        if imported is not None and any(
+            time_ns > imported for _, time_ns in signatures
+        ):
             return None
-        oracle_digest = hashlib.blake2b(
-            oracle_file.read_bytes(), digest_size=16
-        ).hexdigest()
+        for path in judges:
+            text = path.read_bytes()
+            digest.update(f"{path.name}:{len(text)}:".encode())
+            digest.update(text)
     except OSError:
         return None
 
-    fp = (CACHE_FORMAT_VERSION, str(isl_ver), oracle_digest)
+    fp = (CACHE_FORMAT_VERSION, str(isl_ver), digest.hexdigest())
     with _LOCK:
         _ISL_ENV_CACHE["fp"] = fp
-        _ISL_ENV_CACHE["oracle_path"] = oracle_file
-        _ISL_ENV_CACHE["oracle_sig"] = sig
+        _ISL_ENV_CACHE["judges"] = judges
+        _ISL_ENV_CACHE["signatures"] = signatures
         _ISL_ENV_CACHE["checked_at"] = now
     return fp
 

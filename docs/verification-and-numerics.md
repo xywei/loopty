@@ -43,6 +43,9 @@ never conflated.
 
 ## 2. Cross-stage `PrecisionBudget` propagation
 
+This budget is for a whole bundle. A single kernel can state its own tolerance, and what is
+right at a tie: [Say how close is close enough](tolerance.md).
+
 A pipeline whose downstream stage runs in `fp32` or `fp64` can still violate
 its accuracy target if an upstream buffer was quantized to `fp16` (`u_16 = 2^-11`)
 or amplified by a large condition number. `PrecisionBudget` and
@@ -304,6 +307,6 @@ If you proved the conditions yourself, leave the checks out with
 breaks one can then read or write outside your arrays. The list still says `checked`,
 because it describes the calls with checks.
 
-See also [Lean checks](lean-checks.md), [The Lean checker](lean-meaning.md),
+See also [Can your claim fail?](teeth.md), [Lean checks](lean-checks.md), [The Lean checker](lean-meaning.md),
 [Transform contracts](contracts.md), [CPU builds & SIMD](host.md), and
 [AOT libraries & peer backends](aot.md).

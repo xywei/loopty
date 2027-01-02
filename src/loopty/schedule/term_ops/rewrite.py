@@ -187,7 +187,7 @@ class _ScheduleRewriteMixin:
             out._fact_id("math", steps, "compared"),
         )
         out._rewrites = (*self.__dict__.get("_rewrites", ()), rows)
-        return out
+        return self._kept_within(out, text)
 
     @property
     def rewrites(self) -> tuple[Any, ...]:

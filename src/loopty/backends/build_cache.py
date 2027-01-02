@@ -160,6 +160,8 @@ def _read(obj: Any) -> tuple[tuple[Any, ...], list[Any]]:
     if isinstance(obj, set | frozenset):
         return (name, *sorted(_stream(item) for item in obj)), []
     if isinstance(obj, np.ndarray):
+        if obj.dtype.hasobject:  # its bytes are addresses
+            raise _Unknown(name)
         data = np.ascontiguousarray(obj)
         return (name, obj.dtype.str, obj.shape, data.tobytes()), []
     if isinstance(obj, np.generic):

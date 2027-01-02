@@ -253,6 +253,7 @@ def _resolve_stage_for_target(obj: Any, target: str) -> tuple[Any, Any, Any]:
     from loopty.backends.executor import _off_the_stack, _resolve
     from loopty.schedule import Schedule
     from loopty.verify.decided import check_basis
+    from loopty.verify.tolerance_claim import check_claim
 
     obj = _unwrap_sched_or_kernel(obj)
     is_sched = isinstance(obj, Schedule)
@@ -272,6 +273,7 @@ def _resolve_stage_for_target(obj: Any, target: str) -> tuple[Any, Any, Any]:
         tkey = (id(identity_term), target)
         cached = _TERM_STAGE_CACHE.get(tkey)
         if cached is not None and cached[0] is identity_term:
+            check_claim(obj, target)  # the term alone does not know the claim
             check_basis(identity_term, checked_by_calls=False)
             return cached
 

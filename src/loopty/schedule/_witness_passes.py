@@ -927,6 +927,8 @@ class _ScheduleWitnessMixin:
             if isinstance(storage, str) and storage == "packed" and name in domains
         )
         deriv_facts = self.__dict__.get("_derivation_facts", ())
+        from loopty.verify.tolerance_claim import claim_facts
+
         return (
             *deriv_facts,
             *rows,
@@ -935,7 +937,18 @@ class _ScheduleWitnessMixin:
             *prec_facts,
             *pack_facts,
             *(fact for fact in places if fact is not None),
+            *claim_facts(self),
         )
+
+    def tolerance_report(self) -> str:
+        """What the kernel claims of its rounding, and what this schedule keeps to.
+
+        The table has the bound for the kernel as written and for this schedule,
+        beside ``within=`` and ``tie_margin=`` of ``@kernel``.
+        """
+        from loopty.verify.tolerance_claim import tolerance_report
+
+        return tolerance_report(self)
 
     def _untagged_for_readback(self) -> Any | None:
         """Return a copy of this schedule without parallel/SIMD/unroll tags."""
