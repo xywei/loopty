@@ -116,7 +116,8 @@ for best in ([0, 0], [1, 0], [2, 0]):
 ```
 
 The first point is as far from centre 0 as from centre 1, so both pass. Centre 2 is
-further away by more than the margin, and is wrong. Compiled results are judged the
+further away by more than the margin, and is wrong. Each cell is judged on its own: two
+cells that answer one tie in different ways both pass. Compiled results are judged the
 same way:
 
 ```python

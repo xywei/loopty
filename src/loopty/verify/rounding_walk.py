@@ -587,8 +587,8 @@ class _Walk:
             most = low if low < held.low else high
             raise NoBound(
                 f"{what} is computed in integers and may be as large as "
-                f"{_short(most)}, which {held.name} does not hold. Make a real number of the first "
-                "one, as in 1.0 * k[i]"
+                f"{_short(most)}, which {held.name} does not hold. Make a real "
+                "number of the first one, as in 1.0 * k[i]"
             )
 
     def sum(self, children: Sequence[Any]) -> Moved:
