@@ -6,6 +6,20 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The skill for coding agents starts with the check loop** (#1129): one small
+  kernel that states what it computes, the two commands that check it, five rules
+  (state the claim first, check after every edit, what done means, never buy a
+  pass, show that the claim has teeth), and what to do about each message. A test
+  runs the example, and checks the names, commands and presets in the skill.
+
+### Fixed
+
+- **A command in both bundled skills raised `TypeError`** (#1129):
+  `facts_for(term, IslOracle())` is now `decided_facts(term)`. Run
+  `loopty install-skill --force` to update an installed copy.
+
 ## [0.22.0] - 2026-12-30
 
 ### Added
