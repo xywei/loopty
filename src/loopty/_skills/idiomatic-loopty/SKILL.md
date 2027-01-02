@@ -7,6 +7,68 @@ description: Write, verify, schedule, profile, and compile idiomatic Loopty kern
 
 Follow [The Zen of Loopty](./zen.md) ([online](https://xywei.github.io/loopty/zen.html)). Author each `@kernel` at its **mathematically natural boundary**, push every machine decision into checked `Schedule` transforms and presets, bind external C/Fortran libraries via typed `@loopty.foreign` (`LIRForeignCall`), build self-contained native or WebAssembly artifacts through `loopty.aot`, and never paste ad-hoc `gcc`/`ctypes` C99 glue around a missing compiler primitive.
 
+## Start here: the check loop
+
+Write the kernel, say what it computes, and let Loopty check both. Save this as `row_offsets.py`:
+
+```python
+from __future__ import annotations
+
+import numpy as np
+
+from loopty import Arr, Fin, Nat, Schedule, kernel
+
+
+@kernel
+def row_offsets(count: Arr[Fin[n], Nat], start: Arr[Fin[n + 1], Nat]) -> (
+    (start[0] == 0) & all(start[r + 1] == start[r] + count[r] for r in Fin[n])
+):
+    """Where each row of a sparse matrix starts."""
+    start[0] = 0
+    for r in count.dom:
+        start[r + 1] = start[r] + count[r]
+
+
+plan = Schedule(row_offsets, target="c").split(row_offsets.r, 4)
+
+
+def example_inputs():
+    return {"count": np.array([3, 0, 2, 5, 1]), "start": np.zeros(6, dtype=np.int64)}
+```
+
+The return annotation is the **claim**: what is true of the arrays when the kernel returns. Two commands check the file:
+
+```sh
+loopty check row_offsets.py   # does the claim hold, and is the schedule legal?
+loopty run row_offsets.py     # compile the schedule and compare it with the NumPy run
+```
+
+### Five rules
+
+1. **State the claim first.** Write the `->` line before the body. Without it, `loopty check` only says that the kernel is legal: reads and writes stay in bounds and run in a valid order. A kernel that adds where it should multiply passes. Where a claim is awkward to write, compare the kernel with an independent NumPy expression in a test.
+2. **Check after every edit.** Run both commands after each change to the kernel, the claim or the schedule. Change one thing at a time.
+3. **Done means both commands exit 0, and you have read the rows.** `loopty check` exits 1 when something is false. It exits 0 when a question is still open. Run `loopty check --table row_offsets.py`: a row that reads `assumed` is a question nobody answered, and a claim that reads `tested` was only tried on a few inputs. `loopty run` exits 0 too when it ran nothing, because the file has no `example_inputs()` or the target is missing here. Look for its row `the scheduled run of ... agrees with the native run`.
+4. **Never buy a pass.** Do not weaken or delete the claim, widen a tolerance, or add `.assume(...)`, `waive(...)`, `waive_reason=` or `strict=False` to silence a check. An assumption belongs in the code only if the problem really has it, and then you say so. If a row stays open, stop and report it: which row, what it says, and what you tried.
+5. **Show that the claim has teeth.** Break the body on purpose, and check again. With `count[0]` in place of `count[r]`, the check has to exit 1:
+
+   ```text
+   row_offsets (start[0] == 0 and (forall r in Fin(n). start[r + 1] == start[r] + count[r])) is false: it breaks at input = example_inputs().
+   ```
+
+   Then put the body back. If the broken kernel passes, the claim says too little.
+
+   `loopty check --teeth row_offsets.py` does more of this for you. It changes the kernel in small ways and lists the changes that each claim and each `test_*` function rejects. Read two parts of it: a claim marked `NO TEETH` rejected none of them, and `Blind spots` are wrong kernels that nothing in the file rejects.
+
+### Read a failed check
+
+| What you see | What it means | What to do |
+| --- | --- | --- |
+| The claim `is false: it breaks at input = ...` | The kernel ran on that input, and the claim did not hold. | Work that input out by hand. Then fix the body, or the claim if it says the wrong thing. |
+| `... is in bounds ... is false: ... except [a0=0, a1=0] at [k=0, m=1, n=1]` | At these sizes the kernel touches a cell the array does not have. `a0`, `a1` are its indices. | Fix the loop's range or the array's type. |
+| `IllegalCast`, with a `Witness:` line | The schedule step would run two iterations in the wrong order, and here are the two. | Read the `Fix:` line, and change the schedule. On `row_offsets`, `.parallel_for(row_offsets.r)` is refused this way: each row needs the one before it. |
+| `assumed`, on *the traced term computes what the body computes* | The body did not run on NumPy, so nothing compared it with what was checked. | Call the kernel on `example_inputs()` to see the error. A common cause is a size from `dims(...)` used as a value in the body. Write `y.dom.size` there. |
+| `could not be imported` | The file raised an error, a refused schedule included. | Read the last lines of the message. |
+
 ## 1. The Unified 3-Concept Architecture
 
 Loopty has **exactly three** user-facing concepts (retired `@program`, top-level `Pipeline`, `Stage`, `Scratch`, `when`, and legacy module aliases are gone):
@@ -45,7 +107,7 @@ If Loopty prevents you from keeping a mathematically natural boundary without sp
 Execute these five steps in order. Do not skip directly from writing a kernel to hand-tuning or benchmarking.
 
 ### Step 1 — Write a minimal, textbook `@kernel`
-- Declare symbolic dimensions with `dims("M K N")`, generic element types with `DType("T", default=Real, kind="floating")` (or `kind="real_or_complex"` for generic `Real | Complex` / `complex64` / `complex128`), and compile-time flags with `Const[bool | int | str]` (zero-branch dead-branch eliminated in both polyhedral and non-polyhedral LIR). Keep mathematical literals plain (`0.5`, `1.0`) rather than hardcoding `np.float32(...)` casts.
+- Declare symbolic dimensions with `dims("M K N")` (it returns a tuple, so one name is `(n,) = dims("n")`), generic element types with `DType("T", default=Real, kind="floating")` (or `kind="real_or_complex"` for generic `Real | Complex` / `complex64` / `complex128`), and compile-time flags with `Const[bool | int | str]` (zero-branch dead-branch eliminated in both polyhedral and non-polyhedral LIR). Keep mathematical literals plain (`0.5`, `1.0`) rather than hardcoding `np.float32(...)` casts.
 - Use typed index spaces (`Fin[n]` — unbound `Fin[d]` bounds are rejected immediately at trace time — `Ragged("csr")`, `Where[...]`, `Distinct[Fin[m]]`) and generator reductions (`reduce_sum`, `reduce_max`, `reduce_min`, `argmin`, `argmax`).
 - **Concrete-int loop rule (`Fin[k]` vs `Fin.loop(k)` vs `Fin.unrolled(k)`)**: `Fin[k]` with a concrete Python `int` **unrolls at trace time** (duplicating statements, triggering `PerformanceWarning` on large counts, and risking ISL op-quota blowup). Always use **`Fin.loop(k)`** for fixed-count loops (e.g. SIMD `vec_w=8/16`, fixed-step recurrences) to keep a single compact, vectorizable IR loop; use **`Fin.unrolled(k)`** only for tiny counts where the body needs `i` as a Python `int`; keep `Fin[n]` for symbolic `Dim` bounds.
 - Express multi-stage workflows by calling sub-`@kernel`s inside a top-level `@kernel` with body-local intermediates (`mid: Arr[Fin[n], T]`) or `@loopty.stage` / `StageBundle` — never duplicate bodies or invent ad-hoc C drivers.
@@ -55,7 +117,7 @@ Execute these five steps in order. Do not skip directly from writing a kernel to
 
 ### Step 2 — Verify natively on NumPy & discharge `IslOracle()`
 - Call the `@kernel` directly on small rectangular and edge-case NumPy inputs (including `size == 0`, odd tails, negative values, and `NaN`-filled outputs to prove every output cell is written) and compare against an independent NumPy reference.
-- Run `facts = facts_for(knl.term, IslOracle())` (or `decided_facts(knl.term)`) and assert **0 `Status.REFUTED`**.
+- Run `facts = decided_facts(knl.term)` and assert **0 `Status.REFUTED`**. (`facts_for(knl.term)` only states the claims. It decides nothing.)
 - For kernels with residual non-Presburger claims, run `lanky check <file.py>`.
 - Fix any refuted bound or domain guard *now*, before touching a schedule.
 
@@ -69,7 +131,7 @@ Execute these five steps in order. Do not skip directly from writing a kernel to
 - Inspect `sched.roofline(profile=dev, shapes=...)` and `sched.suggest_optimizations(profile=dev, shapes=...)` on the dominant stage first.
 
 ### Step 4 — Transform via checked `Schedule` presets, regions & passes
-- Start from a checked preset on `Schedule` or `@kernel.compile`:
+- Start from a checked preset. It is an argument of `compile`, on a `Schedule` or a kernel: `Schedule(knl).compile(preset="cpu_fast")`.
   - CPU: `preset="cpu_fast"`, `"cpu_ragged_csr"`, `"cpu_tensor_sweep"`, `"cpu_recurrence"` (affine `Schedule`s lower through hard-dependency `loopy` into disk-cached C99; non-affine enclosing control flow uses `LIR` strictly as the non-polyhedral glue layer above `loopy` below `TermIR` with `loopy_outline` lowering affine regions).
   - GPU: `preset="gpu_opencl"`, `"gpu_cuda"` (lowers via `loopy`).
   - AOT: `preset="aot_native"`, `"aot_wasm"`.

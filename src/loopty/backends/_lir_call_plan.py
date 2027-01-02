@@ -434,11 +434,19 @@ def _run_slow_lir_validation(
 
     no_tables(supplied_src)
     for cname, cval in kernel._const_values.items():
-        if cname in unwrapped and unwrapped[cname] != cval:
-            raise TypeError(
-                f"{kernel.name} was compiled with {cname}={cval!r}, "
-                f"got {unwrapped[cname]!r}"
-            )
+        if cname in unwrapped:
+            passed_cval = unwrapped[cname]
+            if cval is None:
+                if passed_cval is not None:
+                    raise TypeError(
+                        f"{kernel.name} was compiled with {cname}=None, "
+                        f"got {type(passed_cval).__name__}"
+                    )
+            elif passed_cval != cval:
+                raise TypeError(
+                    f"{kernel.name} was compiled with {cname}={cval!r}, "
+                    f"got {passed_cval!r}"
+                )
 
     # 1. Full CallContract check (disjointness, shapes, Fin/Nat/Int/Bool/Distinct,
     #    ragged offsets/monotonicity/sibling-agreement, scalar sorts, writeable outputs)
@@ -632,7 +640,19 @@ def _build_lir_layout_key(
             else:
                 parts.append(("inferred",))
     if kernel._const_values:
-        parts.append(tuple((k, unwrapped.get(k)) for k in sorted(kernel._const_values)))
+        const_parts: list[tuple[str, Any]] = []
+        for k in sorted(kernel._const_values):
+            v = unwrapped.get(k)
+            expected = kernel._const_values[k]
+            if expected is None:
+                if v is not None:
+                    return None
+                const_parts.append((k, None))
+            else:
+                if isinstance(v, np.ndarray):
+                    return None
+                const_parts.append((k, v))
+        parts.append(tuple(const_parts))
     return tuple(parts)
 
 

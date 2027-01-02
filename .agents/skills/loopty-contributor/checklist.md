@@ -23,7 +23,7 @@ Run every item in your isolated worktree before pushing:
 - [ ] **Root cause, not band-aid**: zero swallowed `IllegalCast` / `UndecidedFact`, zero disabled `verify_readback`, zero unverified C-string glue.
 - [ ] **Minimal regression test**: `< 40`-line reproducer captured under `tests/` with edge cases (`size == 0`, odd tails, `NaN`-filled outputs, aliasing where relevant).
 - [ ] **Parity & readback**: compiled output matches native NumPy (`check_against_native`) and passes `verify_readback="strict"`.
-- [ ] **Obligations**: `facts_for(knl.term, IslOracle())` reports **`0 refuted`** (and `verify_template_domain_contract` passes if adding a backend template).
+- [ ] **Obligations**: `decided_facts(knl.term)` reports **`0 refuted`** (and `verify_template_domain_contract` passes if adding a backend template).
 - [ ] **Architecture & modularity gates** (`0` monoliths >= `1,500 LOC`):
   ```sh
   uv run pytest <targeted_tests> \
@@ -84,7 +84,7 @@ gh issue create --repo xywei/loopty \
 ## Minimal Reproducer (< 40 lines, loopty + numpy only)
 ```python
 import numpy as np
-from loopty import Arr, Fin, IslOracle, Schedule, dims, facts_for, kernel
+from loopty import Arr, Fin, Schedule, dims, kernel
 
 # paste runnable reproducer here
 ```

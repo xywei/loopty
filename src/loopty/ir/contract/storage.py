@@ -484,6 +484,10 @@ def argument_array(
     not see what the caller writes into the array later.
     """
     want = np.dtype(dtype)
+    if value is None:
+        raise TypeError(
+            f"argument {name!r} of {kernel} expects an array, got None"
+        )
     if hasattr(value, "numpy"):
         value = value.numpy()
 

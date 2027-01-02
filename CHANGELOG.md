@@ -39,6 +39,11 @@ All notable changes to loopty are recorded here. The format follows
   `precision(bounds=...)` or `@kernel(bounds=...)`. Isl shows that a check of sizes
   implies its condition. Checks of values and storage are tested. The verdict of a build
   names the same checks.
+- **The skill for coding agents starts with the check loop** (#1129): one small
+  kernel that states what it computes, the two commands that check it, five rules
+  (state the claim first, check after every edit, what done means, never buy a
+  pass, show that the claim has teeth), and what to do about each message. A test
+  runs the example, and checks the names, commands and presets in the skill.
 
 ### Changed
 
@@ -81,10 +86,12 @@ All notable changes to loopty are recorded here. The format follows
   check it. Build libraries again to get the check.
 - **A loaded library accepted a written array that shares storage with another one**
   (#1113). `AOTLibrary` kernels now refuse it, as `compile_c` does.
-
 - **A check passed over an index that was not in a numpy array** (#1113). A list, a
   `memoryview` or another library's array was read by the run and not by the checks of
   its values and its storage.
+- **A command in both bundled skills raised `TypeError`** (#1129):
+  `facts_for(term, IslOracle())` is now `decided_facts(term)`. Run
+  `loopty install-skill --force` to update an installed copy.
 
 ## [0.22.0] - 2026-12-30
 

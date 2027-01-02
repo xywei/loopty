@@ -55,7 +55,7 @@ Strip **every** downstream dependency, private repo name, data file, and domain 
 import numpy as np
 import loopty
 from lanky.ledger import Status
-from loopty import Arr, Fin, IslOracle, Schedule, dims, facts_for, kernel
+from loopty import Arr, Fin, Schedule, decided_facts, dims, kernel
 
 (n,) = dims("n")
 
@@ -64,7 +64,7 @@ def repro(x: Arr[Fin[n], np.float64], y: Arr[Fin[n], np.float64]):
     for i in y.dom:
         y[i] = 2.0 * x[i] + 1.0
 
-facts = facts_for(repro.term, IslOracle())
+facts = decided_facts(repro.term)
 refuted = [f for f in facts if f.status is Status.REFUTED]
 print("loopty:", loopty.__version__, "refuted:", len(refuted))
 

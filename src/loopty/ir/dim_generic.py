@@ -34,13 +34,29 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from loopty.ir._dim_iter import (
+    MultiFin,
+    axis_offset,
+    nd_in_bounds,
+    nd_is_interior,
+    nd_shift,
+    stencil_offsets,
+    unroll_axes,
+    unroll_dim,
+    unroll_prod,
+    unroll_reduce,
+    unroll_sum,
+)
+
 __all__ = [
     "Cone",
     "ConePartition",
     "DERIVE_METHODS",
     "DimSpec",
     "HypercubeButterfly",
+    "MultiFin",
     "MultiIndex",
+    "axis_offset",
     "cone_partition",
     "flat_to_multi",
     "hypercube_butterfly",
@@ -49,8 +65,17 @@ __all__ = [
     "make_tensor_apply_pipeline",
     "multi_to_flat",
     "nd_domain",
+    "nd_in_bounds",
+    "nd_is_interior",
+    "nd_shift",
     "nd_strides",
+    "stencil_offsets",
     "tensor_apply",
+    "unroll_axes",
+    "unroll_dim",
+    "unroll_prod",
+    "unroll_reduce",
+    "unroll_sum",
 ]
 
 
@@ -1264,5 +1289,16 @@ DERIVE_METHODS: dict[str, Callable[..., Any]] = {
     "hypercube_butterfly": hypercube_butterfly,
     "make_hypercube_butterfly_kernel": make_hypercube_butterfly_kernel,
     "multi_index": MultiIndex,
+    "multi_fin": MultiFin,
     "cone_partition": cone_partition,
+    "stencil_offsets": stencil_offsets,
+    "unroll_dim": unroll_dim,
+    "unroll_sum": unroll_sum,
+    "unroll_prod": unroll_prod,
+    "unroll_reduce": unroll_reduce,
+    "unroll_axes": unroll_axes,
+    "axis_offset": axis_offset,
+    "nd_shift": nd_shift,
+    "nd_in_bounds": nd_in_bounds,
+    "nd_is_interior": nd_is_interior,
 }
