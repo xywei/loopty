@@ -125,6 +125,7 @@ GROUPS = {
     "Evidence & search": {
         "trust": "What you can rely on",
         "verification-and-numerics": "Soundness, precision & numerics",
+        "verdict": "The verdict of a build",
         "teeth": "Can your claim fail?",
         "lean-checks": "Lean checks",
         "lean-meaning": "The Lean checker",

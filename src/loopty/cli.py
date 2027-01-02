@@ -12,6 +12,7 @@ Verbs:
 - ``loopty doctor``: tries the compilers and OpenCL devices here for known faults.
 - ``loopty skill [--zen]``: prints the bundled ``idiomatic-loopty`` agent skill
   (or The Zen of Loopty).
+- ``loopty verdict NAME``: prints what a build assumes, or compares two builds.
 - ``loopty install-skill``: installs the bundled skill for coding agents.
 
 ``RunVerb`` is registered under ``lanky.verbs`` so ``lanky run`` and
@@ -858,36 +859,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="overwrite existing skill files if their contents differ",
     )
 
-    cache_p = verbs.add_parser(
-        "cache",
-        help="inspect or clear Loopty's persistent on-disk cache",
-    )
-    cache_sub = cache_p.add_subparsers(dest="cache_action")
-    cache_stats_p = cache_sub.add_parser(
-        "stats", help="show persistent disk cache location, sizes, and entry counts"
-    )
-    cache_stats_p.add_argument(
-        "--json", action="store_true", help="print stats as JSON"
-    )
-    cache_clear_p = cache_sub.add_parser(
-        "clear", help="remove cached binaries, emitted code, ISL verdicts, and builds"
-    )
-    cache_clear_p.add_argument(
-        "--tier",
-        action="append",
-        choices=(
-            "builds", "native_libs", "emitted_code", "isl_verdicts",
-            "checked_kernels", "compiler_checks", "isa_simd", "blas_sweep",
-        ),
-        default=None,
-        help="specific tier(s) to clear (repeatable; default: all tiers)",
-    )
-    cache_clear_p.add_argument(
-        "--json", action="store_true", help="print clear summary as JSON"
-    )
+    from loopty.backends import disk_cache
     from loopty.backends.aot.wheel import _register_cli_subparser
+    from loopty.backends.verdict import command
 
+    disk_cache.add_parser(verbs)
     _register_cli_subparser(verbs)
+    command.add_parser(verbs)
     return parser
 
 
@@ -1465,6 +1443,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 0
     from loopty.backends.aot.wheel import _cli_aot_wheel_build
+    from loopty.backends.verdict import command
 
     dispatch = {
         "run": RunVerb().run,
@@ -1475,6 +1454,7 @@ def main(argv: list[str] | None = None) -> int:
         "install-skill": install_skill,
         "cache": cache,
         "doctor": doctor,
+        "verdict": command.run,
         "aot-wheel-build": _cli_aot_wheel_build,
     }
     return dispatch.get(args.verb, check)(args)

@@ -33,6 +33,7 @@ _SUBMODULES = frozenset(
         "protocol",
         "targets",
         "toolchain",
+        "verdict",
         "wasm",
     }
 )

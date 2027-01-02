@@ -86,6 +86,9 @@ This emits:
   native artifacts linked only against libc, libm, and optional OpenMP.
 - `manifest.json`: per-kernel verification evidence and SHA-256 digests of
   every emitted file.
+- `saxpy_kernels.verdict.json`: what the build assumes, trusts and has checked.
+  `loopty verdict` prints it and compares it with an earlier one. See
+  [The verdict of a build](verdict.md).
 
 ## Load prebuilt libraries with 0 ms cold codegen
 
