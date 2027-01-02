@@ -256,6 +256,15 @@ Read the `BY` column.
 
 `loopty check --table --verbose` prints each oracle and whether it is available first.
 
+To work on one kernel of a file, name it: `loopty check --only spmv examples/spmv.py`
+checks the kernels and claims whose name starts with `spmv` and what they use, and
+`loopty run --only spmv examples/spmv.py` runs only those. Each says what it left out.
+`loopty check --report json` prints the seconds and the budget each checker used on each
+kernel, such as the questions isl was asked, as one JSON object
+([the format](https://github.com/xywei/lanky/blob/main/docs/check.md#what-a-check-cost)).
+Both flags of `loopty check` need the Lanky release after 0.19.0, and the command says so
+with an older one.
+
 ### Compile and run it
 
 ```console
