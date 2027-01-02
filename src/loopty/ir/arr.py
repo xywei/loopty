@@ -195,6 +195,8 @@ class ArrSpec:
     scratch: bool = False
     #: Optional memory order tag (``"C"``, ``"F"``, or ``"any"``) for FFI contracts.
     order: str | None = None
+    #: Written ``Optional[Arr[...]]`` or ``Arr[...] | None``: nullable at specialize.
+    optional: bool = False
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, ArrSpec):
@@ -205,12 +207,25 @@ class ArrSpec:
             self.scratch == other.scratch
             and self.layout == other.layout
             and self.order == other.order
+            and self.optional == other.optional
             and structurally_equal(self.dtype, other.dtype)
             and structurally_equal(self.axes, other.axes)
         )
 
     def __hash__(self) -> int:
-        return hash((self.axes, self.dtype, self.layout, self.scratch, self.order))
+        return hash((
+            self.axes, self.dtype, self.layout, self.scratch, self.order, self.optional
+        ))
+
+    def __or__(self, other: Any) -> ArrSpec:
+        if other is None or other is type(None):
+            return ArrSpec(
+                self.axes, self.dtype, self.layout, self.scratch, self.order, True
+            )
+        return NotImplemented
+
+    def __ror__(self, other: Any) -> ArrSpec:
+        return self.__or__(other)
 
     def __repr__(self) -> str:
         inner = ", ".join(repr(a) for a in (*self.axes, self.dtype))
@@ -218,7 +233,8 @@ class ArrSpec:
             inner += f", {self.layout.name}"
         if self.order is not None:
             inner += f", {self.order!r}"
-        return f"Arr[{inner}]"
+        base = f"Arr[{inner}]"
+        return f"Optional[{base}]" if self.optional else base
 
 
 class _ArrMeta(type):
@@ -255,12 +271,41 @@ class _ArrMeta(type):
                         parts = parts[:-1]
         if len(parts) < 1:
             raise TypeError("Arr[...] needs at least an element type")
-        axes = tuple(_normalize_axis(axis) for axis in parts[:-1])
-        return ArrSpec(axes=axes, dtype=parts[-1], order=order)
+        from loopty.ir._dim_iter import MultiFin
+
+        flat_axes: list[Any] = []
+        for axis in parts[:-1]:
+            if isinstance(axis, MultiFin):
+                if axis.is_symbolic_dim:
+                    flat_axes.append(axis)
+                else:
+                    flat_axes.extend(_normalize_axis(e) for e in axis.extents)
+            else:
+                flat_axes.append(_normalize_axis(axis))
+        return ArrSpec(axes=tuple(flat_axes), dtype=parts[-1], order=order)
 
 
 def normalize_annotation(ann: Any) -> Any:
-    """Normalize ``typing.Annotated[Arr, ...]`` (and scalar ``Annotated``) forms."""
+    """Normalize ``Annotated[Arr, ...]``, ``Optional[Arr[...]]``, ``Arr | None``."""
+    from types import UnionType
+    from typing import Union as TypingUnion
+    from typing import get_args, get_origin
+
+    origin_u = get_origin(ann)
+    if origin_u is TypingUnion or origin_u is UnionType:
+        args = get_args(ann)
+        non_none = [a for a in args if a is not type(None)]
+        if len(non_none) == 1 and len(non_none) < len(args):
+            inner = normalize_annotation(non_none[0])
+            if isinstance(inner, ArrSpec):
+                return ArrSpec(
+                    inner.axes,
+                    inner.dtype,
+                    inner.layout,
+                    inner.scratch,
+                    inner.order,
+                    optional=True,
+                )
     metadata = getattr(ann, "__metadata__", None)
     if metadata is None:
         return ann

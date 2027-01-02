@@ -618,6 +618,10 @@ def stated_shapes(
     for name, typ in types.items():
         if not isinstance(typ, ArrType) or typ.domain is not None:
             continue
+        if name in supplied and supplied[name] is None:
+            raise TypeError(
+                f"argument {name!r} expects an array ({typ}), got None"
+            )
         value = supplied.get(name)
         shape = _index_shape(value, typ)
         # domain_arguments refuses an array over a domain in words of its own.

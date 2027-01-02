@@ -773,6 +773,10 @@ def _prepare_lir_entry(
                 else:
                     user_param_names = tuple(p.name for p in lir_knl.params)
         else:
+            src_knl = getattr(raw, "_source", None)
+            const_fn = getattr(src_knl, "_effective_const_values", None)
+            if callable(const_fn):
+                const_values = dict(const_fn())
             lir_knl = lower_schedule_to_lir(
                 raw,
                 check_soundness=check_soundness,

@@ -163,10 +163,16 @@ class _Inlining:
         self.refuse_sizes(term, values, points)
         before = len(tracer.stmts)
         tracer.inlining.append((label, key))
+        const_vals = self._const_values()
         try:
             # In the order of its parameters, as trace calls it: a parameter
             # may be positional-only (#233).
-            value = kernel.fn(*(proxies[name] for name in self.parameters()))
+            value = kernel.fn(
+                *(
+                    const_vals[name] if name in const_vals else proxies[name]
+                    for name in self.parameters()
+                )
+            )
         finally:
             tracer.inlining.pop()
         statements = tuple(stmt.id for stmt in tracer.stmts[before:])
@@ -211,6 +217,16 @@ class _Inlining:
         )
         return value
 
+    def _const_values(self) -> dict[str, Any]:
+        fn = getattr(self.kernel, "_effective_const_values", None)
+        out = dict(fn()) if callable(fn) else {}
+        opt_fn = getattr(self.kernel, "_effective_optional_arrays", None)
+        if callable(opt_fn):
+            for oname, is_present in opt_fn().items():
+                if not is_present:
+                    out[oname] = None
+        return out
+
     def parameters(self) -> tuple[str, ...]:
         """The callee's parameters, in the order of its signature."""
         code = self.kernel.fn.__code__
@@ -218,12 +234,22 @@ class _Inlining:
 
     def bind(self, args: tuple, kwargs: dict) -> dict[str, Any]:
         """The call's arguments by the callee's parameter names."""
-        names = self.parameters()
-        positional = names[: self.kernel.fn.__code__.co_posonlyargcount]
+        const_vals = self._const_values()
+        names = tuple(n for n in self.parameters() if n not in const_vals)
+        positional = self.parameters()[: self.kernel.fn.__code__.co_posonlyargcount]
         if len(args) > len(names):
             self.refuse(f"it is given {len(args)} arguments; it takes {len(names)}")
         bound = dict(zip(names, args, strict=False))
         for key, value in kwargs.items():
+            if key in const_vals:
+                if const_vals[key] is None and value is None:
+                    continue
+                if value == const_vals[key]:
+                    continue
+                self.refuse(
+                    f"the argument {key} is specialized to {const_vals[key]!r}, "
+                    f"got {value!r}"
+                )
             if key not in names or key in bound:
                 self.refuse(
                     f"the argument {key} is given "

@@ -474,13 +474,35 @@ class _CompiledValidationMixin:
     ) -> dict[str, Any]:
         """The arguments by parameter, with a rule's result made; refuse a stray one."""
         plan = self._plan
-        unknown = [name for name in arguments if name not in plan.names]
+        src_obj = getattr(self, "_source", None)
+        knl_src = getattr(src_obj, "_source", src_obj)
+        const_fn = getattr(knl_src, "_effective_const_values", None)
+        const_values = dict(const_fn()) if callable(const_fn) else {}
+        unknown = [
+            name
+            for name in arguments
+            if name not in plan.names and name not in const_values
+        ]
         if unknown:
             raise TypeError(
                 f"{self._term.name} has no parameter {unknown[0]}; its parameters "
                 f"are {', '.join(plan.names)}"
             )
         supplied = dict(arguments)
+        for cname, cval in const_values.items():
+            if cname in supplied and cname not in plan.names:
+                passed = supplied.pop(cname)
+                if cval is None:
+                    if passed is not None:
+                        raise TypeError(
+                            f"{self._term.name} was compiled with {cname}=None, "
+                            f"got {type(passed).__name__}"
+                        )
+                elif passed != cval:
+                    raise TypeError(
+                        f"{self._term.name} was compiled with {cname}={cval!r}, "
+                        f"got {passed!r}"
+                    )
         result = self._term.result
         if result is not None and result not in supplied:
             dtype = plan.dtypes.get(result, np.dtype(np.float64))

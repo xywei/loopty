@@ -28,6 +28,7 @@ from loopty.backends._stage_bundle_dispatch import (
     _freeze_value,
     _normalize_bundle_target,
     _queue_token,
+    _resolve_for_params_args,
     _specialize_stage_item,
     _StageBundleTargetCache,
 )
@@ -636,6 +637,42 @@ class StageBundle:
             raise RuntimeError(f"Failed to compile StageBundle {self.name!r}")
 
         return self._target_cache.get_or_build(cache_key, _build)
+
+    def for_params(
+        self,
+        mapping: Mapping[Any, Any] | None = None,
+        /,
+        *,
+        target: str = "c",
+        dtype: Any = None,
+        queue: Any = None,
+        device: int = 0,
+        allow_fallback: bool = False,
+        fallback_order: Sequence[str] = ("c",),
+        compile_options: Mapping[str, Any] | None = None,
+        **params: Any,
+    ) -> CompiledStageBundle:
+        """Auto-keyed lazy specialization for ``DType``/``Const``/``Optional[Arr]``.
+
+        Ergonomic flat-keyword counterpart to :meth:`for_target` that shares
+        the same thread-safe bounded LRU cache (zero user array retention)::
+
+            compiled = bundle.for_params(dtype=np.float32, dim=3, w=None)
+            compiled = bundle.for_params(T=np.float64, dim=2, w=True, target="c")
+        """
+        eff_dtype, const_args = _resolve_for_params_args(
+            self, mapping, dtype=dtype, params=params
+        )
+        return self.for_target(
+            target,
+            queue=queue,
+            device=device,
+            dtype=eff_dtype,
+            const_args=const_args or None,
+            allow_fallback=allow_fallback,
+            fallback_order=fallback_order,
+            **dict(compile_options or {}),
+        )
 
     def clear_cache(self, *, reset_stats: bool = False) -> int:
         """Clear cached multi-target compilations on this bundle."""
