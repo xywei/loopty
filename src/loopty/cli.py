@@ -3,7 +3,8 @@
 Verbs:
 - ``loopty run FILE``: imports the file, lowers its kernels through loopy, runs
   them on the requested target, and compares against the native numpy run.
-- ``loopty check FILE``: alias of ``lanky check FILE``.
+- ``loopty check FILE``: alias of ``lanky check FILE``. With ``--teeth``, breaks the
+  file's kernels in small ways and says which of its claims and tests notice.
 - ``loopty migrate FILE``: lifts a legacy Loopy/OpenCL/CUDA/Python/Julia kernel
   into verified Loopty.
 - ``loopty roofline FILE``: offline 3-layer hardware-pipe roofline analysis.
@@ -26,6 +27,8 @@ from pathlib import Path
 from typing import Any
 
 from loopty import __version__
+from loopty.diagnose.idioms import idiom_hints
+from loopty.verify.teeth import _command as _teeth_command
 
 __all__ = [
     "RunVerb",
@@ -586,6 +589,7 @@ def build_parser() -> argparse.ArgumentParser:
             flag, nargs="?", const="", default=None, metavar="TEXT", help=help_s
         )
 
+    _teeth_command.add_options(check_p)
     mig_p = verbs.add_parser(
         "migrate",
         help=(
@@ -818,101 +822,12 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _annotation_uses_scratch(node: Any) -> bool:
-    """Return whether an AST parameter annotation references ``Scratch[...]``."""
-    import ast
-
-    if node is None:
-        return False
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        try:
-            node = ast.parse(node.value, mode="eval").body
-        except SyntaxError:
-            return False
-    for sub in ast.walk(node):
-        if isinstance(sub, ast.Subscript):
-            val = sub.value
-            if (isinstance(val, ast.Name) and val.id == "Scratch") or (
-                isinstance(val, ast.Attribute) and val.attr == "Scratch"
-            ):
-                return True
-    return False
-
-
-def _is_non_empty_glue(node: Any) -> bool:
-    """Return whether an ``entry_glue=`` keyword value is non-empty."""
-    import ast
-
-    if isinstance(node, ast.Constant):
-        if node.value is None:
-            return False
-        if isinstance(node.value, str):
-            return bool(node.value.strip())
-        return bool(node.value)
-    if isinstance(node, ast.JoinedStr):
-        return any(
-            not isinstance(part, ast.Constant)
-            or (isinstance(part.value, str) and bool(part.value.strip()))
-            for part in node.values
-        )
-    return True
-
-
-def _idiom_hints(path: Path) -> list[str]:
-    """Scan a Python source file for classic anti-patterns from ``docs/zen.md``."""
-    import ast
-
-    try:
-        source = path.read_text(encoding="utf-8")
-        tree = ast.parse(source, filename=str(path))
-    except (OSError, SyntaxError, UnicodeDecodeError):
-        return []
-
-    findings: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            params = [
-                *node.args.posonlyargs,
-                *node.args.args,
-                *node.args.kwonlyargs,
-            ]
-            if node.args.vararg is not None:
-                params.append(node.args.vararg)
-            if node.args.kwarg is not None:
-                params.append(node.args.kwarg)
-            for arg in params:
-                if _annotation_uses_scratch(arg.annotation):
-                    lineno = getattr(arg, "lineno", node.lineno)
-                    findings.append(
-                        (
-                            lineno,
-                            f"[idiom] {path.name}:{lineno}: parameter {arg.arg!r} "
-                            "uses retired Scratch[...]; declare kernel-local "
-                            "arrays in the body (`name: Arr[...]`) instead "
-                            "(see `loopty skill` / docs/zen.md).",
-                        )
-                    )
-        elif isinstance(node, ast.Call):
-            for kw in node.keywords:
-                if kw.arg == "entry_glue" and _is_non_empty_glue(kw.value):
-                    lineno = getattr(kw, "lineno", node.lineno)
-                    findings.append(
-                        (
-                            lineno,
-                            f"[idiom] {path.name}:{lineno}: non-empty entry_glue= "
-                            "detected; compose stages in @kernel and compile via "
-                            "Schedule.compile / Schedule.build_aot instead of "
-                            "hand-written C glue (see `loopty skill` / docs/zen.md).",
-                        )
-                    )
-    findings.sort(key=lambda item: (item[0], item[1]))
-    return [msg for _, msg in findings]
-
-
 def check(args: Any) -> int:
     """Run ``lanky check`` on the file, so that one ledger covers both halves."""
     from lanky.cli import CheckVerb
 
+    if (answer := _teeth_command.run(args)) is not None:
+        return answer
     code = CheckVerb().run(
         argparse.Namespace(
             file=args.file,
@@ -924,7 +839,7 @@ def check(args: Any) -> int:
             steps=getattr(args, "steps", None),
         )
     )
-    for hint in _idiom_hints(Path(args.file)):
+    for hint in idiom_hints(Path(args.file)):
         print(hint)
     return code
 
