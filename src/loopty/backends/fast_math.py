@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
@@ -313,6 +313,16 @@ def refuse_fast_math(source: Any, name: str, flags: Collection[str] = ()) -> Non
     if step:
         leave = " ".join(asked) or "fast_math=True"
         raise ValueError(f"{_off_because(step, name)}. Leave out {leave}.")
+
+
+def refuse_fast_math_flags(
+    sources: Iterable[tuple[Any, str]], flags: Iterable[str]
+) -> None:
+    """Refuse the ``flags`` that turn fast math on, for any of ``(source, name)``."""
+    given = tuple(str(flag) for flag in flags)
+    if given:
+        for source, name in sources:
+            refuse_fast_math(source, name, given)
 
 
 def math_policy_for(

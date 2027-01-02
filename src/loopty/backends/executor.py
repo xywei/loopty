@@ -100,7 +100,7 @@ def _resolve(
         term = obj.trace()
     if not isinstance(term, Term):
         raise TypeError(f"{obj!r} is neither a kernel, a schedule, nor a term")
-    check_claim(obj)
+    check_claim(obj, target)
     check_basis(term, checked_by_calls=checked_by_calls)
     from loopty.backends.lower import lower_generic, require_pyopencl
     from loopty.ir.library import _VERSION
@@ -1444,7 +1444,7 @@ def emit_code(
                 except Exception:  # noqa: BLE001
                     raw_term = None
             if isinstance(raw_term, Term):
-                check_claim(obj)
+                check_claim(obj, target)
                 check_basis(
                     raw_term,
                     checked_by_calls=False,

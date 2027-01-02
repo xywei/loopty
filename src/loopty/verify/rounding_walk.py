@@ -13,7 +13,8 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
-from math import isqrt
+from itertools import takewhile
+from math import isqrt, prod
 from re import findall
 from typing import Any
 
@@ -116,6 +117,29 @@ def format_of(spec: Any) -> Format:
 
 
 @dataclass(frozen=True)
+class Whole:
+    """An integer type: the numbers it holds. Past them an operation wraps round."""
+
+    name: str
+    low: int
+    high: int
+
+    @classmethod
+    def of(cls, dtype: np.dtype) -> Whole:
+        if dtype.kind == "b":
+            return cls("bool", 0, 1)
+        held = np.iinfo(dtype)
+        return cls(dtype.name, int(held.min), int(held.max))
+
+    def both(self, other: Whole) -> Whole:
+        """What either type holds, by the name of the smaller one."""
+        small = self if self.high <= other.high else other
+        return Whole(
+            small.name, max(self.low, other.low), min(self.high, other.high)
+        )
+
+
+@dataclass(frozen=True)
 class Moved:
     """A computed number: the real one is in ``[low, high]``, and it is ``off`` at most.
 
@@ -130,6 +154,8 @@ class Moved:
     size: Fraction
     format: Format | None = None
     signless: bool = False
+    #: The type of a number computed in integers, or ``None`` for a real number.
+    whole: Whole | None = None
 
     @property
     def most(self) -> Fraction:
@@ -214,6 +240,7 @@ def walk(
     stored: Mapping[str, Stored] | None = None,
     sizes: Sequence[str] = (),
     target: str = "c",
+    flushes: bool = False,
 ) -> Walked:
     """Bound the rounding of every output of ``term`` for inputs in ``bounds``.
 
@@ -221,10 +248,11 @@ def walk(
     charged for its storage where the term, or ``stored_as``, keeps it in fewer
     digits. ``stored`` has the numbers in storage of another kind, by the name of the
     array that holds them, each with the name of its scale or ``None``. ``sizes`` are
-    conditions of the sizes, as isl text.
+    conditions of the sizes, as isl text. ``flushes`` says that an operation may read
+    a number below the normal ones as zero.
     """
     return _Walk(
-        term, bounds, written_as, stored_as or {}, stored or {}, sizes, target
+        term, bounds, written_as, stored_as or {}, stored or {}, sizes, target, flushes
     ).run()
 
 
@@ -238,6 +266,7 @@ class _Walk:
         stored: Mapping[str, Stored],
         sizes: Sequence[str],
         target: str,
+        flushes: bool,
     ) -> None:
         self.term = term
         self.bounds = bounds
@@ -246,6 +275,7 @@ class _Walk:
         self.stored = stored
         self.sizes = tuple(sizes)
         self.target = target
+        self.flushes = flushes
         self.params = dict(term.params)
         self.types = {**self.params, **term.array_types}
         self.tables = dict(term.tables)
@@ -347,6 +377,7 @@ class _Walk:
     def cells(self, name: str, at: Format) -> Moved:
         found: list[Moved] = []
         added: list[tuple[int, list[Any]]] = []
+        started = True
         for stmt in self.writers[name]:
             terms = self.added_terms(stmt)
             if terms is None:
@@ -359,7 +390,9 @@ class _Walk:
             loops = [loop for loop in stmt.inames if loop not in inside]
             count = self.count(stmt.domain, loops, f"the updates of {name}")
             added.append((count, terms))
-        if added and not found:
+            started &= self.started(stmt)
+        if added and not (found and started):
+            # some cell is added to before it is set, so it starts as it was passed
             if name in self.params:
                 found.append(self.input(name))
             else:
@@ -400,12 +433,36 @@ class _Walk:
         kept = [node for node in terms if not is_cell(node)]
         return kept if len(kept) == len(terms) - 1 else None
 
+    def started(self, stmt: Any) -> bool:
+        """Whether a statement before ``stmt`` sets each cell that ``stmt`` adds to.
+
+        It has to run before, in the same iteration of the loops around both, and
+        without a condition.
+        """
+        for first in self.writers[stmt.assignee.array]:
+            if first is stmt:
+                return False
+            if first.guard is not None or first.path:
+                continue
+            if self.added_terms(first) is not None:
+                continue
+            shared = [loop for loop in first.inames if loop in stmt.inames]
+            try:
+                if _touched(stmt, shared).is_subset(_touched(first, shared)):
+                    return True
+            except Exception:  # noqa: BLE001, S112 - an index isl does not take
+                continue
+        return False
+
     def kept(self, value: Moved, at: Format) -> Moved:
         """``value`` stored in ``at``."""
         if value.format is None:
-            return self.typed(value, at)
-        if value.format.finest >= at.u and value.most + value.off <= at.largest:
-            return replace(value, format=at)
+            return replace(self.typed(value, at), whole=None)
+        if (
+            value.format.finest >= at.u and value.format.smallest >= at.smallest
+            and value.most + value.off <= at.largest
+        ):
+            return replace(value, format=at, whole=None)
         return self.rounded(value, at)
 
     def input(self, name: str) -> Moved:
@@ -423,8 +480,10 @@ class _Walk:
             low, high = (Fraction(each.item()) for each in (
                 numbers.min(initial=0), numbers.max(initial=0)
             ))
+            dtype = numbers.dtype
         elif name in self.bounds:
             low, high = self.bounds[name]
+            dtype = self.dtype(name)
         else:
             raise NoBound(
                 f"nothing says how large {name} can be. Say it once, in "
@@ -433,13 +492,15 @@ class _Walk:
         most = max(abs(low), abs(high))
         value = Moved(low, high, ZERO, most, at, low >= 0)
         if at is None:
-            return value
+            return replace(value, whole=Whole.of(dtype))
         if most > at.largest:
             raise NoBound(f"{name} can be larger than {at.name} holds")
         source = self.written_as.get(name)
         holder = at.narrower(self.stored_as.get(name))
         if source is not None and holder.u > source.u:
-            value = replace(self.rounded(value, holder), format=at)
+            return replace(self.rounded(value, holder), format=at)
+        if self.flushes and low < at.smallest and high > -at.smallest and most:
+            value = replace(value, off=min(most, at.smallest))
         return value
 
     # }}}
@@ -458,7 +519,10 @@ class _Walk:
                 format_of(node.dtype) if isinstance(node, np.floating)
                 and node.dtype != np.float64 else None
             )
-            return Moved(exact, exact, ZERO, abs(exact), at, exact >= 0)
+            return Moved(
+                exact, exact, ZERO, abs(exact), at, exact >= 0,
+                _LITERAL if isinstance(node, int | np.integer) else None,
+            )
         if isinstance(node, SUBSCRIPT_TYPES):
             return self.cell(node)
         if isinstance(node, VAR_TYPES):
@@ -481,7 +545,7 @@ class _Walk:
         if isinstance(node, Reduction):
             return self.reduction(node)
         if isinstance(node, Abs):
-            return _size(self.value(node.operand))
+            return self.size(node.operand)
         if isinstance(node, Extremum):
             return _extreme(
                 node.function, [self.value(each) for each in node.arguments]
@@ -509,14 +573,36 @@ class _Walk:
             return _either([value, Moved(ZERO, ZERO, ZERO, ZERO, value.format, True)])
         return value
 
+    def size(self, operand: Any) -> Moved:
+        value = self.value(operand)
+        self.fits([value], ZERO, value.most, f"the size of {_said(operand)}")
+        return _size(value)
+
+    def fits(
+        self, parts: Sequence[Moved], low: Fraction, high: Fraction, what: str
+    ) -> None:
+        """Refuse what may wrap round where it is computed in the integers ``parts``."""
+        held = _whole(parts)
+        if held is not None and not held.low <= low <= high <= held.high:
+            most = low if low < held.low else high
+            raise NoBound(
+                f"{what} is computed in integers and may be as large as "
+                f"{_short(most)}, which {held.name} does not hold. Make a real number of the first "
+                "one, as in 1.0 * k[i]"
+            )
+
     def sum(self, children: Sequence[Any]) -> Moved:
         parts = [self.value(each) for each in children]
+        whole = [each for each in parts if each.whole is not None]
+        if len(whole) > 1:
+            self.fits(whole, *_sums(whole), " + ".join(map(_said, children)))
         # adding an exact zero does not round
         parts = [each for each in parts if each.most or each.off] or parts[:1]
         if len(parts) == 1:
             return parts[0]
         at = self.shared(parts)
-        return self.summed([self.typed(each, at) for each in parts], len(parts) - 1, at)
+        typed = [self.typed(each, at) for each in parts]
+        return replace(self.summed(typed, len(parts) - 1, at), whole=_whole(parts))
 
     def shared(self, parts: Sequence[Moved]) -> Format:
         """The format a step on ``parts`` is charged at."""
@@ -549,14 +635,25 @@ class _Walk:
         scaled, children = self.scaled(children)
         negative = False
         factors = []
+        #: How many factors stand before the first real one: integers alone multiply.
+        leading, real = 0, bool(scaled)
         for each in children:
             if isinstance(each, int | float) and each in (-1, 1):
                 negative ^= each < 0
             else:
                 factors.append(each)
+            real = real or isinstance(each, float | np.floating)
+            leading = leading if real else len(factors)
         found = [*scaled, *map(self.value, factors)]
         if not found:
             return self.value(-1 if negative else 1)
+        whole = list(takewhile(lambda each: each.whole is not None, found[:leading]))
+        if len(whole) > 1 or whole and negative:
+            most = prod(max(Fraction(1), each.most) for each in whole)
+            least = ZERO if all(each.low >= 0 for each in whole) else -most
+            if negative:
+                least, most = -most, -least
+            self.fits(whole, least, most, " * ".join(map(_said, children)))
         # a factor is the same number as another one where it is written the same
         keys = [*(object() for _ in scaled), *map(structural_value_key, factors)]
         value, seen = found[0], keys[:1]
@@ -569,6 +666,7 @@ class _Walk:
                 at,
             )
             seen.append(key)
+        value = replace(value, whole=None if real else _whole(found))
         if not negative:
             return value
         return replace(value, low=-value.high, high=-value.low, signless=False)
@@ -633,7 +731,7 @@ class _Walk:
         if count == 1:
             return value
         at = self.shared([value])
-        value = self.typed(value, at)
+        value = replace(self.typed(value, at), whole=value.whole)
         out = value
         for _ in range(count - 1):
             out = _multiplied(out, value, same=False)
@@ -642,9 +740,10 @@ class _Walk:
                 abs(value.low), abs(value.high)
             )
             out = replace(out, low=least**count, signless=True)
+        self.fits([value], min(ZERO, out.low), max(ZERO, out.high), _said(node))
         # written as a product up to 2, and as a library call above it
         steps = 1 if count == 2 else max(2 * _POWER_ULPS, 2 * count)
-        return self.rounded(out, at, steps)
+        return replace(self.rounded(out, at, steps), whole=value.whole)
 
     def root(self, operand: Any) -> Moved:
         value = self.value(operand)
@@ -686,7 +785,7 @@ class _Walk:
         if name == "sqrt":
             return self.root(given[0])
         if name in ("fabs", "abs"):
-            return _size(self.value(given[0]))
+            return self.size(given[0])
         if name in ("fmin", "fmax"):
             return _extreme(name[1:], [self.value(each) for each in given])
         if name in ("pow", "ipow"):
@@ -700,17 +799,20 @@ class _Walk:
         value = self.value(node.body)
         if node.op in ("max", "min"):
             return value
+        loops = tuple(node.inames)
+        what = f"the sum over {', '.join(loops)}"
+        count = self.count(node.domain, loops, what)
+        whole = value.whole
+        self.fits([value], *_sums([_times(value, count)]), what)
         at = self.shared([value])
         if node.dtype is not None:
             from loopty.ir.contract import compiled_storage
 
-            at = format_of(compiled_storage(node.dtype))
+            held = compiled_storage(node.dtype)
+            if held.kind == "f":
+                at, whole = format_of(held), None
         value = self.kept(self.typed(value, at), at)
-        loops = tuple(node.inames)
-        count = self.count(
-            node.domain, loops, f"the sum over {', '.join(loops)}"
-        )
-        return self.summed([_times(value, count)], count, at)
+        return replace(self.summed([_times(value, count)], count, at), whole=whole)
 
     # }}}
 
@@ -841,6 +943,43 @@ class _Walk:
 # {{{ steps without a rounding
 
 
+#: The type of an integer written in the kernel. It takes that of its neighbours.
+_LITERAL = Whole.of(np.dtype(np.int64))
+
+
+def _whole(parts: Sequence[Moved]) -> Whole | None:
+    """The type of a step on ``parts``, or ``None`` where one of them is real."""
+    held = None
+    for each in parts:
+        if each.whole is None:
+            return None
+        held = each.whole if held is None else held.both(each.whole)
+    return held
+
+
+def _sums(parts: Sequence[Moved]) -> tuple[Fraction, Fraction]:
+    """What the sum of any of ``parts`` lies between."""
+    return (
+        sum((min(ZERO, each.low) for each in parts), ZERO),
+        sum((max(ZERO, each.high) for each in parts), ZERO),
+    )
+
+
+def _touched(stmt: Any, shared: Sequence[str]) -> Any:
+    """The cells ``stmt`` writes, as an isl set, in each iteration of ``shared``."""
+    import islpy as isl
+
+    from loopty.ir.idx import isl_expr
+    from loopty.verify.isl_bridge import as_isl_set
+
+    domain = as_isl_set(stmt.domain)
+    cells = [*shared, *map(isl_expr, stmt.assignee.indices)]
+    params = ", ".join(domain.get_var_names(isl.dim_type.param))
+    loops = ", ".join(domain.get_var_names(isl.dim_type.set))
+    writes = f"[{params}] -> {{ [{loops}] -> [{', '.join(cells)}] }}"
+    return domain.apply(isl.Map(writes))
+
+
 def _times(value: Moved, count: int) -> Moved:
     """``count`` terms like ``value``, or fewer, added exactly."""
     return replace(
@@ -858,7 +997,7 @@ def _either(values: Sequence[Moved]) -> Moved:
     return Moved(
         min(each.low for each in values), max(each.high for each in values),
         max(each.off for each in values), max(each.size for each in values),
-        found, all(each.signless for each in values),
+        found, all(each.signless for each in values), _whole(values),
     )
 
 

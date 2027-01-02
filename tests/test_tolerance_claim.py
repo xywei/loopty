@@ -543,3 +543,174 @@ def test_no_verdict_outside_the_range_or_the_fractions() -> None:
 
 
 # }}}
+
+
+# {{{ claims that look settled and are not
+
+
+def unknown(obj) -> str:
+    """Why nothing is known of a claim."""
+    found = standing_of(obj)
+    assert found.found is None, found.found
+    assert all(
+        fact.status is Status.ASSUMED
+        for fact in obj.facts() if fact.kind in ("within", "tie-margin")
+    )
+    return found.unknown
+
+
+def test_a_cell_that_starts_as_it_was_passed_needs_a_range() -> None:
+    """``y[1]`` can be ``1e8``, and adding to it in ``float32`` loses ``0.1``."""
+    @kernel(within=1e-6, bounds={"x": (-1, 1)})
+    def half_set(x: Arr[Fin[n], np.float32], y: Arr[Fin[n], np.float32]):
+        require(n >= 2)
+        for i in Fin[1]:
+            y[i] = 0.0
+        for i in y.dom:
+            y[i] += x[i]
+
+    @kernel(within=1e-6, bounds={"x": (-1, 1)})
+    def set_later(x: Arr[Fin[n], np.float32], y: Arr[Fin[n], np.float32]):
+        for i in y.dom:
+            y[i] += x[i]
+        for i in y.dom:
+            y[i] = 0.0
+
+    for made in (half_set, set_later):
+        assert "nothing says how large y can be" in unknown(made)
+
+
+def test_a_cell_set_before_it_is_added_to_needs_no_range() -> None:
+    @kernel(within=1e-3, bounds={"a": (-1, 1), "x": (-1, 1)})
+    def product(
+        a: Arr[Fin[n], Fin[m], np.float32], x: Arr[Fin[m], np.float32],
+        y: Arr[Fin[n], np.float32], s: Arr[Fin[1], np.float32],
+    ):
+        require(m <= 50)
+        s[0] = 0.0
+        for j in Fin[m]:
+            s[0] += x[j]
+        for i in Fin[n]:
+            y[i] = 0.0
+            for j in Fin[m]:
+                y[i] += a[i, j] * x[j]
+
+    assert set(standing_of(product).found.outputs) == {"y", "s"}
+
+
+@pytest.mark.parametrize(
+    ("kind", "most", "body"),
+    [
+        (np.int8, 127, lambda q, x: q * q * x),
+        (np.int32, 100_000, lambda q, x: (q + q * q) + x),
+        (np.int32, 100_000, lambda q, x: x * q**2),
+        (np.uint32, 10, lambda q, x: (q - 2 * q) * x),
+    ],
+)
+def test_integers_that_may_wrap_round_are_refused(kind, most: int, body) -> None:
+    @kernel(within=1.0, bounds={"q": (0, most), "x": (0, 1)})
+    def wraps(q: Arr[Fin[n], kind], x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+        for i in y.dom:
+            y[i] = body(q[i], x[i])
+
+    assert f"which {np.dtype(kind).name} does not hold" in unknown(wraps)
+
+
+def test_a_sum_of_integers_that_may_wrap_round_is_refused() -> None:
+    @kernel(within=1.0, bounds={"q": (0, 100_000)})
+    def total(q: Arr[Fin[n], np.int32], s: Arr[Fin[1], Real]):
+        require(n <= 100_000)
+        s[0] = reduce_sum(q[i] for i in Fin[n])
+
+    assert "which int32 does not hold" in unknown(total)
+
+
+@needs_cc
+def test_the_way_out_of_wrapping_round_works() -> None:
+    @kernel(within=1e-3, bounds={"q": (0, 100_000), "x": (0, 1)})
+    def real(q: Arr[Fin[n], np.int32], x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+        for i in y.dom:
+            y[i] = 1.0 * q[i] * q[i] * x[i]
+
+    y = np.zeros(1)
+    real.compile_c()(np.array([100_000], dtype=np.int32), np.ones(1), y)
+    assert y[0] == 1e10
+
+
+def test_numbers_read_as_zero_are_charged() -> None:
+    @kernel(within=1e-12, bounds={"x": (0, 1e-39)})
+    def small(x: Arr[Fin[n], np.float32], y: Arr[Fin[n], np.float32]):
+        for i in y.dom:
+            y[i] = x[i] * 1e30
+
+    plain = Schedule(small)
+    hint = plain.with_compiler_hint("c_ftz_daz", allow_fp_relaxed=True)
+    assert row(plain, "within").status is Status.DECIDED
+    for flushed in (plain.with_ftz(), hint, plain.optimize_lir().with_ftz()):
+        assert standing_of(flushed).found.outputs["y"].off >= Fraction(1, 10**9)
+        with pytest.raises(ToleranceError, match="small is not shown"):
+            flushed.compile_c()
+
+
+def test_a_hint_that_turns_fast_math_on_is_not_followed() -> None:
+    hinted = Schedule(square, target="cuda").with_compiler_hint(
+        "cuda_use_fast_math", allow_fp_relaxed=True
+    )
+    assert "cuda_use_fast_math changes how operations round" in unknown(hinted)
+
+
+def test_a_kernel_without_a_schedule_is_bounded_for_its_target() -> None:
+    """OpenCL may round a quotient and a root more than C does."""
+    @kernel(within=4.1e-7, bounds={"x": (0, 1), "c": (1, 2)})
+    def rooted(
+        x: Arr[Fin[n], np.float32], c: Arr[Fin[n], np.float32],
+        y: Arr[Fin[n], np.float32],
+    ):
+        for i in y.dom:
+            y[i] = sqrt(x[i] / c[i] + 1.0)
+
+    assert emit_code(rooted, target="c")
+    with pytest.raises(ToleranceError, match="rooted is not shown"):
+        emit_code(rooted, target="opencl")
+
+
+def test_libraries_and_bundles_ask_the_claim(tmp_path) -> None:
+    from loopty.backends.aot import build_library
+    from loopty.backends.stage_bundle import StageBundle
+
+    loose = Schedule(dot).precision("fp16", strict=False)
+    for build in (
+        loose.emit_c, loose.to_aot_spec,
+        lambda: StageBundle.from_stages([loose]).compile(),
+        lambda: build_library([loose], tmp_path, name="loose"),
+    ):
+        with pytest.raises(ToleranceError, match="dot is not shown"):
+            build()
+    fast = ("-ffast-math",)
+    for build in (
+        lambda: StageBundle.from_stages([square]).compile(extra_flags=fast),
+        lambda: build_library([square], tmp_path, name="fast", extra_flags=fast),
+        lambda: Schedule(square).optimize_lir().compile_c(extra_flags=fast),
+    ):
+        with pytest.raises(ValueError, match="states a tolerance"):
+            build()
+
+
+def test_cells_that_are_not_written_are_judged_too() -> None:
+    @kernel(within=1e-3, bounds={"x": (-1, 1)})
+    def first(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+        require(n >= 2)
+        for i in Fin[1]:
+            y[i] = 2.0 * x[i]
+
+    given = {"x": np.ones(3), "y": np.array([0.0, 5.0, np.nan])}
+    for y, verdict in (
+        ([2.0, 5.0, np.nan], "right"), ([2.0, 6.0, np.nan], "wrong"),
+        ([2.0, 5.0], "wrong"),
+    ):
+        assert judge_answer(first, given, {"y": np.array(y)}).verdict == verdict
+    with pytest.raises(ValueError, match="needs the arrays"):
+        judge_answer(first, given, {})
+
+
+# }}}

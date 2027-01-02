@@ -153,6 +153,11 @@ A few more things to know:
 
 - **`max(d, 0.0)` is a choice**, and asks for a `tie_margin`. `fmax(d, 0.0)` is not, since
   both answers are the same at a tie. Write `sqrt(fmax(d, 0.0))`.
+- **Whole numbers wrap round** where their type is too small: `q[i] * q[i]` in `int8`
+  stops at 127. A kernel that may compute such a number is refused. Write
+  `1.0 * q[i] * q[i]`.
+- **A call in plain Python** computes in the types of the arrays you pass. The bound is for
+  the compiled kernel, in the types its schedule has.
 - **A kernel made from this one**, as `batch` makes it, does not inherit the claim. Its
   build is refused.
 - **A program or a pipeline that calls the kernel** is not checked as a whole. Nobody asks

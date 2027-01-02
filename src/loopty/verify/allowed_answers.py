@@ -51,7 +51,7 @@ def judge_answer(
     ``inputs`` are the arguments of the call, with the output arrays as they were
     before it. ``outputs`` has the arrays the run returned, by name. The verdict is
     ``"right"``, ``"wrong"``, or ``"unknown"`` with the reason. Each cell is judged
-    on its own::
+    on its own. A cell the kernel does not write has to hold what it held before::
 
         judge_answer(assign, {"x": x, "c": c, "best": zeros}, {"best": found})
     """
@@ -67,6 +67,8 @@ def judge_answer(
     first = source._origin if source._origin is not None else source
     term = (source if first.is_generic else first).term
     written = {stmt.assignee.array for stmt in term.stmts} & set(dict(term.params))
+    if not outputs:
+        raise ValueError("judge_answer() needs the arrays that the run returned")
     for name in outputs:
         if name not in written:
             raise ValueError(f"{term.name} writes {', '.join(written)}, not {name}")
@@ -87,7 +89,18 @@ def judge_answer(
         return Judgement("unknown", f"the exact run says nothing: {why}")
     wrong, ties, judged = [], 0, 0
     for name, returned in outputs.items():
-        found = np.asarray(returned)
+        found, before = np.asarray(returned), np.asarray(run.arrays[name])
+        if found.shape != before.shape:
+            return Judgement(
+                "wrong", f"{name} has the shape {found.shape}, not {before.shape}"
+            )
+        for cell in np.ndindex(found.shape):
+            got, held = found[cell], before[cell]
+            if (name, cell) in run.cells:
+                continue
+            judged += 1
+            if not (got == held or (got != got and held != held)):
+                wrong.append(((name, cell), got.item(), [held.item()]))
         for (array, cell), worlds in run.cells.items():
             if array != name:
                 continue

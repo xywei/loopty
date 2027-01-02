@@ -175,8 +175,11 @@ class Standing:
                 )
 
 
-def standing_of(obj: Any) -> Standing | None:
-    """What is known of the claim of ``obj``, or ``None`` where it states none."""
+def standing_of(obj: Any, target: str | None = None) -> Standing | None:
+    """What is known of the claim of ``obj``, or ``None`` where it states none.
+
+    ``target`` is what a kernel without a schedule is built for.
+    """
     kernel, own = _claimed(obj)
     if kernel is None:
         return None
@@ -184,18 +187,22 @@ def standing_of(obj: Any) -> Standing | None:
     first = kernel._origin if kernel._origin is not None else kernel
     name, where = first.qualname, kernel.where
     try:
+        if kernel.non_polyhedral:
+            raise NoBound(f"{name} is not polyhedral, and its rounding is not followed")
         if not own:
             raise NoBound(
                 "it runs a kernel that was made from "
                 f"{name}, and the claim was not followed into that one"
             )
-        found = _walked(obj, kernel, claim)
+        found = _walked(obj, kernel, claim, target)
     except NoBound as why:
         return Standing(claim, name, where, unknown=str(why))
     return Standing(claim, name, where, found=found)
 
 
-def _walked(obj: Any, kernel: Any, claim: Tolerance) -> Walked:
+def _walked(
+    obj: Any, kernel: Any, claim: Tolerance, target: str | None
+) -> Walked:
     known = getattr(obj, "__dict__", {})
     for each in (obj, known.get("_origin_schedule")):
         for step in getattr(each, "__dict__", {}).get("_steps", ()):
@@ -217,11 +224,22 @@ def _walked(obj: Any, kernel: Any, claim: Tolerance) -> Walked:
     stored_as = {
         name: format_of(spec) for name, spec in (runtime[1] if runtime else {}).items()
     }
+    target = str(target or state.get("_target", "c"))
+    held = (state, known)
+    hints = {hint.name: hint for each in held for hint in each.get("_quirks", ())}
+    flushes = any(each.get("_ftz_enabled") for each in held)
+    for name, hint in hints.items():
+        if name == "c_ftz_daz":
+            flushes = True
+        elif not hint.is_exact:
+            raise NoBound(f"the compiler hint {name} changes how operations round")
     return walk(
         term, bounds, written_as=formats, stored_as=stored_as,
         stored=_stored(state.get("_storage_metas", ()), bounds, formats),
         sizes=[_isl_text(each) for each in state.get("_assumptions", ())],
-        target=str(state.get("_target", "c")),
+        target=target,
+        # OpenCL lets a device read such numbers as zero
+        flushes=flushes or target.startswith("opencl"),
     )
 
 
@@ -326,9 +344,9 @@ def refuse_unfollowed(obj: Any, step: str) -> None:
         )
 
 
-def check_claim(obj: Any) -> None:
+def check_claim(obj: Any, target: str | None = None) -> None:
     """Refuse to build ``obj`` where its claim is not shown and nobody waived it."""
-    standing = standing_of(obj)
+    standing = standing_of(obj, target)
     if standing is None:
         return
     from loopty.verify.decided import held_waivers
