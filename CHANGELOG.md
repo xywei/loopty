@@ -13,12 +13,25 @@ All notable changes to loopty are recorded here. The format follows
   - `precision(tol=...)` works as before, and is refused where it allows more than `within`. `precision("auto")` needs no `tol` on such a kernel.
   - `Schedule.tolerance_report()` shows the bounds as written and as scheduled. `loopty.verify.allowed_answers.judge_answer` says whether a run returned an allowed answer (**numerically tested**).
   - The new page [Say how close is close enough](docs/tolerance.md) works through nearest centres in `float32`.
+- **[What you can rely on](docs/trust.md)** (#1116): one page that says what is proved,
+  decided and tested, what is trusted, what is not claimed, and which holes we know of.
 - **Hostile proposers for every search entry point** (`tests/soundness/test_hostile_proposers.py`):
   - A random and a hostile move generator drive the search, tuning and advice code on five small kernels. The result must agree with plain Python on edge-case sizes, or loopty must refuse (**numerically tested**).
   - The Zen page states the rule: search may propose anything; only the checker accepts.
 
 ### Fixed
 
+- **A kept answer stands only for what it was given to** (#1116):
+  - isl's answers are kept under the code of the fast paths too, which answer for isl.
+    Answers from before are asked again once.
+  - The compiled Lean files are made from the text they are kept under, and kept by the
+    exact build of Lean. They are not read from a directory that other users can write to,
+    and with the cache off no longer from a known place in `/tmp`.
+  - The compiled AVX-512 templates, the BLAS sweep driver, the fast call extension and the
+    WebAssembly modules are not loaded from a known place in `/tmp` either. The first two
+    are made again for another compiler or processor.
+  - `loopty run` gives no answer for a file that was edited while it ran.
+  - An array of Python objects has no digest. Its bytes are addresses.
 - **Searches that could return a wrong kernel**:
   - A `DispatchSchedule` now checks its fallback against the base schedule, as it did its branches. `specialize_when(fallback_transform=...)` and `crossover_dispatch` could return another kernel's fallback. A fallback that assumes more about the sizes than the base schedule is refused too, since its coverage certificate said it takes every size (**structural-checked** and **ISL-decided**).
   - `EGraphKernelResult.kernel` refuses a changed statement without a verified proof, also with `verify=False`, and so does a `Schedule` of the result or of its `.term`. Before, an unproved rewrite became a kernel; its `.term` can still be read.

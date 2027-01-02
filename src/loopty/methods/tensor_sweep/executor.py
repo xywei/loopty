@@ -360,34 +360,28 @@ def _compile_blas_omp_driver(
         .replace("{QO2}", str(max(1, q_o * q_o)))
         .replace("{OMP_PRAGMA}", omp_pragma)
     )
-    key = hashlib.sha256(f"{cc}:{src}".encode()).hexdigest()[:16]
-    cache_dir = Path(tempfile.gettempdir()) / f"loopty_blas_sweep_{key}"
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    c_path = cache_dir / f"blas_sweep_q{q}.c"
-    so_path = cache_dir / f"libblas_sweep_q{q}.so"
+    from loopty.backends.disk_cache import compiler_identity, private_dir
+    from loopty.backends.native_c import host_cpu_fingerprint
+
+    openmp_flags = ["-fopenmp"] if parallel_boxes and openmp else []
+    made_by = (compiler_identity(cc), host_cpu_fingerprint(), openmp_flags)
+    key = hashlib.sha256(f"{made_by}:{src}".encode()).hexdigest()[:24]
+    cache_dir = private_dir("blas_sweep")
+    so_path = cache_dir / f"libblas_sweep_q{q}_{key}.so"
     if not so_path.is_file():
-        c_path.write_text(src, encoding="utf-8")
-        flags = ["-O3", "-march=native", "-std=c99", "-shared", "-fPIC"]
-        if parallel_boxes and openmp:
-            flags.append("-fopenmp")
-        cmd = [cc, *flags, str(c_path), "-o", str(so_path), "-lm"]
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-        if proc.returncode != 0:
-            # Retry without -march=native or -fopenmp on restricted toolchains
-            cmd_fb = [
-                cc,
-                "-O3",
-                "-std=c99",
-                "-shared",
-                "-fPIC",
-                str(c_path),
-                "-o",
-                str(so_path),
-                "-lm",
-            ]
-            proc = subprocess.run(cmd_fb, capture_output=True, text=True, check=False)
-            if proc.returncode != 0:
+        with tempfile.TemporaryDirectory(prefix=".tmp_", dir=cache_dir) as stage:
+            c_path = Path(stage) / f"blas_sweep_q{q}.c"
+            built = Path(stage) / so_path.name
+            c_path.write_text(src, encoding="utf-8")
+            common = ["-O3", "-std=c99", "-shared", "-fPIC"]
+            # again without the flags that not every toolchain takes
+            for more in (["-march=native", *openmp_flags], []):
+                cmd = [cc, *common, *more, str(c_path), "-o", str(built), "-lm"]
+                if not subprocess.run(cmd, capture_output=True, check=False).returncode:
+                    break
+            else:
                 return None
+            os.replace(built, so_path)
 
     cdll = ctypes.CDLL(str(so_path))
     argtypes = [

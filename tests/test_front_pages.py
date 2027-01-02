@@ -15,6 +15,7 @@ BLOCK = re.compile(r"^```python\n(.*?)^```$", re.M | re.S)
 PAGES = {
     "README.md": 3, "docs/index.md": 2, "docs/layers.md": 1, "docs/derive.md": 9,
     "docs/tolerance.md": 5,
+    "docs/trust.md": 1,
 }
 
 
