@@ -113,9 +113,12 @@ class EGraphKernelResult:
         after recording a checked rewrite (:func:`replaced` / :func:`rewritten`),
         preserving Loopty's rewrite-record invariant while keeping
         :func:`optimize_kernel_egraph` itself free of ``loopy`` imports.
+
+        Refuses with :class:`~loopty.schedule.IllegalCast` if a changed statement
+        has no verified proof. Rules, cost models and ``verify=False`` choose
+        what is proposed, never what is accepted.
         """
         from loopty.schedule.rewrites import (
-            derived,
             evidence_of,
             made_kernel,
             replaced,
@@ -126,16 +129,35 @@ class EGraphKernelResult:
             getattr(self.original_kernel, "term", None) is not self.term
             and evidence_of(self.term) is None
         ):
+            self._refuse_unproved()
             summary = (
                 f"proof-carrying e-graph optimization ({self.backend}, "
                 f"target={self.target})"
             )
-            try:
-                record = replaced(self.original_term, self.term, "egraph_opt", summary)
-                rewritten(self.original_term, self.term, record)
-            except Exception:
-                derived(self.term, self.original_kernel, by="egraph_opt")
+            record = replaced(self.original_term, self.term, "egraph_opt", summary)
+            rewritten(self.original_term, self.term, record)
         return made_kernel(self.term, self.original_kernel, "egraph_opt")
+
+    def _refuse_unproved(self) -> None:
+        """No kernel is made from a rewrite whose proof was not verified."""
+        from loopty.schedule.helpers import IllegalCast
+
+        for stmt_id, res in self.stmt_results.items():
+            if res.optimized_egraph_expr == res.original_egraph_expr:
+                continue
+            if res.verified:
+                continue
+            why = (
+                "verify=False skipped the check"
+                if res.verification is None
+                else getattr(res.verification, "detail", "") or "the check failed"
+            )
+            raise IllegalCast(
+                f"egraph_opt illegal: {stmt_id} would store {res.optimized_expr} "
+                f"for {res.original_expr}, which was not proved equal: {why}",
+                fix="drop the rule that is not an identity over the reals, and "
+                "leave verify=True.",
+            )
 
     @property
     def improved(self) -> bool:

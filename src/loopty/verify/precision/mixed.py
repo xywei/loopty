@@ -214,7 +214,9 @@ class MixedPrecisionCompiled:
                     underflow_total += int(np.sum((val != 0) & (q == 0)))
                     work = np.ascontiguousarray(q, dtype=want_dt)
                 else:
-                    work = np.empty(val.shape, dtype=want_dt)
+                    # cells the kernel never writes keep the caller's values
+                    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+                        work = np.array(val, dtype=want_dt, order="C")
                 call_kwargs[name] = work
                 if is_written:
                     writebacks.append((name, val, work))

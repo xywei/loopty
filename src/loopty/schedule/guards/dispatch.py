@@ -10,6 +10,7 @@ from loopty.schedule.guards.codegen import NativeCDispatch, _emit_dispatch_code
 from loopty.schedule.guards.isl_verify import (
     _apply_specialized_transform,
     _build_coverage_certificate,
+    _refuse_other_fallback,
     _verify_branch_equivalence,
 )
 from loopty.schedule.guards.types import DispatchBranch, Guard
@@ -71,6 +72,7 @@ class DispatchSchedule:
 
         eq_facts: list[TypingAny] = []
         if self._verify_equivalence:
+            _refuse_other_fallback(self._base_schedule, self._fallback, self._name)
             for idx, br in enumerate(self._branches):
                 eq_facts.append(
                     _verify_branch_equivalence(

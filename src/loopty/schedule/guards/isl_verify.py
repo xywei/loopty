@@ -428,35 +428,73 @@ def _schedule_assumptions_isl_set(
     return acc.coalesce()
 
 
+def _same_term(left: TypingAny, right: TypingAny) -> bool:
+    """Whether two terms are equal; an expression that cannot be compared is not."""
+    if left is right:
+        return True
+    try:
+        return bool(left == right)
+    except (TypeError, ValueError):
+        # Two different symbolic expressions have no truth value for ``==``.
+        return False
+
+
+def _checked_ancestors(term: TypingAny) -> list[TypingAny]:
+    """``term`` and the terms it was made from by checked rewrites.
+
+    A term recorded with ``derived`` computes something else than its source, so
+    the walk stops there.
+    """
+    from loopty.schedule.rewrites import evidence_of
+
+    found = [term]
+    while (evidence := evidence_of(found[-1])) is not None:
+        if evidence.record is None or evidence.source is None:
+            break
+        found.append(evidence.source)
+    return found
+
+
 def _same_kernel_family(base_sched: TypingAny, branch_sched: TypingAny) -> bool:
-    """Verify ``branch_sched`` computes the same kernel as ``base_sched``."""
+    """Verify ``branch_sched`` computes the same kernel as ``base_sched``.
+
+    Their terms are equal, or checked rewrites lead from one term to both. The
+    name and the parameters have to agree as well, since one call serves both.
+    """
     base_term = getattr(base_sched, "term", None)
     branch_term = getattr(branch_sched, "term", None)
     if base_term is None or branch_term is None:
         return False
-    if branch_term is base_term or branch_term == base_term:
+    if _same_term(base_term, branch_term):
         return True
-    # Derived terms (e.g. via split on approx reduction) must come from the same
-    # kernel source family and preserve parameter signature & output array names.
     if getattr(base_term, "name", None) != getattr(branch_term, "name", None):
         return False
     base_params = tuple((n, str(t)) for n, t in getattr(base_term, "params", ()))
     branch_params = tuple((n, str(t)) for n, t in getattr(branch_term, "params", ()))
     if base_params != branch_params:
         return False
-    base_outs = {s.assignee.array for s in getattr(base_term, "stmts", ())}
-    branch_outs = {s.assignee.array for s in getattr(branch_term, "stmts", ())}
-    if base_outs != branch_outs:
-        return False
-    base_src = getattr(base_sched, "_source", None)
-    branch_src = getattr(branch_sched, "_source", None)
-    base_origin = getattr(base_src, "_origin", base_src)
-    branch_origin = getattr(branch_src, "_origin", branch_src)
-    branch_parent = getattr(branch_sched, "_parent_source", None)
-    return bool(
-        branch_src is base_src
-        or (base_origin is not None and branch_origin is base_origin)
-        or (branch_parent is not None and branch_parent is base_src)
+    base_line = _checked_ancestors(base_term)
+    return any(
+        _same_term(mine, theirs)
+        for mine in _checked_ancestors(branch_term)
+        for theirs in base_line
+    )
+
+
+def _refuse_other_fallback(
+    base_schedule: TypingAny, fallback: TypingAny, dispatch_name: str
+) -> None:
+    """The fallback runs every size no guard takes, so it is the base kernel too."""
+    if _same_kernel_family(base_schedule, fallback):
+        return
+    base_name = getattr(getattr(base_schedule, "term", None), "name", "<unknown>")
+    name = getattr(getattr(fallback, "term", None), "name", "<unknown>")
+    raise UnsoundSpecialization(
+        f"unsound fallback in {dispatch_name!r}: the fallback schedule of {name!r} "
+        f"does not compute the base kernel {base_name!r}; make the fallback from "
+        "the base schedule with Schedule transforms",
+        branch_label="fallback",
+        kind="term-mismatch",
     )
 
 

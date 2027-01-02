@@ -13,6 +13,7 @@ One kernel, many shapes; one math spec, many targets.
 Specify in Real; lower precision with a proof.
 The schedule is the control panel, never a black box.
 When the oracle says no, listen — never route around it.
+Search may propose anything; only the checker accepts.
 Let the schedule own the arena; never pass scratch by hand.
 Specialize with a guard; fall back with a proof.
 Measure the hardware; do not guess from presets.
@@ -553,6 +554,31 @@ sched.enforce_contracts(
     ]
 )
 ```
+
+### Search proposes, the checker accepts
+
+> *Search may propose anything; only the checker accepts.*
+
+Search, tuning and advice need no proof, because nothing they say is believed.
+A cost model, a move list, an evolution, an e-graph rule or a measured time can
+only propose a move. Every move then passes the same checks as one you wrote by
+hand. So a bad heuristic can make a kernel slower. It cannot make it wrong.
+
+When you write search code:
+
+- Build candidates with `Schedule` calls, and let a refusal drop the candidate.
+  Never turn a refusal into "use it anyway".
+- Compare kernels by their terms or by a proof. Agreement on sample inputs is a
+  test: it may reject a candidate, and it may not accept one on its own.
+- Do not prove the search. Prove the step it takes.
+- Add the new entry point to `tests/soundness/test_hostile_proposers.py`, which
+  feeds each search wrong and random proposals and checks what comes out.
+
+Three things stay with you. The proofs are about real numbers, so a proved
+rewrite can still round differently. A tuner that builds its own kernels takes
+the kernel from your builder; pass `baseline_schedule=` to `autotune` to have
+them compared. And an explicit opt-out, such as `verify_equivalence=False` or
+`verify_parity=True`, is yours to answer for.
 
 When a genuinely new hardware pattern or lowering cannot be expressed through
 existing `Schedule`, `loopty.aot`, or `LayoutTransform` primitives, **do not

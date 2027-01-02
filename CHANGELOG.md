@@ -6,6 +6,22 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Hostile proposers for every search entry point** (`tests/soundness/test_hostile_proposers.py`):
+  - A random and a hostile move generator drive the search, tuning and advice code on five small kernels. The result must agree with plain Python on edge-case sizes, or loopty must refuse (**numerically tested**).
+  - The Zen page states the rule: search may propose anything; only the checker accepts.
+
+### Fixed
+
+- **Searches that could return a wrong kernel**:
+  - A `DispatchSchedule` now checks its fallback against the base schedule, as it did its branches. `specialize_when(fallback_transform=...)` and `crossover_dispatch` could return another kernel's fallback (**structural-checked**).
+  - `EGraphKernelResult.kernel` refuses a changed statement without a verified proof, also with `verify=False`. Before, an unproved rewrite became a kernel; its `.term` can still be read.
+  - `TieredRSIOptimizer` only returns a candidate proved equal to the baseline over the reals, whatever tiers are switched off. Agreement at sample points no longer counts as a proof, and a candidate may not read, call or divide by anything new.
+  - `autotune(baseline_schedule=...)` refuses a candidate schedule of another kernel, unless `verify_parity=True` asks for a comparison of outputs.
+  - `synthesize_safe_lir_kernel(extra_rules=...)` always compares the kernel with the expression and refuses if they differ. Before, a false rule got through with `verify_accuracy=False` (**numerically tested**).
+  - `precision(...)` at a storage format below the compiled type now keeps the caller's values in cells the kernel does not write. They came back as uninitialised memory.
+
 ## [0.22.0] - 2026-12-30
 
 ### Added
