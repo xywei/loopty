@@ -296,7 +296,7 @@ def compile_wasm(
     )
     info = inspect_wasm_binary(wasm_bytes)
     calls = {}
-    if check_contract and entry_glue is None:
+    if check_contract:
         from loopty.backends.call_assumptions import CallCheck
 
         calls = {

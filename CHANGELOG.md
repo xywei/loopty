@@ -27,8 +27,8 @@ All notable changes to loopty are recorded here. The format follows
 - **`assumptions_of(schedule)` lists what a call has to keep** (#1113). For each
   condition it says whether the call checks it, isl proved it for every call, or the
   caller promises it, for calls from Python, C, a CUDA driver and JavaScript. Its
-  `check(...)` runs the checks on one call, with the bounds given to
-  `precision(bounds=...)`. Isl shows that a check of sizes implies its condition.
+  `check(...)` runs the checks on one call, with the ranges given to
+  `precision(bounds=...)` or `@kernel(bounds=...)`. Isl shows that a check of sizes implies its condition.
   Checks of values and storage are tested.
 
 ### Changed
@@ -37,7 +37,8 @@ All notable changes to loopty are recorded here. The format follows
   `compile_c` and `compile_wasm` of a pipeline now refuse a call that breaks an
   `assume` or `require` condition, holds an index outside its range, or writes an array
   that shares storage with another. They ran such calls before, and could read outside
-  the arrays. `check_contract=False` leaves the checks out.
+  the arrays. `check_contract=False` leaves the checks out. A pipeline also refuses a
+  loop that takes a part of an array past either end.
 
 ### Fixed
 
@@ -64,6 +65,10 @@ All notable changes to loopty are recorded here. The format follows
   check it. Build libraries again to get the check.
 - **A loaded library accepted a written array that shares storage with another one**
   (#1113). `AOTLibrary` kernels now refuse it, as `compile_c` does.
+
+- **A check passed over an index that was not in a numpy array** (#1113). A list, a
+  `memoryview` or another library's array was read by the run and not by the checks of
+  its values and its storage.
 
 ## [0.22.0] - 2026-12-30
 

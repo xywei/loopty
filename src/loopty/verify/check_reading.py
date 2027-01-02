@@ -33,6 +33,7 @@ __all__ = [
 Language = Literal["python", "c"]
 
 _INT64_MAX = 2**63 - 1
+_NOT = "loopty_not"
 _FLOOR_HELPERS = {"loopty_ec_floordiv": "//", "loopty_ec_floormod": "%"}
 
 
@@ -53,7 +54,8 @@ def _parse(text: str, language: Language) -> ast.expr:
     if language == "c":
         text = text.replace("(int64_t)", " ")
         text = re.sub(r"\b(\d+)(?:LL|L|ll|l)\b", r"\1", text)
-        text = re.sub(r"!(?!=)", " not ", text)
+        # a call binds as tightly as ! does, and Python's ``not`` does not
+        text = re.sub(r"!\s*(?=\()", f" {_NOT}", text)
         text = text.replace("&&", " and ").replace("||", " or ")
     try:
         return ast.parse(text.strip(), mode="eval").body
@@ -166,6 +168,13 @@ class _Reader:
             return first
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
             return self.passing(node.operand).complement()
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == _NOT
+            and len(node.args) == 1
+        ):
+            return self.passing(node.args[0]).complement()
         if isinstance(node, ast.Compare):
             out = self.isl.Set.universe(self.space)
             left = self.number(node.left)
@@ -335,7 +344,7 @@ def largest_size_in_64_bits(check: str, *, language: Language = "c") -> int | No
         if isinstance(node, ast.Constant) and type(node.value) is int:
             value = abs(node.value)
         elif isinstance(node, ast.Name):
-            value = 0 if node.id in _FLOOR_HELPERS else size
+            value = 0 if node.id in (*_FLOOR_HELPERS, _NOT) else size
         elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
             value = inner[0] * inner[2]
         elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add | ast.Sub):

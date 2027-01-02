@@ -344,6 +344,7 @@ def compile_pipeline_wasm(
         unique_schedules, simd128=simd128, relaxed_simd=relaxed_simd,
         relaxed_dot_mode=relaxed_dot_mode, opt_level=opt_level,
         fast_math=fast_math, stack_size=stack_size, entry_glue=driver_c_source,
+        check_contract=False,  # the module below checks each call of the pipeline
     )
     wparams = tuple(
         WasmParam(

@@ -280,7 +280,7 @@ What is checked depends on how you call the kernel:
 | `assumptions_of(s, entry=...)` | Sizes | Index values | Shared storage |
 | --- | --- | --- | --- |
 | `"python"`: `compile_c()`, `compile_wasm()`, a loaded library | checked | checked | checked |
-| `"c"`: `<name>__loopty_entry_check` of a library | checked | checked | checked |
+| `"c"`: `<name>__loopty_entry_check` of a library, and its `<name>_loopty_bounds_check` if it has one | checked | checked | checked |
 | `"cuda"`: the driver of a pipeline | checked | promised | promised |
 | `"js"`: the `.mjs` module beside a `.wasm` file | promised | promised | arrays are copied in |
 
@@ -288,11 +288,13 @@ What is checked depends on how you call the kernel:
 change its values later, build with `checking_once=False` to check every call.
 
 In a pipeline an array that one stage writes and another uses as an index is `promised`,
-and so are ragged rows. The bounds that you give to `precision(bounds=...)` are always
-`promised`.
+and so are ragged rows. The ranges that you give to `precision(bounds=...)` or
+`@kernel(bounds=...)` are always `promised`.
 
-`needs.check(...)` runs all of these checks on one call, for arrays in host memory. Use it
-before code that checks nothing itself. It includes the bounds of `precision`.
+`needs.check(...)` runs these checks on one call, for arrays in host memory. Use it
+before code that checks nothing itself. It also checks the ranges of `bounds=`. It does
+not check facts that you waived, and in a pipeline it reads only the arrays of the call,
+not those that a stage writes.
 
 ```python
 idx = np.array([7, 8], dtype=np.int32)

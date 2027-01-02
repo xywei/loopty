@@ -86,8 +86,9 @@ class CallAssumptions:
     def check(self, **arguments: Any) -> None:
         """Refuse a call that breaks an assumption, and say which and with what.
 
-        It checks everything but the facts that were waived, also what the chosen
-        entry leaves to the caller.
+        It also checks what the chosen entry leaves to the caller. It does not check
+        facts that were waived, and in a pipeline it reads only the arrays of the call,
+        not those that a stage writes.
         """
         self._check(arguments)
 
@@ -324,11 +325,11 @@ def assumptions_of(obj: Any, *, entry: Entry = "python") -> CallAssumptions:
         *_bounds_rows(obj, entry, on_a_gpu),
         *_number_rows(obj),
     ]
-    numbers = _number_bounds(obj)
 
     def check(arguments: Mapping[str, Any]) -> None:
         checks.check(arguments)
-        _check_numbers(term.name, numbers, arguments)
+        for name, limits in _number_bounds(obj):
+            _check_range(term.name, name, limits, arguments.get(name), obj)
 
     return CallAssumptions(term.name, entry, tuple(rows), check)
 
@@ -423,6 +424,9 @@ def _bounds_rows(obj: Any, entry: str, on_a_gpu: bool) -> list[Assumption]:
             rows.append(
                 Assumption(fact.statement, "bounds", "promised", _NOT_ON_A_GPU)
             )
+        elif entry == "c" and not _has_bounds_check_c(obj):
+            why = "the library has no bounds check in C for this kernel"
+            rows.append(Assumption(fact.statement, "bounds", "promised", why))
         else:
             rows.append(Assumption(fact.statement, "bounds", "checked", "tested"))
     rows += [
@@ -432,73 +436,112 @@ def _bounds_rows(obj: Any, entry: str, on_a_gpu: bool) -> list[Assumption]:
     return rows
 
 
-# {{{ bounds of the numbers, which precision(bounds=...) takes
+def _has_bounds_check_c(obj: Any) -> bool:
+    """Whether a library exports ``<name>_loopty_bounds_check`` for ``obj``."""
+    import warnings
+
+    from loopty.backends.aot._bounds_c import emit_aot_bounds_check_c
+    from loopty.backends.lir_lower import lower_schedule_to_lir
+    from loopty.schedule import Schedule
+
+    try:
+        schedule = obj if isinstance(obj, Schedule) else Schedule(obj, target="c")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # the rows say what is not proved
+            lowered = lower_schedule_to_lir(schedule)
+        return emit_aot_bounds_check_c(lowered) is not None
+    except Exception:  # noqa: BLE001 - what cannot be shown stays a promise
+        return False
 
 
-def _number_bounds(obj: Any) -> dict[str, tuple[float, float, float | None]]:
+# {{{ bounds of the numbers, which precision(bounds=...) and @kernel(bounds=...) take
+
+
+@dataclass(frozen=True)
+class _Range:
+    """The numbers that an input may hold, and who said so."""
+
+    low: float
+    high: float
+    smallest: float | None
+    said_by: str
+
+
+def _number_bounds(obj: Any) -> list[tuple[str, _Range]]:
+    """Every stated range, by input. An input can have one from each source."""
+    from loopty.verify.tolerance_claim import bounds_of
+
     origin = getattr(obj, "_origin_schedule", None)
-    return dict(
+    given = (
         getattr(obj, "_number_bounds", None)
         or getattr(origin, "_number_bounds", None)
         or {}
     )
+    ranges = [
+        (name, _Range(*bounds, "precision(bounds=...)"))
+        for name, bounds in given.items()
+    ]
+    for name, (low, high) in (bounds_of(obj) or {}).items():
+        if given.get(name, ())[:2] != (low, high):
+            ranges.append((name, _Range(low, high, None, "@kernel(bounds=...)")))
+    return ranges
 
 
 def _number_rows(obj: Any) -> list[Assumption]:
     return [
         Assumption(
-            _says_numbers(name, bounds),
+            _says_numbers(name, bounds, types_of=obj),
             "numbers",
             "promised",
-            "from precision(bounds=...)",
+            f"from {bounds.said_by}",
         )
-        for name, bounds in _number_bounds(obj).items()
+        for name, bounds in _number_bounds(obj)
     ]
 
 
-def _says_numbers(name: str, bounds: tuple[float, float, float | None]) -> str:
-    low, high, smallest = bounds
+def _says_numbers(name: str, bounds: _Range, types_of: Any) -> str:
+    from loopty.ir.term import ArrType
+
+    typ = dict(_term_of(types_of).params).get(name)
+    what = f"{name}[...]" if isinstance(typ, ArrType) else name
     says = (
-        f"abs({name}[...]) <= {high}"
-        if low == -high
-        else f"{low} <= {name}[...] <= {high}"
+        f"abs({what}) <= {bounds.high}"
+        if bounds.low == -bounds.high
+        else f"{bounds.low} <= {what} <= {bounds.high}"
     )
-    if smallest is not None:
-        says += f", and abs({name}[...]) >= {smallest} where it is not 0"
+    if bounds.smallest is not None and not (bounds.low > 0 or bounds.high < 0):
+        says += f", and abs({what}) >= {bounds.smallest} where it is not 0"
     return says
 
 
-def _check_numbers(
-    kernel: str,
-    bounds: Mapping[str, tuple[float, float, float | None]],
-    arguments: Mapping[str, Any],
+def _check_range(
+    kernel: str, name: str, limits: _Range, value: Any, types_of: Any, where: str = ""
 ) -> None:
+    """Refuse an input with a number outside the range that was stated for it."""
     import numpy as np
 
-    for name, limits in bounds.items():
-        if arguments.get(name) is None:
-            raise ValueError(
-                f"{kernel} needs {_says_numbers(name, limits)}, and the call does not "
-                f"give {name}, so it cannot be checked"
-            )
-        flat = np.asarray(_host(arguments[name])).reshape(-1)
-        low, high, smallest = limits
-        parts = (flat.real, flat.imag) if np.iscomplexobj(flat) else (flat,)
-        if len(parts) > 1 and low == -high:
-            parts = (*parts, abs(flat))
-        for part in parts:
-            # in 64 bits, or numpy rounds the limits to the type of the array; a NaN
-            # satisfies no comparison, and is refused
-            part = part.astype(np.float64)
-            good = (part >= low) & (part <= high)
-            if smallest is not None:
-                good &= (part == 0) | (abs(part) >= smallest)
-            if not good.all():
-                at = int(np.flatnonzero(~good)[0])
-                raise ValueError(
-                    f"{kernel} needs {_says_numbers(name, limits)}, and entry {at} of "
-                    f"{name} is {flat[at]}"
-                )
+    says = _says_numbers(name, limits, types_of) + where
+    if value is None:
+        raise ValueError(
+            f"{kernel} needs {says}, and the call does not give it, so it cannot be "
+            "checked"
+        )
+    flat = np.asarray(_host(value)).reshape(-1)
+    low, high, smallest = limits.low, limits.high, limits.smallest
+    parts = (flat.real, flat.imag) if np.iscomplexobj(flat) else (flat,)
+    if len(parts) > 1 and low == -high:
+        parts = (*parts, abs(flat))
+    for part in parts:
+        # in 64 bits, or numpy rounds the limits to the type of the array; a NaN
+        # satisfies no comparison, and is refused
+        part = part.astype(np.float64)
+        good = (part >= low) & (part <= high)
+        if smallest is not None:
+            good &= (part == 0) | (abs(part) >= smallest)
+        if not good.all():
+            at = int(np.flatnonzero(~good)[0])
+            found = "the call has" if np.ndim(value) == 0 else f"entry {at} is"
+            raise ValueError(f"{kernel} needs {says}, and {found} {flat[at]}")
 
 
 # }}}

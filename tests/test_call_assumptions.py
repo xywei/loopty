@@ -18,6 +18,7 @@ import pytest
 
 from loopty import (
     Arr,
+    Complex,
     Dim,
     Distinct,
     Fin,
@@ -37,7 +38,7 @@ from loopty.backends.wasm import (
     detect_wasm_toolchain,
 )
 from loopty.ir.size_conditions import SizeCondition
-from loopty.pipeline.arena import IndexView, LoopStage, Pipeline, Stage
+from loopty.pipeline.arena import IndexView, LoopStage, Pipeline, Stage, SubView
 from loopty.verify.check_reading import (
     Unreadable,
     check_of_set,
@@ -225,10 +226,131 @@ def test_an_index_that_occurs_twice(library: AOTLibrary) -> None:
     assert _entry_check(library, "scatter", arrays, [2, 3]) == 7
 
 
+class _ArrayOfAnotherLibrary:
+    def __init__(self, held: np.ndarray) -> None:
+        self.held, self.shape = held, held.shape
+
+    def __array__(self, dtype=None, copy=None) -> np.ndarray:
+        return self.held
+
+
+AS_SOMETHING_ELSE = {
+    "list": np.ndarray.tolist,
+    "memoryview": memoryview,
+    "another library": _ArrayOfAnotherLibrary,
+}
+
+
+@pytest.mark.parametrize("held", AS_SOMETHING_ELSE)
+def test_an_index_that_is_no_numpy_array_is_checked(held: str) -> None:
+    """Each of these runs, so each has to be read by the checks too."""
+    given = _broken_value()
+    given["idx"] = AS_SOMETHING_ELSE[held](given["idx"])
+    for call in (_gather_schedule().compile_c(), assumptions_of(gather).check):
+        with pytest.raises((ValueError, AttributeError), match=r"\b8\b|no attribute"):
+            call(**given)
+
+
+@pytest.mark.parametrize("held", ["memoryview", "another library"])
+def test_storage_is_found_behind_other_types(held: str) -> None:
+    both = np.arange(10.0)
+    given = {"x": AS_SOMETHING_ELSE[held](both[:8]), "y": both[1:9]}
+    compiled = Schedule(double, target="c").compile_c()
+    for call in (compiled, assumptions_of(double).check):
+        with pytest.raises(ValueError, match="share"):
+            call(**given)
+    np.testing.assert_array_equal(both, np.arange(10.0))
+
+
+@needs_wasm
+def test_a_wasm_module_reads_a_list_of_indices() -> None:
+    module = compile_wasm(
+        _gather_schedule("wasm"), entry_glue="int loopty_other(void) { return 1; }"
+    )
+    with pytest.raises(ValueError, match=r"\b8\b"):
+        module.run("gather", **{**_broken_value(), "idx": [7, 8, 3]})
+
+
+def test_a_library_without_a_bounds_check_leaves_a_promise() -> None:
+    @kernel(non_polyhedral=True)
+    def put(
+        to: Arr[Fin[n], Nat], z: Arr[Fin[n], Complex], y: Arr[Fin[m], Real]
+    ):
+        for i in to.dom:
+            if z[i] == 0:
+                y[to[i]] = 1
+
+    needs = assumptions_of(Schedule(put, target="c"), entry="c")
+    (row,) = [each for each in needs.rows if each.kind == "bounds"]
+    assert row.by == "promised" and "no bounds check" in row.why
+
+
 # }}}
 
 
 # {{{ pipelines
+
+
+@kernel
+def add(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+    for i in y.dom:
+        y[i] = y[i] + x[i]
+
+
+#: What a step of a loop reads of ``u``, and the numbers of steps for which that
+#: stays inside its four entries.
+PARTS = {
+    "forward": ("u + t*n", {1, 2}),
+    "view": (SubView("u", "t*n"), {1, 2}),
+    "backward": (SubView("u", "(1 - t)*n"), {1, 2}),
+    "up and down": (SubView("u", "t*(3 - t)*n"), {1}),
+    "in the middle": (SubView("u", "t*(2 - t)*n"), {1, 2, 3}),
+    "alternating": (SubView("u", "(t % 3)*n"), {1, 2}),
+    "row before": (IndexView("u", "t - 1"), set()),
+    "row after": (IndexView("u", "t + 1"), {1}),
+}
+
+
+@needs_cc
+@pytest.mark.parametrize("part", PARTS)
+def test_a_loop_that_leaves_an_array_is_refused(part: str) -> None:
+    binding, inside = PARTS[part]
+    rows = isinstance(binding, IndexView)
+    k = Dim("k")
+    pipeline = Pipeline(
+        "sums",
+        [LoopStage("t", "steps", [Stage(add, {"x": binding, "y": "w"})])],
+        inputs={"u": ((k, n) if rows else (k,), np.float64)},
+        outputs={"w": ((n,), np.float64)},
+    )
+    (row,) = [each for each in assumptions_of(pipeline).rows if each.kind == "bounds"]
+    assert row.by == "checked" and "x stays inside its array" in row.says
+    run = pipeline.compile_c()
+    u = np.ones((2, 2) if rows else 4)
+    for steps in range(1, 6):
+        if steps in inside:
+            run(u=u, w=np.zeros(2), steps=steps)
+        else:
+            with pytest.raises(ValueError, match="x is u.*has entries 0 to 3"):
+                run(u=u, w=np.zeros(2), steps=steps)
+
+
+def test_the_ranges_for_a_pipeline_are_checked_on_the_arrays_of_the_call() -> None:
+    twice = Schedule(double4, target="c")
+    pipeline = Pipeline(
+        "four_times",
+        [Stage(twice, {"x": "u", "y": "v"}), Stage(twice, {"x": "v", "y": "w"})],
+        inputs=("u",),
+        outputs=("w",),
+    ).precision("fp32", bounds={"u": 3.0})
+    needs = assumptions_of(pipeline)
+    first, second = needs.promised
+    assert first.says.endswith("abs(x[...]) <= 3.0, where x is u")
+    assert "does not read it" in second.why
+    w = np.zeros(2, np.float32)
+    needs.check(u=np.array([3, -3], np.float32), w=w)
+    with pytest.raises(ValueError, match=r"<= 3.0, where x is u, and entry 1 is 4"):
+        needs.check(u=np.array([3, 4], np.float32), w=w)
 
 
 @kernel
@@ -425,6 +547,24 @@ def test_the_bounds_of_precision_are_a_promise_that_can_be_checked() -> None:
             needs.check(x=np.array([0.0, bad], np.float32), y=y)
 
 
+def test_the_ranges_of_a_tolerance_are_listed_and_checked() -> None:
+    @kernel(within=1e-3, bounds={"x": (-1, 1), "a": (0, 2)})
+    def scale(a: Real, x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+        for i in y.dom:
+            y[i] = a * x[i]
+
+    needs = assumptions_of(Schedule(scale, target="c"))
+    assert {row.says for row in needs.promised} == {
+        "abs(x[...]) <= 1.0", "0.0 <= a <= 2.0",
+    }
+    y = np.zeros(2)
+    needs.check(a=2.0, x=np.array([1.0, -1.0]), y=y)
+    with pytest.raises(ValueError, match="entry 1 is 1.5"):
+        needs.check(a=2.0, x=np.array([0.0, 1.5]), y=y)
+    with pytest.raises(ValueError, match="the call has 2.5"):
+        needs.check(a=2.5, x=np.zeros(2), y=y)
+
+
 def test_a_limit_is_not_rounded_to_the_type_of_the_array() -> None:
     schedule = Schedule(double4, target="c").precision("fp32", bounds={"x": 0.1})
     needs = assumptions_of(schedule)
@@ -521,6 +661,7 @@ def test_a_condition_c_cannot_check_refuses_every_call() -> None:
         # C rounds toward zero, and this holds for n = -1
         ("n / 2 >= 0", "floor(n/2) >= 0", "c", "n = -1"),
         ("n >= 8 || n == 3", "n >= 8", "c", "n = 3"),
+        ("!(n < 8 && n != 3)", "n >= 8", "c", "n = 3"),
     ],
 )
 def test_a_check_that_lets_too_much_through_is_found(
@@ -537,6 +678,9 @@ def test_text_that_cannot_be_read_decides_nothing() -> None:
         with pytest.raises(Unreadable):
             sizes_passing(check)
     assert implies("0 < n < 3", "n >= 1", language="c").implied is None
+    # C applies ! to n alone, so these always hold
+    for check in ("!n >= 0", "!(n) >= 0"):
+        assert implies(check, "n < 0", language="c").implied is None
 
 
 def test_sizes_may_be_named_alike_on_both_sides() -> None:

@@ -140,7 +140,7 @@ all 4 cells are answers that nearest allows. 1 of them had more than one
 | Rounding turns no `argmin` whose sides are further apart than the bound | the same | the same |
 | A step that overspends is refused | the same bounds, before the step returns | the same |
 | This run returned an allowed answer | `judge_answer`, on fractions | a test of one run |
-| The inputs are finite and in their ranges | nobody | assumed: no call checks it |
+| The inputs are finite and in their ranges | nobody | assumed: a call does not check it, and `assumptions_of(kernel).check(...)` does |
 | Each operation rounds to nearest; `sqrt` and `/` are as the C, CUDA or OpenCL standard says | nobody | assumed of the compiler and the machine |
 | One condition has one answer within one iteration | nobody | assumed of the compiler |
 
