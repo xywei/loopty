@@ -389,8 +389,13 @@ class _ScheduleMultistageMixin:
         opt_level: int = 3,
         fast_math: bool | None = None,
         stack_size: int = 65536,
+        check_contract: bool = True,
     ) -> Any:
-        """Compile this schedule into a freestanding WebAssembly module."""
+        """Compile this schedule into a freestanding WebAssembly module.
+
+        ``check_contract=False`` leaves out the checks of each call that
+        ``assumptions_of(schedule)`` lists, for a caller who proved them.
+        """
         if (
             self._is_pipeline_backed()
             or self._has_multiple_stages()
@@ -416,6 +421,7 @@ class _ScheduleMultistageMixin:
                 opt_level=opt_level,
                 fast_math=fast_math,
                 stack_size=stack_size,
+                check_contract=check_contract,
             )
         wasm_mod = importlib.import_module("loopty.backends.wasm")
         return wasm_mod.compile_wasm(
@@ -424,6 +430,7 @@ class _ScheduleMultistageMixin:
             relaxed_simd=relaxed_simd,
             opt_level=opt_level,
             fast_math=fast_math,
+            check_contract=check_contract,
         )
 
     def compile_opencl(

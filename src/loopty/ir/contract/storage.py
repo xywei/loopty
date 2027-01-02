@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import numbers
 import sys
+from array import array
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
@@ -30,7 +32,31 @@ def _buffer(value: Any) -> np.ndarray | None:
         return value.numpy()
     if isinstance(value, np.ndarray):
         return value
-    return None
+    return _read_as_array(value)
+
+
+def _read_as_array(value: Any) -> np.ndarray | None:
+    """What numpy makes of a list, a ``memoryview`` or another library's array.
+
+    A run converts these the same way, so a check that passed them by would let any
+    value through. An array on a device is not fetched.
+    """
+    if value is None or isinstance(value, numbers.Number | np.generic | str):
+        return None
+    if hasattr(value, "__cuda_array_interface__"):
+        return None
+    try:
+        if callable(getattr(value, "numpy", None)):
+            read = value.numpy()
+        elif isinstance(value, list | tuple | memoryview | array) or any(
+            hasattr(value, name) for name in ("__array_interface__", "__array__")
+        ):
+            read = np.asarray(value)
+        else:
+            return None
+    except (TypeError, ValueError, RuntimeError):
+        return None  # rows of several lengths, or numbers on a device
+    return read if isinstance(read, np.ndarray) and read.dtype != object else None
 
 
 def _values(value: Any) -> np.ndarray | None:

@@ -106,6 +106,8 @@ class WasmModule:
     _wasm_cache_path: Path | None = field(default=None, repr=False)
     #: What ``LOOPTY_CROSS_CHECK=1`` runs before the first call, by kernel.
     _before_first: dict[str, Any] = field(default_factory=dict, repr=False)
+    #: What :meth:`run` checks of a call, by kernel. Empty with check_contract=False.
+    _call_checks: dict[str, Any] = field(default_factory=dict, repr=False)
 
     @property
     def size_bytes(self) -> int:
@@ -142,6 +144,8 @@ class WasmModule:
             self._lowerings.get(kernel_name),
             arrays_and_scalars,
         )
+        if (checks := self._call_checks.get(kernel_name)) is not None:
+            checks.check(arrays_and_scalars)
         return sig, bound
 
     def run(
@@ -275,8 +279,15 @@ def compile_wasm(
     name: str | None = None,
     stack_size: int = 65536,
     entry_glue: str | None = None,
+    check_contract: bool = True,
 ) -> WasmModule:
-    """Compile Loopty kernel(s)/schedule(s) into a standalone ``.wasm`` module."""
+    """Compile Loopty kernel(s)/schedule(s) into a standalone ``.wasm`` module.
+
+    ``module.run`` checks each call against what the kernel needs: its ``assume``
+    conditions, the values of index arrays, and written arrays that share no storage
+    with another one. ``check_contract=False`` turns this off, for a caller who proved
+    it. ``assumptions_of(schedule)`` lists what that is.
+    """
     if relaxed_simd and not simd128:
         raise ValueError("relaxed_simd=True requires simd128=True")
     items = _normalize_bundle(sched_or_list, name=name)
@@ -298,6 +309,13 @@ def compile_wasm(
         stack_size=stack_size,
     )
     info = inspect_wasm_binary(wasm_bytes)
+    calls = {}
+    if check_contract:
+        from loopty.backends.call_assumptions import CallCheck
+
+        calls = {
+            name: CallCheck.of(_unwrap_sched_or_kernel(obj)) for name, obj in items
+        }
     before = {}
     if cross_check_asked():
         flags = (f"-O{opt_level}", *(["-ffast-math"] * use_fast_math))
@@ -322,6 +340,7 @@ def compile_wasm(
         _lowerings=lowerings,
         _kernels=kernels,
         _before_first=before,
+        _call_checks=calls,
     )
     return remember(made, *(_unwrap_sched_or_kernel(obj) for _, obj in items))
 
@@ -355,6 +374,7 @@ def compile_wasm_module(
     fast_math: bool | None = None,
     stack_size: int = 65536,
     entry_glue: str | None = None,
+    check_contract: bool = True,
 ) -> WasmModule:
     """Bundle multiple checked Loopty kernels/schedules into ONE ``.wasm`` binary."""
     return compile_wasm(
@@ -366,6 +386,7 @@ def compile_wasm_module(
         fast_math=fast_math,
         stack_size=stack_size,
         entry_glue=entry_glue,
+        check_contract=check_contract,
     )
 
 

@@ -436,6 +436,18 @@ class Pipeline(_PipelineAnalysisMixin):
             weights=weights,
         )
 
+    def _call_assumptions(self, entry: str) -> Any:
+        """What :func:`loopty.assumptions_of` says of this pipeline."""
+        from loopty.pipeline.call_checks import pipeline_assumptions
+
+        return pipeline_assumptions(self, entry)
+
+    def _what_calls_cover(self) -> tuple[bool, bool]:
+        """Whether a check of a call sees all values and all overlaps of the stages."""
+        from loopty.pipeline.call_checks import passed_twice, reads_every_value
+
+        return reads_every_value(self), not any(passed_twice(self))
+
     def compile_wasm(
         self,
         *,
@@ -452,8 +464,13 @@ class Pipeline(_PipelineAnalysisMixin):
         opt_level: int = 3,
         fast_math: bool | None = None,
         stack_size: int = 65536,
+        check_contract: bool = True,
     ) -> Any:
-        """Compile this pipeline into a freestanding WebAssembly module."""
+        """Compile this pipeline into a freestanding WebAssembly module.
+
+        ``check_contract=False`` is for a caller who proved what the stages need, as
+        in :meth:`compile_c`.
+        """
         from loopty.pipeline.wasm_driver import compile_pipeline_wasm
 
         return compile_pipeline_wasm(
@@ -471,6 +488,7 @@ class Pipeline(_PipelineAnalysisMixin):
             opt_level=opt_level,
             fast_math=fast_math,
             stack_size=stack_size,
+            check_contract=check_contract,
         )
 
     def compile_c(
@@ -483,8 +501,15 @@ class Pipeline(_PipelineAnalysisMixin):
         fast_math: bool = False,
         math_policy: Any = None,
         native: bool | None = None,
+        check_contract: bool = True,
     ) -> Any:
-        """Compile this pipeline to native host C with a persistent static arena."""
+        """Compile this pipeline to native host C with a persistent static arena.
+
+        Each call is checked against what the stages need: their ``assume`` and
+        ``require`` conditions, the values of index arrays, and outputs that share no
+        storage with another array. ``check_contract=False`` turns this off, for a
+        caller who proved it. ``assumptions_of(pipeline)`` lists what that is.
+        """
         from loopty.pipeline.native_drivers import compile_pipeline_c
 
         return compile_pipeline_c(
@@ -496,6 +521,7 @@ class Pipeline(_PipelineAnalysisMixin):
             fast_math=fast_math,
             math_policy=math_policy,
             native=native,
+            check_contract=check_contract,
         )
 
     def compile_opencl(

@@ -234,6 +234,81 @@ assert report_data["telemetry"]["calls"] == 1
 assert report_data["source_path"] is not None
 ```
 
+## What a call has to keep
+
+A fact about a kernel holds for the calls that keep the kernel's conditions: what you
+`require` or `assume` of the sizes, the range of an index array, and written arrays that
+share no storage with another one. `assumptions_of` lists them and says who checks each.
+
+```python
+import numpy as np
+from loopty import Arr, Fin, Real, Schedule, assumptions_of, dims, kernel
+
+n, m = dims("n m")
+
+
+@kernel
+def gather(idx: Arr[Fin[n], Fin[m]], x: Arr[Fin[m], Real], y: Arr[Fin[n], Real]):
+    for i in y.dom:
+        y[i] = x[idx[i]]
+
+
+s = Schedule(gather, target="opencl").assume(gather.m >= 8)
+needs = assumptions_of(s)
+print(needs)
+```
+
+```text
+gather, called from Python:
+  checked   m >= 8  (isl: the check lets nothing else through)
+  checked   every idx[...] is in 0 <= v < m  (tested)
+  checked   y shares no storage with another argument  (tested)
+```
+
+| Word | Meaning |
+| --- | --- |
+| `checked` | Each call is refused if it breaks this. The message gives the condition and the value. |
+| `proved` | It holds for every call. In a pipeline isl often proves the condition of a stage from the sizes of the pipeline. |
+| `promised` | Nobody checks it. It is up to you. |
+
+The note in brackets says why the check is enough. For a condition on sizes isl compares
+the check with the condition. A check that lets too much through is an error. Checks of
+values and storage are tested with calls that break them.
+
+What is checked depends on how you call the kernel:
+
+| `assumptions_of(s, entry=...)` | Sizes | Index values | Shared storage |
+| --- | --- | --- | --- |
+| `"python"`: `compile_c()`, `compile_wasm()`, a loaded library | checked | checked | checked |
+| `"c"`: `<name>__loopty_entry_check` of a library, and its `<name>_loopty_bounds_check` if it has one | checked | checked | checked |
+| `"cuda"`: the driver of a pipeline | checked | promised | promised |
+| `"js"`: the `.mjs` module beside a `.wasm` file | promised | promised | arrays are copied in |
+
+`compile_c()` of one kernel checks an index array the first time you pass it. If you
+change its values later, build with `checking_once=False` to check every call.
+
+In a pipeline an array that one stage writes and another uses as an index is `promised`,
+and so are ragged rows. So is a stage that gets one array twice and writes it. The ranges that you give to `precision(bounds=...)` or
+`@kernel(bounds=...)` are always `promised`.
+
+`needs.check(...)` runs these checks on one call, for arrays in host memory. Use it
+before code that checks nothing itself. It also checks the ranges of `bounds=`. It does
+not check facts that you waived, and in a pipeline it reads only the arrays of the call,
+not those that a stage writes.
+
+```python
+idx = np.array([7, 8], dtype=np.int32)
+try:
+    needs.check(idx=idx, x=np.arange(8.0), y=np.zeros(2))
+except ValueError as refused:
+    print(refused)  # names idx and the value 8
+```
+
+If you proved the conditions yourself, leave the checks out with
+`compile_c(check_contract=False)` or `compile_wasm(check_contract=False)`. A call that
+breaks one can then read or write outside your arrays. The list still says `checked`,
+because it describes the calls with checks.
+
 See also [The verdict of a build](verdict.md),
 [Can your claim fail?](teeth.md), [Lean checks](lean-checks.md), [The Lean checker](lean-meaning.md),
 [Transform contracts](contracts.md), [CPU builds & SIMD](host.md), and

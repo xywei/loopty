@@ -497,6 +497,7 @@ class _ScheduleCompileMixin:
                 fast_math=bool(fast_math) if fast_math is not None else False,
                 math_policy=math_policy,
                 native=native,
+                check_contract=check_contract,
             )
         import contextlib
 

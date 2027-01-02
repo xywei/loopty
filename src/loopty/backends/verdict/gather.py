@@ -316,14 +316,17 @@ def _wasm_compiler(module: Any) -> dict[str, Any]:
 
 
 def _wasm(module: Any) -> _Build:
-    # WasmModule.run checks shapes and what the kernel requires of its sizes, and
-    # copies each array. The exported function checks nothing. Neither looks at an
-    # index.
+    # WasmModule.run checks each call, and the exported function checks nothing. With
+    # check_contract=False, run still checks shapes and what the kernel requires of
+    # its sizes, and copies each array.
+    checks = Checks(
+        requires=THROUGH_LOOPTY, arguments=THROUGH_LOOPTY, overlap=THROUGH_LOOPTY
+    )
+    if module._call_checks:
+        checks = replace(ALSO_CALLED_FROM_C, symmetry=NOBODY)
     return _Build(
         target="wasm",
-        checks=Checks(
-            requires=THROUGH_LOOPTY, arguments=THROUGH_LOOPTY, overlap=THROUGH_LOOPTY
-        ),
+        checks=checks,
         compiler=_wasm_compiler(module),
         templates={
             name: (kind,) for name, kind in module.specialized_lowerings.items()
@@ -332,16 +335,29 @@ def _wasm(module: Any) -> _Build:
     )
 
 
+def _of_stages(pipeline: Any, checked: bool, who: str) -> Checks:
+    """What ``who`` checks of the stages of a pipeline."""
+    if not checked:
+        return Checks(arguments=who)
+    every_value, apart = pipeline._what_calls_cover()
+    return Checks(
+        requires=who,
+        assumes=who,
+        arguments=who,
+        values=who if every_value else NOBODY,
+        overlap=who if apart else NOBODY,
+    )
+
+
 def _pipeline_wasm(handle: Any) -> _Build:
     return replace(
         _wasm(handle.module),
-        checks=Checks(arguments=THROUGH_LOOPTY, overlap=THROUGH_LOOPTY),
+        checks=_of_stages(handle._pipeline, handle.check_contract, THROUGH_LOOPTY),
         code=handle.c_source,
     )
 
 
 def _pipeline(handle: Any) -> _Build:
-    # The arrays of a call have to agree on their sizes. Nothing else is checked.
     if handle.target == "wasm":
         made = _wasm_compiler(handle.wasm_module)
     else:
@@ -349,7 +365,7 @@ def _pipeline(handle: Any) -> _Build:
         made = _compiler_here(getattr(built, "compiler", ""), handle.compile_flags)
     return _Build(
         target=handle.target,
-        checks=Checks(arguments=EVERY_CALL),
+        checks=_of_stages(handle.pipeline, handle.check_contract, EVERY_CALL),
         compiler=made,
         code=handle.c_source,
     )
@@ -688,7 +704,7 @@ def of_library(
             }
             seen = evidence.name in looked_at
             checks.append(replace(
-                ALSO_CALLED_FROM_C, values=values, symmetry=NOBODY, overlap=NOBODY,
+                ALSO_CALLED_FROM_C, values=values, symmetry=NOBODY,
                 accesses=THROUGH_LOOPTY if seen else NOBODY,
             ))
         else:

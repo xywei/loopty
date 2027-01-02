@@ -407,6 +407,8 @@ class AOTKernelHandle:
 
         validate_aot_buffer_shapes(self.name, self._params, bound)
 
+        self._call_gate.check_disjoint(bound)
+
         # Enforce assumed/required size conditions, typed index-array bounds, and
         # undecided indirect-access bounds BEFORE invoking native C code.
         sizes: dict[str, int] | None = None
@@ -505,7 +507,8 @@ class AOTLibrary:
     """Zero-codegen ``ctypes`` loader for prebuilt Loopty AOT shared libraries.
 
     Calling a kernel through :class:`AOTKernelHandle` enforces array ranks and
-    shapes, ``.assume(...)`` size conditions, typed index-array values, and
+    shapes, ``.assume(...)`` size conditions, typed index-array values, that a
+    written array shares no storage with another argument, and
     undecided indirect/guarded subscript bounds before entering native C code.
     Direct C or raw ``ctypes`` callers invoking the exported C symbol bypass
     these Python checks and must call the exported ``*_loopty_entry_check(...)``

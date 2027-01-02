@@ -40,6 +40,8 @@ __all__ = [
     "build_entry_check_lir",
     "emit_entry_check_c",
     "entry_check_code_description",
+    "named_sizes_c",
+    "size_check_c",
 ]
 
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -271,29 +273,87 @@ def _expr_to_c_int64(
 
 
 def _size_cond_to_c(cond: Any, size_idx: Mapping[str, int]) -> str | None:
-    """Translate a Loopty size condition to a C99 boolean expression, or ``None``."""
-    # SizeCondition objects in loopty.ir.size_conditions expose lhs/op/rhs or expr.
-    op = getattr(cond, "op", None)
-    lhs = getattr(cond, "lhs", None)
-    rhs = getattr(cond, "rhs", None)
-    if op in ("==", "!=", "<", "<=", ">", ">=") and lhs is not None and rhs is not None:
-        c_l = _expr_to_c_int64(lhs, size_idx)
-        c_r = _expr_to_c_int64(rhs, size_idx)
-        if c_l is not None and c_r is not None:
-            return f"(({c_l}) {op} ({c_r}))"
-    # Divisibility condition (divisor, expr)
-    divisor = getattr(cond, "divisor", None)
-    expr = getattr(cond, "expr", None)
-    if (
-        divisor is not None
-        and expr is not None
-        and isinstance(divisor, int)
-        and divisor > 0
-    ):
-        c_e = _expr_to_c_int64(expr, size_idx)
-        if c_e is not None:
-            return f"(loopty_ec_floormod({c_e}, ((int64_t){int(divisor)}LL)) == 0)"
+    """Translate a size condition to a C99 boolean expression, or ``None``."""
+    from loopty.ir.expr import (
+        COMPARISON_TYPES,
+        LOGICAL_AND_TYPES,
+        LOGICAL_NOT_TYPES,
+        LOGICAL_OR_TYPES,
+    )
+
+    expr = getattr(cond, "expr", cond)  # a SizeCondition, or a part of one
+    if isinstance(expr, COMPARISON_TYPES):
+        operator = str(expr.operator)
+        left = _expr_to_c_int64(expr.left, size_idx)
+        right = _expr_to_c_int64(expr.right, size_idx)
+        if left is None or right is None or operator not in _C_COMPARISONS:
+            return None
+        return f"({left} {operator} {right})"
+    if isinstance(expr, LOGICAL_AND_TYPES | LOGICAL_OR_TYPES):
+        parts = [_size_cond_to_c(each, size_idx) for each in expr.children]
+        if not parts or None in parts:
+            return None
+        joined = " && " if isinstance(expr, LOGICAL_AND_TYPES) else " || "
+        return f"({joined.join(filter(None, parts))})"
+    if isinstance(expr, LOGICAL_NOT_TYPES):
+        inner = _size_cond_to_c(expr.child, size_idx)
+        return None if inner is None else f"(!{inner})"
     return None
+
+
+_C_COMPARISONS = frozenset({"==", "!=", "<", "<=", ">", ">="})
+
+
+def size_check_c(cond: Any, size_names: Sequence[str]) -> str | None:
+    """The C99 check of one size condition in ``<name>__loopty_entry_check``.
+
+    The check first bounds the sizes, where a step of it could leave 64 bits
+    otherwise, so it may refuse sizes near ``2**63`` that satisfy the condition.
+    ``None`` means that C cannot check the condition. The entry check then reports
+    :attr:`EntryCheckErrorCode.UNSUPPORTED_SLOW_FALLBACK` and does not accept.
+    """
+    from loopty.verify.check_reading import (
+        Unreadable,
+        implies,
+        largest_size_in_64_bits,
+        sizes_passing,
+    )
+
+    size_idx = {name: at for at, name in enumerate(size_names)}
+    text = _size_cond_to_c(cond, size_idx)
+    if text is None:
+        return None
+    named = named_sizes_c(text, size_names)
+    try:
+        largest = largest_size_in_64_bits(named)
+        if "loopty_ec_floor" in named:
+            sizes_passing(named, language="c")  # which refuses a divisor that may be 0
+    except Unreadable:
+        return None
+    if largest is None:
+        return None
+    if largest < 2**63 - 1:
+        small = [
+            f"size_scalars[{size_idx[name]}] <= {largest}LL"
+            for name in sorted(cond.names)
+        ]
+        text = f"({' && '.join([*small, text])})"
+    try:
+        condition = cond.constraint()
+    except Exception:  # noqa: BLE001 - a condition that isl has no text for
+        return text
+    shown = implies(named_sizes_c(text, size_names), condition, language="c")
+    if shown.implied is False:
+        raise RuntimeError(
+            f"the C check written for {cond.text} accepts {shown.why}, which breaks "
+            "it. This is a bug in loopty"
+        )
+    return text
+
+
+def named_sizes_c(text: str, size_names: Sequence[str]) -> str:
+    """A C check with each ``size_scalars[i]`` spelled as the size it holds."""
+    return re.sub(r"size_scalars\[(\d+)\]", lambda at: size_names[int(at[1])], text)
 
 
 def _classify_param_value_check(
@@ -603,9 +663,14 @@ def emit_entry_check_c(
 
     # 2. Size conditions
     for cond in size_conditions:
-        c_cond = _size_cond_to_c(cond, size_idx)
+        c_cond = size_check_c(cond, size_names)
         if c_cond is not None:
             lines.append(f"    if (!{c_cond}) return {ec_cond};")
+        else:
+            lines.append(
+                f"    return {int(EntryCheckErrorCode.UNSUPPORTED_SLOW_FALLBACK)};"
+                f" /* C cannot check: {getattr(cond, 'text', cond)} */"
+            )
 
     # 3. Buffer extents, total element counts, non-null pointers, and byte intervals
     ext_offsets: list[int] = []
@@ -865,9 +930,8 @@ def build_entry_check_from_c_params(
             )
 
     for cond in size_conditions:
-        _collect_expr_var_names(getattr(cond, "lhs", None), sizes_list, seen_sizes)
-        _collect_expr_var_names(getattr(cond, "rhs", None), sizes_list, seen_sizes)
-        _collect_expr_var_names(getattr(cond, "expr", None), sizes_list, seen_sizes)
+        sizes_list += sorted(cond.names - seen_sizes)
+        seen_sizes |= cond.names
 
     return emit_entry_check_c(
         kernel_name,
@@ -988,15 +1052,8 @@ def build_entry_check_lir(
             _collect_expr_var_names(sh, size_scalar_names, seen_sizes)
         _collect_expr_var_names(spec.bound_expr, size_scalar_names, seen_sizes)
     for cond in size_conditions:
-        _collect_expr_var_names(
-            getattr(cond, "lhs", None), size_scalar_names, seen_sizes
-        )
-        _collect_expr_var_names(
-            getattr(cond, "rhs", None), size_scalar_names, seen_sizes
-        )
-        _collect_expr_var_names(
-            getattr(cond, "expr", None), size_scalar_names, seen_sizes
-        )
+        size_scalar_names += sorted(cond.names - seen_sizes)
+        seen_sizes |= cond.names
 
     artifact = emit_entry_check_c(
         kernel_name,

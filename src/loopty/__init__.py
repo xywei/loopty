@@ -204,6 +204,7 @@ _COMPAT_EXPORTS: dict[str, str] = {
     "HostCIsa": "loopty.backends.c_isa_simd",
     "NotKept": "loopty.backends.native_c",
     "StageKernel": "loopty.backends.stage_bundle",
+    "assumptions_of": "loopty.backends.call_assumptions",
     "StageSpec": "loopty.backends.stage_bundle",
     "build_binary": "loopty.backends.aot",
     "build_library": "loopty.backends.aot",
@@ -569,6 +570,9 @@ if TYPE_CHECKING:
     )
     from loopty.backends.c_isa_simd import (
         detect_host_c_isa as detect_host_c_isa,
+    )
+    from loopty.backends.call_assumptions import (
+        assumptions_of as assumptions_of,
     )
     from loopty.backends.compiled import Rows
     from loopty.backends.device_contract import invalidate_checked

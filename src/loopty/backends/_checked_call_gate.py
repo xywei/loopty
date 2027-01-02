@@ -230,7 +230,9 @@ class CheckedCallGate:
        :class:`~loopty.ir.term.SizeCondition` and serialized AOT strings).
     2. Typed ``Fin`` / ``Nat`` / ``Distinct`` index-array value checks (for
        standalone wrappers without a :class:`CallContract`).
-    3. Undecided indirect/guarded/non-affine array subscript checks via
+    3. For a loaded library, that a written array shares no storage with another
+       one (the other wrappers check this with their argument contract).
+    4. Undecided indirect/guarded/non-affine array subscript checks via
        :class:`~loopty.backends._runtime_bounds.RuntimeBoundsChecker` (fast
        vectorized ``min``/``max`` and isolated concrete-value fallback), plus
        optional compiled C ``*_loopty_bounds_check`` execution and fail-closed
@@ -246,6 +248,7 @@ class CheckedCallGate:
         "_requires_concrete_bounds_check",
         "_size_conditions",
         "_value_specs",
+        "_written",
     )
 
     def __init__(
@@ -257,6 +260,7 @@ class CheckedCallGate:
         bounds_checker: Any = None,
         c_bounds_check_fn: Any = None,
         requires_concrete_bounds_check: bool = False,
+        written: Sequence[str] = (),
     ) -> None:
         self._kernel_name = str(kernel_name)
         self._size_conditions = tuple(size_conditions)
@@ -264,6 +268,7 @@ class CheckedCallGate:
         self._bounds_checker = bounds_checker
         self._c_bounds_check_fn = c_bounds_check_fn
         self._requires_concrete_bounds_check = bool(requires_concrete_bounds_check)
+        self._written = frozenset(written)
 
     @classmethod
     def for_compiled_kernel(
@@ -337,6 +342,11 @@ class CheckedCallGate:
             bounds_checker=resolved_bc,
             c_bounds_check_fn=c_bounds_check_fn,
             requires_concrete_bounds_check=requires_concrete,
+            written=(
+                [p.name for p in evidence.params if p.is_buffer and not p.readonly]
+                if is_kernel
+                else ()
+            ),
         )
 
     @property
@@ -402,6 +412,30 @@ class CheckedCallGate:
             check_size_conditions_unified(
                 self._kernel_name, self._size_conditions, sizes
             )
+
+    def check_disjoint(self, supplied: Mapping[str, Any]) -> None:
+        """Refuse a written array that shares storage with another argument.
+
+        Only a gate made by :meth:`from_aot_evidence` knows what is written. The
+        other wrappers check this with their argument contract.
+        """
+        if not self._written:
+            return
+        import numpy as np
+
+        arrays = [
+            (name, value)
+            for name, value in supplied.items()
+            if isinstance(value, np.ndarray) and value.size
+        ]
+        for at, (first, left) in enumerate(arrays):
+            for second, right in arrays[at + 1 :]:
+                if self._written.isdisjoint((first, second)):
+                    continue
+                if np.shares_memory(left, right):
+                    from loopty.ir.contract.storage import shared_storage_message
+
+                    raise ValueError(shared_storage_message(first, second))
 
     def check_typed_values(
         self,

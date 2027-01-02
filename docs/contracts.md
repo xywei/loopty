@@ -142,7 +142,9 @@ Loopty's kernel- and pipeline-level contracts:
 - **Call-time contracts (`CheckedCallGate` & `RuntimeBoundsChecker`)**: Enforce
   shapes, `.assume(...)` size conditions, typed index arrays (`Fin[m]`,
   `Distinct[Fin[m]]`), and vectorized multi-D/ragged runtime bounds across all
-  C, LIR, `StageBundle`, and AOT wrappers.
+  C, LIR, `StageBundle`, and AOT wrappers. `assumptions_of(schedule)` lists
+  [what a call has to keep](verification-and-numerics.md#what-a-call-has-to-keep)
+  and who checks it.
 - **Proof-backed disjointness & MPI contracts**:
   `DisjointWriteContract.from_lean_witness(...)` requires compiler-generated
   SHA-256 `LeanProofWitness` tokens under `lanky >= 0.18.0`'s absorbing-`REFUTED`

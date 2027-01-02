@@ -729,6 +729,8 @@ class Schedule(
         other._ftz_mode = str(getattr(self, "_ftz_mode", "off"))
         other._ftz_enabled = bool(getattr(self, "_ftz_enabled", False))
         other._quirks = tuple(getattr(self, "_quirks", ()))
+        if bounds := getattr(self, "_number_bounds", None):
+            other._number_bounds = {**getattr(other, "_number_bounds", {}), **bounds}
         if not hasattr(other, "_origin_schedule"):
             other._origin_schedule = getattr(self, "_origin_schedule", None)
         elif (
