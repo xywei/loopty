@@ -6,6 +6,28 @@ All notable changes to loopty are recorded here. The format follows
 
 ## [Unreleased]
 
+(All of this is #1123.)
+
+### Added
+
+- **`--only PREFIX`** for `loopty run` and `loopty check`: one kernel of a file by name.
+  Each says what it left out, and lists the names there are where none matches.
+- **`loopty check --report json`** prints what checking each kernel cost, isl's questions
+  among it. This and `loopty check --only` are Lanky's and need a release after 0.19.0;
+  with an older one the command says so.
+
+### Changed
+
+- **Lean stops at a count of its steps, the same on every machine.** A certificate has
+  4,000,000 heartbeats where it had no limit but ten minutes. One that uses them up is
+  `not checked` and says so. An answer that only a clock decided reads
+  `timed out (machine-dependent)`, in `Schedule.certify()` and in `right_value()`.
+
+### Fixed
+
+- `right_value()` no longer reports that Lean disagrees with a value where Lean used up its
+  heartbeats and gave no answer.
+
 ## [0.22.0] - 2026-12-30
 
 ### Added

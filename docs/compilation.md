@@ -72,7 +72,10 @@ Here `a` and `b` are caller-provided output buffers. A cut after a single-writer
 
 isl decides most of what a kernel owes: every access in bounds, every read of its
 own arrays after a write. A fact isl cannot decide is *undecided*, and it keeps the
-reason: not affine, a time limit, an exception and its message, or no solver.
+reason: not affine, a limit on isl's steps (`Cause.TIME_LIMIT`), an exception and its
+message, or no solver. That limit is a count of isl's operations, 1,500,000 for a
+question unless `LOOPTY_ISL_MAX_OPS` says otherwise, and no clock. A fast machine and a
+slow one give the same answer.
 
 Plain `@kernel` definitions stay strictly inside the **ISL-decided** polyhedral
 fragment (raising `NonPolyhedralError` on non-polyhedral constructs unless

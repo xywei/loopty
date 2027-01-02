@@ -8,6 +8,11 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from typing import Any
 
+try:
+    from lanky import costs as _costs
+except ImportError:  # a Lanky before its cost report
+    _costs = None
+
 __all__ = [
     "DEFAULT_ISL_MAX_OPS",
     "ENV_ISL_MAX_OPS",
@@ -243,6 +248,8 @@ def _quota(
         resolved_ctx.set_max_operations(effective_limit)
         resolved_ctx.reset_operations()
         modified = True
+        if _costs is not None:
+            _costs.count("isl", queries=1)
 
     hit_quota = False
     try:
@@ -250,6 +257,8 @@ def _quota(
     except Exception as exc:
         if _is_quota_error(exc):
             hit_quota = True
+            if _costs is not None and modified:
+                _costs.count("isl", out_of_operations=1)
             _reset_ctx(resolved_ctx, 0)
             details = _describe_isl_objects(objects)
             raise IslQuotaExceeded(
