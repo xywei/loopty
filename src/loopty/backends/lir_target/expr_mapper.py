@@ -620,11 +620,45 @@ class ExpressionToLIRExprMapper(Mapper[LIRExpr, [str | None]]):
             return None
         return LIRCall("abs", (mapped,), mapped.dtype)
 
+    _SUB64_INT_SCALARS: frozenset[str] = frozenset({"i8", "i16", "i32", "u8", "u16"})
+
+    def _map_nary_children(
+        self, raw_children: Sequence[Any], type_context: str | None
+    ) -> list[LIRExpr]:
+        """Map n-ary ``Sum``/``Product`` children without gratuitous I64 widening.
+
+        Plain Python ``int`` literals in ``int32`` range default to ``int32`` in
+        C99 (matching Loopy and ``read_back``); when paired solely with sub-64-bit
+        integers (``i8``/``i16``/``i32``/``u8``/``u16``), keep them ``I32`` rather
+        than widening the whole expression to ``I64``.
+        """
+        is_small_py_int = [
+            isinstance(ch, int)
+            and not isinstance(ch, (bool, np.generic))
+            and -(1 << 31) <= ch < (1 << 31)
+            for ch in raw_children
+        ]
+        mapped = [self.rec(ch, type_context) for ch in raw_children]
+        if any(is_small_py_int) and not all(is_small_py_int):
+            non_lit_dtypes = [
+                m.dtype
+                for m, is_lit in zip(mapped, is_small_py_int, strict=True)
+                if not is_lit
+            ]
+            if all(dt.scalar in self._SUB64_INT_SCALARS for dt in non_lit_dtypes):
+                mapped = [
+                    LIRConst(int(raw), I32) if is_lit else m
+                    for raw, m, is_lit in zip(
+                        raw_children, mapped, is_small_py_int, strict=True
+                    )
+                ]
+        return mapped
+
     def map_sum(self, expr: p.Sum, type_context: str | None = None) -> LIRExpr:
         folded_abs = self._try_match_int_abs(expr, type_context)
         if folded_abs is not None:
             return folded_abs
-        children = [self.rec(ch, type_context) for ch in expr.children]
+        children = self._map_nary_children(expr.children, type_context)
         if not children:
             return LIRConst(0, _type_context_to_lir(type_context, self.index_lir_type))
         acc = children[0]
@@ -644,7 +678,7 @@ class ExpressionToLIRExprMapper(Mapper[LIRExpr, [str | None]]):
             inner = self.rec(expr.children[1], type_context)
             return LIRUnary("-", inner, inner.dtype)
 
-        children = [self.rec(ch, type_context) for ch in expr.children]
+        children = self._map_nary_children(expr.children, type_context)
         if not children:
             return LIRConst(1, _type_context_to_lir(type_context, self.index_lir_type))
         acc = children[0]

@@ -447,18 +447,17 @@ def _reduction_identity(op: str, dtype: LIRType) -> LIRConst:
     if op == "max":
         if dtype.is_float:
             return LIRConst(float("-inf"), dtype)
-        if dtype == I32:
-            return LIRConst(-(1 << 31), dtype)
-        if dtype == I64:
-            return LIRConst(-(1 << 63), dtype)
+        if dtype.is_int:
+            bits = dtype.byte_width * 8
+            return LIRConst(-(1 << (bits - 1)) if dtype.is_signed else 0, dtype)
         return LIRConst(0, dtype)
     if op == "min":
         if dtype.is_float:
             return LIRConst(float("inf"), dtype)
-        if dtype == I32:
-            return LIRConst((1 << 31) - 1, dtype)
-        if dtype == I64:
-            return LIRConst((1 << 63) - 1, dtype)
+        if dtype.is_int:
+            bits = dtype.byte_width * 8
+            val = (1 << (bits - 1)) - 1 if dtype.is_signed else (1 << bits) - 1
+            return LIRConst(val, dtype)
         return LIRConst((1 << 64) - 1 if dtype == U64 else (1 << 32) - 1, dtype)
     if op == "any":
         return LIRConst(False, BOOL)
@@ -684,7 +683,7 @@ class _TermLowerer:
             SUBSCRIPT_TYPES,
             VAR_TYPES,
         )
-        from loopty.ir.term import Reduction
+        from loopty.ir.term import Reduction, subtracted
 
         # Constants (Python or NumPy scalars).
         if isinstance(expr, bool):
@@ -703,11 +702,26 @@ class _TermLowerer:
             res = LIRVar(expr.name, self.var_types.get(expr.name, I64))
         elif isinstance(expr, ADD_TYPES):
             # Covers both lanky.terms.Add and loopty.ir.term.Difference.
-            kids = [self._lower_expr(c, outer_inames, prelude) for c in expr.children]
-            acc = kids[0]
-            for nxt in kids[1:]:
-                a, b, ty = _promote_numeric(acc, nxt)
-                acc = LIRBinary("+", a, b, ty)
+            # Lower subtracted children (`-1 * sub`) as binary subtraction AFTER
+            # numeric promotion so unsigned/signed subtrahends never wrap or UB
+            # via pre-promotion unary negation (e.g. `int64 - uint64` or
+            # `uint64 - INT64_MIN`).
+            acc = self._lower_expr(expr.children[0], outer_inames, prelude)
+            for idx, child in enumerate(expr.children[1:], start=1):
+                if (
+                    subtracted(expr, idx)
+                    and isinstance(child, PRODUCT_TYPES)
+                    and len(child.children) == 2
+                    and type(child.children[0]) is int
+                    and child.children[0] == -1
+                ):
+                    sub_rhs = self._lower_expr(child.children[1], outer_inames, prelude)
+                    a, b, ty = _promote_numeric(acc, sub_rhs)
+                    acc = LIRBinary("-", a, b, ty)
+                else:
+                    nxt = self._lower_expr(child, outer_inames, prelude)
+                    a, b, ty = _promote_numeric(acc, nxt)
+                    acc = LIRBinary("+", a, b, ty)
             res = acc
         elif isinstance(expr, PRODUCT_TYPES):
             kids = expr.children

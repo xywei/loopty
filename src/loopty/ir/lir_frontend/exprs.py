@@ -384,6 +384,8 @@ class _ExprLoweringMixin:
             ast.BitAnd: "&",
             ast.BitOr: "|",
             ast.BitXor: "^",
+            ast.LShift: "<<",
+            ast.RShift: ">>",
         }
         op = op_map.get(type(node.op))
         if op is None:
@@ -391,7 +393,9 @@ class _ExprLoweringMixin:
 
         if op == "/":
             if left.dtype.is_complex or right.dtype.is_complex:
-                common = self._promote_type(left.dtype, right.dtype)
+                common = self._promote_binop_type(
+                    left, right, node.left, node.right
+                )
                 return LIRBinary(
                     "/",
                     self._coerce_for_complex_op(left, common),
@@ -403,10 +407,30 @@ class _ExprLoweringMixin:
                 "/", self._coerce_to(left, dt), self._coerce_to(right, dt), dt
             )
 
+        common = self._promote_binop_type(left, right, node.left, node.right)
+        if op in ("<<", ">>"):
+            if not common.is_int:
+                raise TypeError(
+                    f"Bitwise shift {op!r} requires integer operands, "
+                    f"got {left.dtype.scalar} and {right.dtype.scalar}"
+                )
+            return LIRBinary(
+                op,
+                self._coerce_to(left, common),
+                self._coerce_to(right, common),
+                common,
+            )
         if op in ("//", "%"):
-            return LIRBinary(op, self._coerce_int(left), self._coerce_int(right), I64)
-
-        common = self._promote_type(left.dtype, right.dtype)
+            if common.is_complex:
+                raise TypeError(
+                    f"Operator {op!r} is unsupported for complex operands"
+                )
+            return LIRBinary(
+                op,
+                self._coerce_to(left, common),
+                self._coerce_to(right, common),
+                common,
+            )
         if common.is_complex:
             return LIRBinary(
                 op,
@@ -582,8 +606,26 @@ class _ExprLoweringMixin:
         if fname == "cexp_i":
             dt = C64 if args[0].dtype in (F32, C64) else C128
             return LIRUnary("cexp_i", args[0], dt)
+        if fname in ("lshift", "rshift") and len(args) == 2:
+            op = "<<" if fname == "lshift" else ">>"
+            common = self._promote_binop_type(
+                args[0], args[1], node.args[0], node.args[1]
+            )
+            if not common.is_int:
+                raise TypeError(
+                    f"{fname}() requires integer operands, "
+                    f"got {args[0].dtype.scalar} and {args[1].dtype.scalar}"
+                )
+            return LIRBinary(
+                op,
+                self._coerce_to(args[0], common),
+                self._coerce_to(args[1], common),
+                common,
+            )
         if fname in ("min", "max") and len(args) == 2:
-            common = self._promote_type(args[0].dtype, args[1].dtype)
+            common = self._promote_binop_type(
+                args[0], args[1], node.args[0], node.args[1]
+            )
             return LIRBinary(
                 fname,
                 self._coerce_to(args[0], common),
@@ -639,17 +681,80 @@ class _ExprLoweringMixin:
     # -------------------------------------------------------------------
 
     def _promote_type(self, a: LIRType, b: LIRType) -> LIRType:
+        """Promote two typed LIR operands using exact NumPy ``np.result_type``."""
+        import numpy as np
+
         if a == b:
             return a
-        if a.is_complex or b.is_complex:
-            if a == C128 or b == C128 or a == F64 or b == F64 or a == I64 or b == I64:
-                return C128
-            return C64
-        if a.is_float or b.is_float:
-            return F64 if (a == F64 or b == F64 or a == I64 or b == I64) else F32
-        if a.is_int and b.is_int:
-            return I64
+        scalar_to_np = {
+            "bool": np.dtype(np.bool_),
+            "i8": np.dtype(np.int8),
+            "i16": np.dtype(np.int16),
+            "i32": np.dtype(np.int32),
+            "i64": np.dtype(np.int64),
+            "u8": np.dtype(np.uint8),
+            "u16": np.dtype(np.uint16),
+            "u32": np.dtype(np.uint32),
+            "u64": np.dtype(np.uint64),
+            "f32": np.dtype(np.float32),
+            "f64": np.dtype(np.float64),
+            "complex64": np.dtype(np.complex64),
+            "complex128": np.dtype(np.complex128),
+        }
+        na = scalar_to_np.get(a.scalar)
+        nb = scalar_to_np.get(b.scalar)
+        if na is not None and nb is not None:
+            return LIRType.from_dtype(np.result_type(na, nb))
         return a
+
+    def _weak_literal_fits(self, ast_node: ast.AST, target: LIRType) -> bool:
+        """Return True if ``ast_node`` is a weak Python literal fitting ``target``."""
+        if not isinstance(ast_node, ast.Constant):
+            return False
+        v = ast_node.value
+        if type(v) is int:
+            if target.is_float or target.is_complex:
+                return True
+            if target.is_int:
+                bits = target.byte_width * 8
+                lo = -(1 << (bits - 1)) if target.is_signed else 0
+                hi = (1 << (bits - 1)) - 1 if target.is_signed else (1 << bits) - 1
+                return lo <= v <= hi
+        if type(v) is float and (target.is_float or target.is_complex):
+            return True
+        if type(v) is complex and target.is_complex:
+            return True
+        return False
+
+    def _promote_binop_type(
+        self,
+        left: LIRExpr,
+        right: LIRExpr,
+        left_ast: ast.AST,
+        right_ast: ast.AST,
+    ) -> LIRType:
+        """Promote binary operands via NEP 50 weak-literals + ``np.result_type``."""
+        if left.dtype == right.dtype:
+            return left.dtype
+        left_weak = isinstance(left_ast, ast.Constant) and type(left_ast.value) in (
+            int,
+            float,
+            complex,
+        )
+        right_weak = isinstance(right_ast, ast.Constant) and type(right_ast.value) in (
+            int,
+            float,
+            complex,
+        )
+        if right_weak and not left_weak and self._weak_literal_fits(
+            right_ast, left.dtype
+        ):
+            return left.dtype
+        if left_weak and not right_weak and self._weak_literal_fits(
+            left_ast, right.dtype
+        ):
+            return right.dtype
+        return self._promote_type(left.dtype, right.dtype)
 
     def _promote_float_type(self, a: LIRType, b: LIRType) -> LIRType:
         if a == F32 and b == F32:
