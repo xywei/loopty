@@ -11,6 +11,20 @@ All notable changes to loopty are recorded here. The format follows
 - **Hostile proposers for every search entry point** (`tests/soundness/test_hostile_proposers.py`):
   - A random and a hostile move generator drive the search, tuning and advice code on five small kernels. The result must agree with plain Python on edge-case sizes, or loopty must refuse (**numerically tested**).
   - The Zen page states the rule: search may propose anything; only the checker accepts.
+- **`assumptions_of(schedule)` lists what a call has to keep** (#1113). For each
+  condition it says whether the call checks it, isl proved it for every call, or the
+  caller promises it, for calls from Python, C, a CUDA driver and JavaScript. Its
+  `check(...)` runs the checks on one call, with the bounds given to
+  `precision(bounds=...)`. Isl shows that a check of sizes implies its condition.
+  Checks of values and storage are tested.
+
+### Changed
+
+- **Wasm modules and pipelines check their calls** (#1113). `compile_wasm` and the
+  `compile_c` and `compile_wasm` of a pipeline now refuse a call that breaks an
+  `assume` or `require` condition, holds an index outside its range, or writes an array
+  that shares storage with another. They ran such calls before, and could read outside
+  the arrays. `check_contract=False` leaves the checks out.
 
 ### Fixed
 
@@ -21,6 +35,11 @@ All notable changes to loopty are recorded here. The format follows
   - `autotune(baseline_schedule=...)` refuses a candidate schedule or launch plan of another kernel, unless `verify_parity=True` asks for a comparison of outputs.
   - `synthesize_safe_lir_kernel(extra_rules=...)` always compares the kernel with the expression and refuses if they differ. Before, a false rule got through with `verify_accuracy=False` (**numerically tested**).
   - `precision(...)` at a storage format below the compiled type now keeps the caller's values, rounded to that format, in cells the kernel does not write. They came back as uninitialised memory.
+- **The exported C entry check left out every size condition** (#1113).
+  `<name>__loopty_entry_check` now returns 3 if a call breaks one, and 9 if C cannot
+  check it. Build libraries again to get the check.
+- **A loaded library accepted a written array that shares storage with another one**
+  (#1113). `AOTLibrary` kernels now refuse it, as `compile_c` does.
 
 ## [0.22.0] - 2026-12-30
 

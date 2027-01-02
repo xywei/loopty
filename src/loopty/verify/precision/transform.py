@@ -662,6 +662,11 @@ def transform_schedule_precision(
 
     out._precision_report = report
     out._precision_facts = stage_report.facts
+    given = _normalize_term_bounds(bounds, arr_specs)
+    out._number_bounds = {
+        **getattr(schedule, "_number_bounds", {}),
+        **{name: given[name] for name, _ in term.params if name in given},
+    }
     if "_derivation_facts" in schedule.__dict__:
         out._derivation_facts = schedule.__dict__["_derivation_facts"]
     if "_derivation_report" in schedule.__dict__:

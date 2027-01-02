@@ -390,6 +390,8 @@ class CompiledPipeline:
     compile_flags: tuple[str, ...] = ()
     _unplanned: Any = field(default=None, repr=False)
     _for_any_size: CompiledPipeline | None = field(default=None, repr=False)
+    #: Whether each call is checked against what the stages need of it.
+    check_contract: bool = True
 
     @property
     def entrypoint_name(self) -> str:
@@ -434,8 +436,13 @@ class CompiledPipeline:
         sizes = self.pipeline.call_sizes(kwargs)
         fitting = self.for_sizes(sizes)
         if fitting is not self:
+            fitting.check_contract = self.check_contract
             self._invocation_count += 1
             return fitting.run(arena=arena, runtime=runtime, **kwargs)
+        if self.check_contract:
+            from loopty.pipeline.call_checks import check_pipeline_call
+
+            check_pipeline_call(self.pipeline, kwargs, sizes)
         plan = (
             self.static_arena_plan
             if self.static_arena_plan is not None

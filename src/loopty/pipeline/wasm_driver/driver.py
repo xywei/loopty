@@ -322,6 +322,7 @@ def compile_pipeline_wasm(
     opt_level: int = 3,
     fast_math: bool | None = None,
     stack_size: int = 65536,
+    check_contract: bool = True,
 ) -> WasmPipelineModule:
     """Compile a Loopty :class:`~loopty.pipeline.Pipeline` to freestanding ``.wasm``."""
     import numpy as np
@@ -368,4 +369,5 @@ def compile_pipeline_wasm(
         module=wmod, pipeline_name=pipeline.name, scalar_params=scalar_params,
         size_params=size_params, loop_count_params=loop_count_params,
         _size_hints=merged_sizes, _pipeline=pipeline,
+        check_contract=check_contract,
     )

@@ -108,13 +108,17 @@ C symbol to bind exact `ctypes` argument types.
 
 > **Call-time validation (`CheckedCallGate` vs. direct C / `ctypes`):**
 > `AOTKernelHandle` runs Loopty's unified `CheckedCallGate` (array shapes,
-> `.assume(...)` size conditions, typed index-array bounds, and vectorized
+> `.assume(...)` size conditions, typed index-array bounds, written arrays that share
+> no storage with another argument, and vectorized
 > `RuntimeBoundsChecker` checks for undecided indirect/guarded subscripts)
 > before entering native code. Direct C or raw `ctypes` callers invoking the
 > exported `<name>(...)` symbol **bypass Python checks** and must call the
 > freestanding C99 validators `<name>__loopty_entry_check(...)` and
 > `<name>_loopty_bounds_check(...)` (declared in `<name>.h` whenever runtime
-> bounds checks apply) or validate inputs themselves.
+> bounds checks apply) or validate inputs themselves. The entry check covers the size
+> conditions too. It returns 9, and does not accept, if C cannot check one of them.
+> [`assumptions_of(schedule, entry="c")`](verification-and-numerics.md#what-a-call-has-to-keep)
+> lists what it checks.
 
 ## Single-`cc` multi-stage C99 compilation (`StageBundle` & `@loopty.stage`)
 

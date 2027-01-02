@@ -216,6 +216,7 @@ def compile_pipeline_c(
     fast_math: bool = False,
     math_policy: Any = None,
     native: bool | None = None,
+    check_contract: bool = True,
 ) -> CompiledCPipeline:
     """Compile ``pipeline`` to native host C with a persistent static scratch arena."""
     from loopty.pipeline.arena import compile_pipeline
@@ -236,6 +237,7 @@ def compile_pipeline_c(
         math_policy=math_policy,
         native=native,
     )
+    compiled.check_contract = check_contract
     inst = CompiledCPipeline(
         pipeline=pipeline,
         compiled=compiled,
@@ -843,6 +845,7 @@ def _assumed_c(kernel: Any) -> tuple[list[str], str] | None:
     """
     import islpy as isl
 
+    from loopty.verify.check_reading import check_of_set
     from loopty.verify.named import as_isl_set
 
     assumed = as_isl_set(kernel.assumptions).params().coalesce()
@@ -857,8 +860,7 @@ def _assumed_c(kernel: Any) -> tuple[list[str], str] | None:
         )
     if extents.is_subset(assumed):
         return None
-    build = isl.AstBuild.from_context(isl.Set.universe(assumed.get_space()))
-    return names, build.expr_from_set(assumed).to_C_str()
+    return names, check_of_set(assumed)
 
 
 def _without_repeated_helpers(code: str, seen: set[str]) -> str:

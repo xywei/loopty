@@ -172,6 +172,8 @@ class WasmPipelineModule:
     loop_count_params: tuple[str, ...] = ()
     _size_hints: dict[str, int] = field(default_factory=dict, repr=False)
     _pipeline: Any = field(default=None, repr=False)
+    #: Whether each call is checked against what the stages need of it.
+    check_contract: bool = True
 
     @property
     def size_bytes(self) -> int:
@@ -348,6 +350,10 @@ class WasmPipelineModule:
         layout = self.arena_layout
         sizes = self._pipeline.call_sizes(kwargs, self._size_hints)
         shapes = self._shapes_at(sizes)
+        if self.check_contract:
+            from loopty.pipeline.call_checks import check_pipeline_call
+
+            check_pipeline_call(self._pipeline, kwargs, sizes)
         scalar_and_size_args = self._collect_scalars_and_sizes(kwargs, sizes)
 
         if not self.weight_table_arg:

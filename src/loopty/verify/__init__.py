@@ -12,6 +12,7 @@ _SUBMODULES = frozenset(
         "artifact",
         "backend_evidence",
         "c_readback",
+        "check_reading",
         "claim_bounds",
         "contracts",
         "cooperative",
