@@ -210,14 +210,17 @@ def _compile_shared_c(
     flags: Sequence[str],
 ) -> tuple[ctypes.CDLL, tuple[str, ...], Path]:
     from loopty.backends._atomic_io import file_lock
+    from loopty.backends.disk_cache import compiler_identity, private_dir
+    from loopty.backends.native_c import host_cpu_fingerprint
     from loopty.backends.toolchain import build_flags
 
     cc = _find_host_cc()
     used_flags = tuple(dict.fromkeys((*flags, *build_flags(cc))))
-    payload = f"{cc}\n{' '.join(used_flags)}\n{source}"
+    # -march=native makes other code on another processor
+    made_by = (compiler_identity(cc), host_cpu_fingerprint())
+    payload = f"{made_by}\n{' '.join(used_flags)}\n{source}"
     key = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
-    cache_dir = Path(tempfile.gettempdir()) / "loopty_c_isa_simd"
-    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir = private_dir("isa_simd")
     so_path = cache_dir / f"{prefix}_{key}.so"
     lock_path = cache_dir / f".{prefix}_{key}.lock"
 

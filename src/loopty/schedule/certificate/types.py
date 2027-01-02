@@ -8,8 +8,9 @@ from dataclasses import dataclass
 from loopty.ir.lean_program import LeanProgram, _quoted
 from loopty.schedule.certificate.reader import _read, _said, _sites
 
-#: Lean's count of steps for one certificate. It stops at the same place on every
-#: machine, long before the seconds ``certify`` allows.
+#: Lean's count of steps for each definition and theorem of a certificate. It stops at
+#: the same place on every machine. Lean's kernel, which checks the finished proof,
+#: counts none, so the seconds ``certify`` allows stay as a guard.
 HEARTBEATS = 4_000_000
 
 

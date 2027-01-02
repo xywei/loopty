@@ -13,21 +13,34 @@ All notable changes to loopty are recorded here. The format follows
 - **`loopty check --report json`** prints what checking each kernel cost, isl's questions
   among it. This and `loopty check --only` are Lanky's and need a release after 0.19.0;
   with an older one the command says so (#1123).
+- **[What you can rely on](docs/trust.md)** (#1116): one page that says what is proved,
+  decided and tested, what is trusted, what is not claimed, and which holes we know of.
 - **Hostile proposers for every search entry point** (`tests/soundness/test_hostile_proposers.py`):
   - A random and a hostile move generator drive the search, tuning and advice code on five small kernels. The result must agree with plain Python on edge-case sizes, or loopty must refuse (**numerically tested**).
   - The Zen page states the rule: search may propose anything; only the checker accepts.
 
 ### Changed
 
-- **Lean stops at a count of its steps, the same on every machine.** A certificate has
-  4,000,000 heartbeats where it had no limit but ten minutes. One that uses them up is
-  `not checked` and says so. An answer that only a clock decided reads
+- **Lean stops at a count of its steps, the same on every machine.** Each
+  definition and theorem of a certificate has 4,000,000 heartbeats, where a certificate had no
+  limit but ten minutes. One that uses them up is `not checked` and says so. An answer that only a clock decided reads
   `timed out (machine-dependent)`, in `Schedule.certify()` and in `right_value()` (#1123).
 
 ### Fixed
 
 - `right_value()` no longer reports that Lean disagrees with a value where Lean used up its
   heartbeats and gave no answer (#1123).
+- **A kept answer stands only for what it was given to** (#1116):
+  - isl's answers are kept under the code of the fast paths too, which answer for isl.
+    Answers from before are asked again once.
+  - The compiled Lean files are made from the text they are kept under, and kept by the
+    exact build of Lean. They are not read from a directory that other users can write to,
+    and with the cache off no longer from a known place in `/tmp`.
+  - The compiled AVX-512 templates, the BLAS sweep driver, the fast call extension and the
+    WebAssembly modules are not loaded from a known place in `/tmp` either. The first two
+    are made again for another compiler or processor.
+  - `loopty run` gives no answer for a file that was edited while it ran.
+  - An array of Python objects has no digest. Its bytes are addresses.
 - **Searches that could return a wrong kernel**:
   - A `DispatchSchedule` now checks its fallback against the base schedule, as it did its branches. `specialize_when(fallback_transform=...)` and `crossover_dispatch` could return another kernel's fallback. A fallback that assumes more about the sizes than the base schedule is refused too, since its coverage certificate said it takes every size (**structural-checked** and **ISL-decided**).
   - `EGraphKernelResult.kernel` refuses a changed statement without a verified proof, also with `verify=False`, and so does a `Schedule` of the result or of its `.term`. Before, an unproved rewrite became a kernel; its `.term` can still be read.

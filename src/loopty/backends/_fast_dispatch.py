@@ -1194,18 +1194,6 @@ PyMODINIT_FUNC PyInit__loopty_fast_dispatch(void) {
 """
 
 
-def _ext_cache_dir() -> Path:
-    from loopty.backends.c_cache import c_cache_dir
-
-    base = c_cache_dir()
-    if base is not None:
-        return base / "fast_dispatch"
-    return (
-        Path(tempfile.gettempdir())
-        / f"loopty_fast_dispatch_{os.getuid() if hasattr(os, 'getuid') else 'u'}"
-    )
-
-
 def load_fast_dispatch_module() -> Any | None:
     """Compile (once, cached) and import ``_loopty_fast_dispatch``, or ``None``."""
     global _CACHED_MOD, _TRIED_LOAD
@@ -1227,16 +1215,17 @@ def load_fast_dispatch_module() -> Any | None:
             if not inc or not Path(inc, "Python.h").is_file():
                 return None
             from loopty.backends.c_cache import _find_compiler
+            from loopty.backends.disk_cache import compiler_identity, private_dir
 
             cc = _find_compiler(None)
             ext_suffix = sysconfig.get_config_var("EXT_SUFFIX") or ".so"
             h = hashlib.sha256(
-                f"{_EXT_VERSION}|{sys.version}|{cc}|{inc}|{_C_SOURCE}".encode()
+                (
+                    f"{_EXT_VERSION}|{sys.version}|{compiler_identity(cc)}|{inc}|"
+                    f"{_C_SOURCE}"
+                ).encode()
             ).hexdigest()[:24]
-            out_dir = _ext_cache_dir()
-            out_dir.mkdir(parents=True, exist_ok=True)
-            with contextlib.suppress(OSError):
-                os.chmod(out_dir, 0o700)
+            out_dir = private_dir("fast_dispatch")
             so_path = out_dir / f"_loopty_fast_dispatch_{h}{ext_suffix}"
 
             if not so_path.is_file():
