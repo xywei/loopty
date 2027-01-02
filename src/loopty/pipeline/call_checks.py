@@ -19,7 +19,12 @@ from weakref import WeakKeyDictionary
 from loopty.backends.call_assumptions import Assumption, CallAssumptions
 from loopty.pipeline.expr import eval_dim_expr
 
-__all__ = ["check_pipeline_call", "pipeline_assumptions"]
+__all__ = [
+    "check_pipeline_call",
+    "passed_twice",
+    "pipeline_assumptions",
+    "reads_every_value",
+]
 
 
 @dataclass(frozen=True)
@@ -274,6 +279,36 @@ def _always_holds(
     except (Unreadable, isl.Error):
         return False
     return bool(calls.is_subset(holds.align_params(calls.get_space())))
+
+
+def reads_every_value(pipeline: Any) -> bool:
+    """Whether a call checks the values of every array that the stages rely on."""
+    return not any(stage.unchecked for stage in _stage_checks(pipeline))
+
+
+def passed_twice(pipeline: Any) -> Iterator[tuple[str, str, str, str]]:
+    """Each stage, its written and its other argument that get one array, and that.
+
+    The facts of a stage take its arguments to be apart. A check of the call cannot
+    see this, and parts of one array may well be apart.
+    """
+    from loopty.pipeline.arena.views import _binding_target, _stage_rw_params
+
+    for flat in pipeline._flat_stages:
+        passed = {
+            name: target
+            for name, binding in flat.resolved_args.items()
+            if (target := _binding_target(binding)[0]) in pipeline._buffer_shapes
+        }
+        _, written = _stage_rw_params(flat.term)
+        label = flat.stage.name or flat.term.name
+        seen: set[frozenset[str]] = set()
+        for one in sorted(written & passed.keys()):
+            for other, target in passed.items():
+                pair = frozenset((one, other))
+                if other != one and target == passed[one] and pair not in seen:
+                    seen.add(pair)
+                    yield label, one, other, str(target)
 
 
 def _rounds(count: Any, sizes: Mapping[str, int]) -> int:
@@ -540,6 +575,9 @@ def pipeline_assumptions(pipeline: Any, entry: str) -> CallAssumptions:
             why = f"from {bounds.said_by}"
             why += "" if buffer else ", and check() does not read it"
             row(says, "numbers", "promised", why)
+    for label, one, other, array in passed_twice(pipeline):
+        says = f"{label}: {one} and {other} are parts of {array} that do not overlap"
+        rows.append(Assumption(says, "aliasing", "promised", "nobody compares them"))
     for name in pipeline.outputs:
         says = f"{name} shares no storage with another argument"
         by, why = ("promised", unseen) if unseen else ("checked", "tested")

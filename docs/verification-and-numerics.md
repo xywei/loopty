@@ -288,7 +288,7 @@ What is checked depends on how you call the kernel:
 change its values later, build with `checking_once=False` to check every call.
 
 In a pipeline an array that one stage writes and another uses as an index is `promised`,
-and so are ragged rows. The ranges that you give to `precision(bounds=...)` or
+and so are ragged rows. So is a stage that gets one array twice and writes it. The ranges that you give to `precision(bounds=...)` or
 `@kernel(bounds=...)` are always `promised`.
 
 `needs.check(...)` runs these checks on one call, for arrays in host memory. Use it

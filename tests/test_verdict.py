@@ -151,8 +151,7 @@ def test_what_it_says_is_checked_is_checked(tmp_path) -> None:
     for fast, told, index in _every_way(tmp_path):
         found = _by_id(_kernel(told)["assumes"])
         unchecked = {i for i, each in found.items() if each["checked_by"] == "nobody"}
-        # A library takes arrays that overlap. It says so.
-        assert unchecked == ({"overlap"} if index is np.int32 else set())
+        assert not unchecked
         x, y = np.arange(5.0), np.zeros(2)
         fast(np.array([1, 4], dtype=index), x, y)
         assert y.tolist() == [1.0, 4.0]
@@ -163,8 +162,6 @@ def test_what_it_says_is_checked_is_checked(tmp_path) -> None:
             "the shapes": ([1, 2], x, np.zeros(3)),
             "the overlap": ([1, 2], x, x[1:3]),
         }
-        if unchecked:
-            del broken["the overlap"]
         for what, (idx, given, out) in broken.items():
             with pytest.raises(Exception):  # noqa: B017, PT011 - each has its own
                 fast(np.array(idx, dtype=index), given, out)
@@ -195,7 +192,10 @@ def test_what_wasm_says_is_checked_is_checked() -> None:
     idx, x = np.array([1, 4], dtype=np.int32), np.arange(5.0)
     out = module.run("gather", idx=idx, x=x, y=np.zeros(2))
     assert out["y"].tolist() == [1.0, 4.0]
-    for idx_, y in ((idx[:0], np.zeros(0)), (idx, np.zeros(3))):
+    for idx_, y in (
+        (idx[:0], np.zeros(0)), (idx, np.zeros(3)), (idx + 1, np.zeros(2)),
+        (idx, x[1:3]),
+    ):
         with pytest.raises(ValueError):
             module.run("gather", idx=idx_, x=x, y=y)
 
@@ -486,7 +486,6 @@ def test_a_library_writes_it_beside_its_files(tmp_path) -> None:
     assert found == art.verdict == verdict_of(art)
     who = {i: each["checked_by"] for i, each in
            _by_id(_kernel(found)["assumes"]).items()}
-    assert who.pop("overlap") == "nobody"
     assert set(who.values()) == {"calls through loopty"}
     assert found.outputs == art.manifest.artifacts
     plain = build_library([gather], tmp_path, name="both", verdict=False)
@@ -570,6 +569,12 @@ def test_wasm_writes_it_and_says_what_it_does_not_check(tmp_path) -> None:
     who = {i: each["checked_by"] for i, each in
            _by_id(_kernel(found)["assumes"]).items()}
     assert who["assume:n >= 1"] == "calls through loopty"
+    assert who["assume:m >= 4"] == who["values:idx"] == "calls through loopty"
+    trusting = compile_wasm(
+        Schedule(gather, target="wasm").assume(gather.m >= 4), check_contract=False
+    )
+    who = {i: each["checked_by"] for i, each in
+           _by_id(_kernel(verdict_of(trusting))["assumes"]).items()}
     assert who["assume:m >= 4"] == who["values:idx"] == "nobody"
     assert "verdict" not in module.save(tmp_path, verdict=False)
 
@@ -592,6 +597,9 @@ def test_a_pipeline_has_its_stages_and_what_is_between_them(tmp_path) -> None:
     assert _compiler(dict(found.content))["version"]
     who = _by_id(found.kernels[0]["assumes"])
     assert who["arguments"]["checked_by"] == "every call"
+    assert who["overlap"]["checked_by"] == "every call"
+    trusting = verdict_of(pipe.compile_c(check_contract=False))
+    who = _by_id(trusting.kernels[0]["assumes"])
     assert who["overlap"]["checked_by"] == "nobody"
     with pytest.raises((ValueError, TypeError)):
         pipe.compile_c().run(

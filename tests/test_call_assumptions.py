@@ -335,6 +335,17 @@ def test_a_loop_that_leaves_an_array_is_refused(part: str) -> None:
                 run(u=u, w=np.zeros(2), steps=steps)
 
 
+def test_a_stage_that_gets_one_array_twice_is_a_promise() -> None:
+    pipeline = Pipeline(
+        "in_place",
+        [Stage(add, {"x": "w", "y": "w"}), Stage(add, {"x": "u", "y": "w"})],
+        inputs=("u",),
+        outputs=("w",),
+    )
+    (row,) = assumptions_of(pipeline).promised
+    assert row.says == "add: y and x are parts of w that do not overlap"
+
+
 def test_the_ranges_for_a_pipeline_are_checked_on_the_arrays_of_the_call() -> None:
     twice = Schedule(double4, target="c")
     pipeline = Pipeline(

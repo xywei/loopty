@@ -56,11 +56,11 @@ to leave it out.
 
 | Build | File | Who checks a call |
 | --- | --- | --- |
-| `build_library(..., target="c")` | in the output folder | `AOTLibrary` checks. A call from C is not checked. Nobody checks that arrays do not overlap. |
+| `build_library(..., target="c")` | in the output folder | `AOTLibrary` checks. A call from C is not checked, unless it calls the [entry check](aot.md) first. |
 | `build_library(..., target="wasm")` | in the output folder | nobody |
 | `build_binary(...)` | beside the program | nobody |
-| `compile_wasm(...).save(folder)` | beside the `.wasm` | `WasmModule.run` checks shapes and `require(...)`. It does not check `.assume(...)` or the values of an index array. |
-| `pipeline.compile_wasm(...).save(folder)` | beside the `.wasm` | `run` checks the shapes only |
+| `compile_wasm(...).save(folder)` | beside the `.wasm` | `WasmModule.run` checks. The `.mjs` module does not. |
+| `pipeline.compile_wasm(...).save(folder)` | beside the `.wasm` | `run` checks, except the values of an index array that a stage writes |
 | `pipeline.emit_cuda_driver(...).save(folder)` | beside the `.cu` | the driver stops where the sizes are others than those assumed |
 
 Builds for this process write no file. Ask `verdict_of(built)` after `compile()`,

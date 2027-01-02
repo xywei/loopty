@@ -129,10 +129,12 @@ again.
   an index array once. If you then write a bad index into the same array, the next call reads
   or writes outside. Until [this is fixed](https://github.com/xywei/loopty/issues/1117), pass
   `checking_once=False`, or call `invalidate_checked` after a change, as below.
-- **Some other ways to run a kernel check less.** `compile_wasm` does not check the values of
-  an index array. A compiled pipeline and `compile_wasm` do not check what you said with
-  `Schedule.assume`. An `AOTLibrary` does not check whether a written array overlaps another.
-  All three are [one issue](https://github.com/xywei/loopty/issues/1113).
+- **Some other ways to run a kernel check less.** The `.mjs` module beside a `.wasm` file
+  checks nothing. A call from C checks nothing unless it calls the
+  [entry check](aot.md) first. A compiled pipeline does not check ragged rows, or an index
+  array that one of its stages writes.
+  [`assumptions_of(...)`](verification-and-numerics.md#what-a-call-has-to-keep) lists what
+  each way to call checks.
 - **A quick edit can be missed.** Python keeps a compiled copy of each file. It takes the old
   copy if you save twice within a second and the length stays the same. `loopty run` and
   `loopty check` then answer for the old text. Lanky 0.19 has this hole, and
