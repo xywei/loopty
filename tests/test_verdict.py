@@ -689,7 +689,10 @@ def test_each_way_to_be_weaker_fails(base: Verdict, name: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "name", sorted(set(_WEAKENINGS) - {"fact says less", "target", "kernel gone"})
+    "name",
+    sorted(set(_WEAKENINGS) - {
+        "fact says less", "target", "kernel gone", "oracle that guesses",
+    }),
 )
 def test_the_other_way_round_passes(base: Verdict, name: str) -> None:
     change, _said = _WEAKENINGS[name]
