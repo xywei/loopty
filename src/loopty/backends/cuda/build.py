@@ -431,6 +431,8 @@ def build_kernel(
     """
     import loopy as lp
 
+    from loopty.verify.isl_reading import declining
+
     arch = getattr(t_unit.target, "arch", None)
     if arch is None:
         raise ValueError(
@@ -439,7 +441,8 @@ def build_kernel(
         )
     if "arch" in kwargs:
         raise TypeError("build_kernel takes the architecture from the target")
-    source = lp.generate_code_v2(t_unit).device_code()
+    with declining():
+        source = lp.generate_code_v2(t_unit).device_code()
     return build_cubin(
         source,
         arch=arch,
