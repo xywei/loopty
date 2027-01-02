@@ -751,6 +751,24 @@ def _upgrade_schedule_t_unit_for_lir(
             isinstance(t, LooptyOmpTag) for t in existing
         ):
             updated.add(LooptyOmpTag())
+        elif (
+            isinstance(tag_val, str)
+            and tag_val.startswith("threads:")
+            and not any(isinstance(t, LooptyOmpTag) for t in existing)
+        ):
+            parts = tag_val.split(":")
+            if len(parts) in (2, 3) and parts[1] in (
+                "static",
+                "dynamic",
+                "guided",
+                "worksteal",
+            ):
+                chunk_v = (
+                    int(parts[2])
+                    if len(parts) == 3 and parts[2].isdigit()
+                    else None
+                )
+                updated.add(LooptyOmpTag(schedule=parts[1], chunk=chunk_v))
         elif tag_val == "omp_simd" and not any(
             isinstance(t, LooptyOmpSimdTag) for t in existing
         ):

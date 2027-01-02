@@ -543,7 +543,11 @@ def _extract_loop_tag_metadata(
                 meta["omp_chunk"] = tag.chunk
         elif tname == "HostThreads":
             parallel = True
-            meta.setdefault("omp_schedule", "static")
+            tag_sched = getattr(tag, "schedule", None)
+            tag_chunk = getattr(tag, "chunk_size", None)
+            meta["omp_schedule"] = tag_sched if tag_sched is not None else "static"
+            if tag_chunk is not None:
+                meta["omp_chunk"] = tag_chunk
         elif isinstance(tag, LooptyOmpSimdTag):
             vector_lanes = max(vector_lanes, tag.width)
             meta["simd_width"] = tag.width
@@ -594,6 +598,11 @@ def _collect_kernel_metadata(kernel: Any) -> dict[str, Any]:
             tname = type(tag).__name__
             if isinstance(tag, LooptyOmpTag):
                 info["omp"] = {"schedule": tag.schedule, "chunk": tag.chunk}
+            elif tname == "HostThreads":
+                info["omp"] = {
+                    "schedule": getattr(tag, "schedule", None) or "static",
+                    "chunk": getattr(tag, "chunk_size", None),
+                }
             elif isinstance(tag, LooptyOmpSimdTag):
                 info["omp_simd"] = {"width": tag.width, "safelen": tag.safelen}
                 info.setdefault("simd", {"width": tag.width})
@@ -1028,10 +1037,18 @@ class LIRASTBuilder(ASTBuilderBase[Any]):
         ub_expr = coerce_expr(ecm(ubound, PREC_NONE, "i", iname_dtype), idx_dt)
         stop = _add_one(ub_expr, idx_dt)
 
-        parallel, unroll, vector_lanes, _meta = _extract_loop_tag_metadata(
+        parallel, unroll, vector_lanes, meta = _extract_loop_tag_metadata(
             codegen_state.kernel, iname, hints
         )
         body = _flatten_to_lir_stmts(inner, declared_in_scope={iname})
+
+        raw_policy = meta.get("omp_schedule") if parallel else None
+        schedule_policy = (
+            raw_policy
+            if raw_policy in ("static", "dynamic", "guided", "worksteal")
+            else None
+        )
+        schedule_chunk = meta.get("omp_chunk") if parallel else None
 
         return LIRFor(
             var=iname,
@@ -1042,6 +1059,8 @@ class LIRASTBuilder(ASTBuilderBase[Any]):
             parallel=parallel,
             unroll=unroll,
             vector_lanes=vector_lanes,
+            schedule_policy=schedule_policy,
+            schedule_chunk=schedule_chunk,
         )
 
     def emit_unroll_hint(self, value: Any) -> LIRHint:

@@ -197,6 +197,74 @@ _C_SIMD_TAGS = {"c_vec", "omp_simd"}
 # full-width split requirement checked on every subsequent schedule step.
 # c_vec lowers to compiler vectorization pragmas (GCC ivdep / Clang vectorize)
 # on C with the same full-width split check and unordered-lane semantics.
+#: Valid OpenMP runtime scheduling policies on ``Schedule.parallel(...)``.
+VALID_OMP_SCHEDULES: frozenset[str] = frozenset({"static", "dynamic", "guided"})
+
+
+def format_host_threads_tag(
+    schedule: str | None = None,
+    chunk_size: int | None = None,
+) -> str:
+    """Validate and encode an OpenMP ``Schedule.parallel(...)`` host tag string."""
+    norm_sched: str | None = None
+    if schedule is not None:
+        if not isinstance(schedule, str):
+            raise TypeError(
+                f"parallel() schedule must be a string or None, got {schedule!r}"
+            )
+        norm_sched = schedule.strip().lower()
+        if norm_sched not in VALID_OMP_SCHEDULES:
+            raise ValueError(
+                f"parallel() schedule must be one of {sorted(VALID_OMP_SCHEDULES)}, "
+                f"got {schedule!r}"
+            )
+    if chunk_size is not None:
+        if isinstance(chunk_size, bool) or not isinstance(chunk_size, int):
+            raise TypeError(
+                f"parallel() chunk_size must be a positive integer or None, "
+                f"got {chunk_size!r}"
+            )
+        if chunk_size < 1:
+            raise ValueError(
+                f"parallel() chunk_size must be >= 1, got {chunk_size!r}"
+            )
+    if norm_sched is None and chunk_size is None:
+        return "threads"
+    eff_sched = "static" if norm_sched is None else norm_sched
+    if chunk_size is None:
+        return f"threads:{eff_sched}"
+    return f"threads:{eff_sched}:{chunk_size}"
+
+
+def parse_host_threads_tag(tag: Any) -> tuple[str | None, int | None] | None:
+    """Parse ``'threads'`` or ``'threads:<policy>[:<chunk>]'``, else ``None``."""
+    if not isinstance(tag, str):
+        return None
+    if tag == "threads":
+        return (None, None)
+    if not tag.startswith("threads:"):
+        return None
+    parts = tag.split(":")
+    if len(parts) not in (2, 3):
+        return None
+    policy = parts[1]
+    if policy not in VALID_OMP_SCHEDULES:
+        return None
+    if len(parts) == 2:
+        return (policy, None)
+    if not parts[2].isdigit():
+        return None
+    chunk = int(parts[2])
+    if chunk < 1:
+        return None
+    return (policy, chunk)
+
+
+def is_host_threads_tag(tag: Any) -> bool:
+    """Return True if ``tag`` represents a host OpenMP threads tag."""
+    return parse_host_threads_tag(tag) is not None
+
+
 class _LazyHostTags(Mapping[str, Any]):
     """Host tag mapping that loads ``HostThreads``/``HostLanes``/``HostCVec`` lazily."""
 
@@ -208,7 +276,11 @@ class _LazyHostTags(Mapping[str, Any]):
     }
 
     def __getitem__(self, key: str) -> Any:
-        return getattr(_lower, self._ATTRS[key])
+        if key in self._ATTRS:
+            return getattr(_lower, self._ATTRS[key])
+        if is_host_threads_tag(key):
+            return getattr(_lower, "HostThreads")
+        raise KeyError(key)
 
     def __iter__(self) -> Any:
         return iter(self._ATTRS)
@@ -217,7 +289,7 @@ class _LazyHostTags(Mapping[str, Any]):
         return len(self._ATTRS)
 
     def __contains__(self, key: object) -> bool:
-        return key in self._ATTRS
+        return key in self._ATTRS or is_host_threads_tag(key)
 
 
 _HOST_TAGS: Mapping[str, Any] = _LazyHostTags()

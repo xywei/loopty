@@ -494,7 +494,7 @@ imports, with checked CPU/Wasm/OpenCL/CUDA schedule factories (see
 Additional verified stdlib modules (`0 REFUTED`, `0` cancellation findings, lazy imports; see [Numerical methods catalogue](methods.md#verified-batched-linear-algebra-looptystdliblinalg-and-sort-csr-looptystdlibsort_csr)):
 
 - **`loopty.stdlib.linalg`**: batched small-block `batched_gemm`, `batched_matvec`, `batched_cholesky`, `batched_trsm_lower`/`upper`, `batched_cholesky_solve`, `batched_lu_nopivot`, `batched_lu_solve`, `batched_qr_mgs`, `batched_qr_solve`, `schedule_batched_*`, and `batched_linalg_bundle`.
-- **`loopty.stdlib.sort_csr`**: parallel stream compaction (`compact_indices`, `compact`), CSR binning (`csr_bin`), and stable radix key-value sort (`radix_sort_pairs` for `uint32`/`uint64`/`int32`/`int64`) plus `StageBundle` builders (`compact_bundle`, `csr_bin_bundle`, `radix_sort_bundle`).
+- **`loopty.stdlib.sort_csr`** (and **`loopty.pipeline.cost_partition`**): parallel stream compaction (`compact_indices`, `compact`), CSR binning (`csr_bin`), stable radix key-value sort (`radix_sort_pairs` for `uint32`/`uint64`/`int32`/`int64`), compiled cost-balanced partitioning (`partition_by_cost`, `run_cost_balanced`), and `StageBundle` builders (`compact_bundle`, `csr_bin_bundle`, `radix_sort_bundle`). Use `Schedule.parallel(..., schedule="dynamic"|"guided", chunk_size=...)` for checked OpenMP runtime scheduling (see [CPU builds & SIMD](host.md#openmp-runtime-schedules-cost-balanced-chunking)).
 
 ---
 
