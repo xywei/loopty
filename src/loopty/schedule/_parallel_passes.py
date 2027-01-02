@@ -30,6 +30,8 @@ from loopty.schedule.helpers import (
     _prev_pow2,
     _resolve_device_object,
     _WorkgroupPlan,
+    format_host_threads_tag,
+    is_host_threads_tag,
     parallel_tag,
 )
 from loopty.schedule.records import (
@@ -806,7 +808,10 @@ class _ScheduleParallelMixin:
         )
         if (
             self._lowering is None
-            and any(value not in _ZERO_LOOPY_TAGS for value in inames.values())
+            and any(
+                value not in _ZERO_LOOPY_TAGS and not is_host_threads_tag(value)
+                for value in inames.values()
+            )
         ):
             try:
                 self._ensure_loopy()
@@ -814,7 +819,9 @@ class _ScheduleParallelMixin:
             except ImportError:
                 pass
         for name, value in inames.items():
-            if draft.kernel is None and value in _ZERO_LOOPY_TAGS:
+            if draft.kernel is None and (
+                value in _ZERO_LOOPY_TAGS or is_host_threads_tag(value)
+            ):
                 continue
             try:
                 _loopy_tag(value)
@@ -848,7 +855,7 @@ class _ScheduleParallelMixin:
                     f"only, and {', '.join(sorted(self._atomic))} is updated "
                     "atomically; run its updates in sequence"
                 )
-            if value == "threads" and name in draft.reductions:
+            if is_host_threads_tag(value) and name in draft.reductions:
                 raise ValueError(
                     f"{text}: {self._shown(name)} is the loop of a sum, whose "
                     "iterations add into one accumulator; run the loop of the "
@@ -922,7 +929,7 @@ class _ScheduleParallelMixin:
             if (
                 draft.target in _C_TARGETS
                 and draft.atomic
-                and any(value == "threads" for value in inames.values())
+                and any(is_host_threads_tag(value) for value in inames.values())
             ):
                 reordered_any = False
                 for array in sorted(draft.atomic):
@@ -949,38 +956,79 @@ class _ScheduleParallelMixin:
                 draft.kernel = _transformed(draft.kernel, _expecting_v1_scheduler)
         return self._commit(draft, text, recipe)
 
-    def parallel(self, loop: Any) -> Schedule:
-        """Run a loop's iterations on the host's threads: ``parallel(k.box)``."""
+    def parallel(
+        self,
+        loop: Any,
+        *,
+        schedule: str | None = None,
+        chunk_size: int | None = None,
+    ) -> Schedule:
+        """Run a loop's iterations on the host's threads: ``parallel(k.box)``.
+
+        Optional ``schedule`` (``"static"`` | ``"dynamic"`` | ``"guided"``) and
+        ``chunk_size`` (positive integer) emit an explicit OpenMP runtime
+        ``schedule(<policy>[, <chunk_size>])`` clause while preserving full ISL
+        loop-carried independence checking (or LIR disjointness checking on
+        non-polyhedral schedules).
+        """
         if isinstance(loop, Mapping):
             raise TypeError("parallel() takes one loop handle")
+        tag_str = format_host_threads_tag(schedule, chunk_size)
+        if getattr(self, "_lir_schedule", None) is not None:
+            loop_name = loop.name if isinstance(loop, Handle) else loop
+            return self.parallelize_disjoint(
+                loop_name, schedule=schedule, chunk_size=chunk_size
+            )
+        kwargs: dict[str, Any] = {}
+        parts = [f"{loop!r}"]
+        if schedule is not None:
+            norm_sched = schedule.strip().lower()
+            kwargs["schedule"] = norm_sched
+            parts.append(f"schedule={norm_sched!r}")
+        if chunk_size is not None:
+            kwargs["chunk_size"] = chunk_size
+            parts.append(f"chunk_size={chunk_size!r}")
         return self._tag(
-            loop, "threads", text=f"parallel({loop!r})",
-            recipe=("parallel", (loop,), {}),
+            loop,
+            tag_str,
+            text=f"parallel({', '.join(parts)})",
+            recipe=("parallel", (loop,), kwargs),
         )
 
-    def parallelize(self, loop: Any) -> Schedule:
+    def parallelize(
+        self,
+        loop: Any,
+        *,
+        schedule: str | None = None,
+        chunk_size: int | None = None,
+    ) -> Schedule:
         """Tag ``loop`` for checked multi-threaded execution (OpenMP on C).
 
         When to use / Gotchas:
             - Ergonomic alias of :meth:`parallel`. Use on outer independent
               loops after :meth:`tile` / :meth:`batch` so threads share large
               contiguous chunks instead of false-sharing fine iterations.
+            - Pass ``schedule="guided"`` or ``schedule="dynamic"`` (with
+              optional ``chunk_size``) for ragged or imbalanced workloads where
+              static partitioning leaves straggler threads.
             - Refuses with :class:`IllegalCast` if ISL finds a loop-carried
               read/write dependence across iterations; for reductions use
               :meth:`parallel_reduce`, and for non-polyhedral LIR loops use
-              ``LIRSchedule.parallelize_disjoint``.
+              ``LIRSchedule.parallelize_disjoint`` or ``schedule_dynamic``.
             - Control thread count at runtime via
               :func:`loopty.runtime.set_num_threads`.
 
         Example::
 
-            fast = Schedule(axpy, target="c").parallelize(axpy.i).compile_c()
+            fast = Schedule(axpy, target="c").parallelize(
+                axpy.i, schedule="guided", chunk_size=16
+            ).compile_c()
 
         Evidence:
             ``ISL-decided`` (disjoint writes / zero loop-carried dependences);
             ``readback-checked`` on emitted C99.
         """
-        return self.parallel(loop)
+        return self.parallel(loop, schedule=schedule, chunk_size=chunk_size)
 
     def simd(self, loop: Any) -> Schedule:
         """Run a loop's iterations in the host's vector lanes: ``simd(k.b)``."""

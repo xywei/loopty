@@ -392,16 +392,7 @@ def _specialize_full_tiles(kernel: LIRKernel) -> LIRKernel:
                     if matched is not None and matched in known:
                         new_stop = LIRConst(matched[1], s.stop.dtype)
                 res.append(
-                    LIRFor(
-                        var=s.var,
-                        start=s.start,
-                        stop=new_stop,
-                        step=s.step,
-                        body=_replace_bounds(s.body, known),
-                        parallel=s.parallel,
-                        unroll=s.unroll,
-                        vector_lanes=s.vector_lanes,
-                    )
+                    replace(s, stop=new_stop, body=_replace_bounds(s.body, known))
                 )
             elif isinstance(s, LIRIf):
                 res.append(
@@ -434,30 +425,12 @@ def _specialize_full_tiles(kernel: LIRKernel) -> LIRKernel:
                         ]
                         cond = _conjoin(conds)
                         assert cond is not None
-                        fast_loop = LIRFor(
-                            var=s.var,
-                            start=s.start,
-                            stop=s.stop,
-                            step=s.step,
-                            body=_replace_bounds(s.body, set(bounds)),
-                            parallel=s.parallel,
-                            unroll=s.unroll,
-                            vector_lanes=s.vector_lanes,
+                        fast_loop = replace(
+                            s, body=_replace_bounds(s.body, set(bounds))
                         )
                         out.append(LIRIf(cond, (fast_loop,), (s,), uniform=False))
                         continue
-                out.append(
-                    LIRFor(
-                        var=s.var,
-                        start=s.start,
-                        stop=s.stop,
-                        step=s.step,
-                        body=_transform_block(s.body),
-                        parallel=s.parallel,
-                        unroll=s.unroll,
-                        vector_lanes=s.vector_lanes,
-                    )
-                )
+                out.append(replace(s, body=_transform_block(s.body)))
             elif isinstance(s, LIRIf):
                 out.append(
                     LIRIf(
@@ -834,18 +807,7 @@ def _promote_register_accumulators(kernel: LIRKernel) -> LIRKernel:
                 if promoted is not None:
                     out.extend(promoted)
                 else:
-                    out.append(
-                        LIRFor(
-                            var=s.var,
-                            start=s.start,
-                            stop=s.stop,
-                            step=s.step,
-                            body=_transform_block(s.body, local_bufs),
-                            parallel=s.parallel,
-                            unroll=s.unroll,
-                            vector_lanes=s.vector_lanes,
-                        )
-                    )
+                    out.append(replace(s, body=_transform_block(s.body, local_bufs)))
             elif isinstance(s, LIRIf):
                 out.append(
                     LIRIf(

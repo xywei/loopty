@@ -432,6 +432,8 @@ class _ParallelAndMultilayerMixin:
         self,
         loop: str,
         *,
+        schedule: str | None = None,
+        chunk_size: int | None = None,
         contract: DisjointWriteContract | None = None,
         waive_reason: str | None = None,
     ) -> Self:
@@ -442,18 +444,49 @@ class _ParallelAndMultilayerMixin:
               to emit ``#pragma omp parallel for``. Refuses loudly
               (:class:`LIRTransformError`) on indirect scatters, shared scalar
               races, or non-``thread_safe`` ``@loopty.foreign`` calls.
+            - Optional ``schedule`` (``"static"`` | ``"dynamic"`` | ``"guided"``
+              | ``"worksteal"``) and ``chunk_size`` configure the OpenMP runtime
+              ``schedule(...)`` clause on the emitted loop.
             - Three justification paths: (1) automatic injective-write proof
               (``a * iv + c``), (2) explicit :class:`DisjointWriteContract`,
               or (3) explicit ``waive_reason="..."`` (never pass both).
 
         Example::
 
-            sched = LIRSchedule(knl.to_lir()).parallelize_disjoint("row")
+            sched = LIRSchedule(knl.to_lir()).parallelize_disjoint(
+                "row", schedule="guided", chunk_size=16
+            )
 
         Evidence:
             ``structural-checked`` (automatic), ``ISL-decided`` / ``Lean-proved``
             (via ``contract``), or ``waived``; ``readback-checked`` on C99.
         """
+        valid_scheds = ("static", "dynamic", "guided", "worksteal")
+        norm_schedule: str | None = None
+        if schedule is not None:
+            if not isinstance(schedule, str):
+                raise LIRTransformError(
+                    f"parallelize_disjoint({loop!r}): schedule must be a string "
+                    f"or None, got {schedule!r}"
+                )
+            norm_schedule = schedule.strip().lower()
+            if norm_schedule not in valid_scheds:
+                raise LIRTransformError(
+                    f"parallelize_disjoint({loop!r}): invalid schedule "
+                    f"{schedule!r}; expected one of {list(valid_scheds)}"
+                )
+        if chunk_size is not None and (
+            isinstance(chunk_size, bool)
+            or not isinstance(chunk_size, int)
+            or chunk_size < 1
+        ):
+            raise LIRTransformError(
+                f"parallelize_disjoint({loop!r}): chunk_size must be a positive "
+                f"int or None, got {chunk_size!r}"
+            )
+        if chunk_size is not None and norm_schedule is None:
+            norm_schedule = "static"
+
         path, idx, loop_node = _resolve_single_loop(
             self._kernel, loop, allow_while=False, transform_name="parallelize_disjoint"
         )
@@ -740,7 +773,24 @@ class _ParallelAndMultilayerMixin:
                 "explicit waive_reason=... to authorize parallelization."
             )
 
-        par_loop = replace(loop_node, parallel=True)
+        par_loop = replace(
+            loop_node,
+            parallel=True,
+            schedule_policy=(
+                norm_schedule
+                if norm_schedule is not None
+                else loop_node.schedule_policy
+            ),
+            schedule_chunk=(
+                chunk_size
+                if chunk_size is not None
+                else (
+                    None
+                    if norm_schedule is not None
+                    else loop_node.schedule_chunk
+                )
+            ),
+        )
         new_body = _replace_slice_at_path(
             self._kernel.body, path, (idx, idx + 1), (par_loop,)
         )
@@ -767,6 +817,7 @@ class _ParallelAndMultilayerMixin:
         *,
         policy: str = "guided",
         chunk: int | None = None,
+        chunk_size: int | None = None,
         contract: DisjointWriteContract | None = None,
         waive_reason: str | None = None,
     ) -> Self:
@@ -777,8 +828,8 @@ class _ParallelAndMultilayerMixin:
               tree/quadrature boxes, ``while``-heavy iterations) where static
               OpenMP partitioning causes tail-thread stragglers.
             - ``policy`` is ``"guided"`` (default, low overhead) or ``"dynamic"``
-              with optional ``chunk`` size. Requires write disjointness (auto-
-              proved or via ``contract`` / ``waive_reason``).
+              with optional ``chunk`` / ``chunk_size``. Requires write
+              disjointness (auto-proved or via ``contract`` / ``waive_reason``).
 
         Example::
 
@@ -792,11 +843,18 @@ class _ParallelAndMultilayerMixin:
         """
         from loopty.ir.lir_multilayer import apply_schedule_dynamic
 
+        if chunk is not None and chunk_size is not None:
+            raise LIRTransformError(
+                f"schedule_dynamic({loop!r}): pass either chunk=... or "
+                "chunk_size=..., not both"
+            )
+        eff_chunk = chunk if chunk is not None else chunk_size
+
         return apply_schedule_dynamic(
             self,
             loop,
             policy=policy,
-            chunk=chunk,
+            chunk=eff_chunk,
             contract=contract,
             waive_reason=waive_reason,
         )

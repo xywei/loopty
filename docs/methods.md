@@ -191,7 +191,7 @@ and single-`.so` `StageBundle` builders:
 | Module | Primitives & Entry Points | Notes |
 | --- | --- | --- |
 | `loopty.stdlib.linalg` | `batched_gemm`, `batched_matvec`, `batched_cholesky`, `batched_trsm_lower`, `batched_trsm_upper`, `batched_cholesky_solve`, `batched_lu_nopivot`, `batched_lu_solve`, `batched_qr_mgs`, `batched_qr_solve`, `batched_linalg_bundle` | Dtype-polymorphic (`float32`/`float64`), `schedule_batched_*` for CPU (`c`/`wasm`) and GPU (`opencl`/`cuda`/`CudaTarget`) |
-| `loopty.stdlib.sort_csr` | `compact_indices`, `compact`, `csr_bin`, `radix_sort_pairs`, `compact_bundle`, `csr_bin_bundle`, `radix_sort_bundle` | Stable parallel 8-bit radix sort (`uint32`/`uint64`/`int32`/`int64` keys), stream compaction, and CSR binning |
+| `loopty.stdlib.sort_csr` | `compact_indices`, `compact`, `csr_bin`, `radix_sort_pairs`, `partition_by_cost`, `run_cost_balanced`, `compact_bundle`, `csr_bin_bundle`, `radix_sort_bundle` | Stable parallel 8-bit radix sort (`uint32`/`uint64`/`int32`/`int64` keys), stream compaction, CSR binning, and compiled cost-balanced chunk partitioning |
 
 ```python
 import numpy as np

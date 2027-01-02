@@ -19,6 +19,7 @@ from loopty.ir.handles import (
 from loopty.schedule.helpers import (
     _HOST_TAGS,
     _dim_names,
+    parse_host_threads_tag,
     refuse_unproved,
 )
 from loopty.schedule.private_axes import (
@@ -859,6 +860,13 @@ def _loopy_tag(tag: Any) -> Any:
     """loopy's own reading of a tag, whether it is given as text or not."""
     from loopy.kernel.data import parse_tag
 
-    if isinstance(tag, str) and tag in _HOST_TAGS:
-        return _HOST_TAGS[tag]()
+    if isinstance(tag, str):
+        parsed_threads = parse_host_threads_tag(tag)
+        if parsed_threads is not None:
+            sched, chunk = parsed_threads
+            if sched is None and chunk is None:
+                return _HOST_TAGS["threads"]()
+            return _HOST_TAGS["threads"](schedule=sched, chunk_size=chunk)
+        if tag in _HOST_TAGS:
+            return _HOST_TAGS[tag]()
     return parse_tag(tag)

@@ -234,6 +234,25 @@ class _ExprLoweringMixin:
                     return LIRVar(dim_name, self.vars_scope[dim_name])
             raise ValueError(f"Undefined variable {node.id!r} in @kernel")
 
+        if (
+            isinstance(node, ast.Subscript)
+            and isinstance(node.value, ast.Attribute)
+            and node.value.attr == "shape"
+            and isinstance(node.value.value, ast.Name)
+            and node.value.value.id in self.bufs_scope
+            and isinstance(node.slice, ast.Constant)
+            and isinstance(node.slice.value, int)
+            and not isinstance(node.slice.value, bool)
+        ):
+            bmeta = self.bufs_scope[node.value.value.id]
+            ax = node.slice.value
+            if -len(bmeta.shape) <= ax < len(bmeta.shape):
+                return bmeta.shape[ax]
+            raise ValueError(
+                f"Axis {ax} out of range for buffer {node.value.value.id!r} "
+                f"of rank {len(bmeta.shape)}"
+            )
+
         if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
             bname = node.value.id
             bmeta = self.bufs_scope.get(bname)
@@ -248,6 +267,21 @@ class _ExprLoweringMixin:
             )
 
         if isinstance(node, ast.Attribute):
+            if (
+                node.attr == "size"
+                and isinstance(node.value, ast.Attribute)
+                and node.value.attr == "dom"
+                and isinstance(node.value.value, ast.Name)
+                and node.value.value.id in self.bufs_scope
+            ):
+                bmeta = self.bufs_scope[node.value.value.id]
+                if len(bmeta.shape) == 1:
+                    return bmeta.shape[0]
+                raise ValueError(
+                    f"{node.value.value.id}.dom.size requires a 1D buffer; "
+                    f"use {node.value.value.id}.shape[axis] for "
+                    f"rank-{len(bmeta.shape)} buffers"
+                )
             if node.attr in ("real", "imag"):
                 inner = self._lower_expr(node.value, pre)
                 if inner.dtype.is_complex:

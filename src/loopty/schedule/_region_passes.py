@@ -524,12 +524,18 @@ class _ScheduleRegionMixin:
         self,
         loop: str | RegionHandle,
         *,
+        schedule: str | None = None,
+        chunk_size: int | None = None,
         contract: Any = None,
         waive_reason: str | None = None,
     ) -> Any:
         """Mark a write-disjoint outer non-affine loop parallel."""
         nxt = self._as_lir_schedule().parallelize_disjoint(
-            loop, contract=contract, waive_reason=waive_reason
+            loop,
+            schedule=schedule,
+            chunk_size=chunk_size,
+            contract=contract,
+            waive_reason=waive_reason,
         )
         return self._wrap_lir_schedule(nxt)
 
@@ -539,6 +545,7 @@ class _ScheduleRegionMixin:
         *,
         policy: str = "guided",
         chunk: int | None = None,
+        chunk_size: int | None = None,
         contract: Any = None,
         waive_reason: str | None = None,
     ) -> Any:
@@ -547,6 +554,7 @@ class _ScheduleRegionMixin:
             loop,
             policy=policy,
             chunk=chunk,
+            chunk_size=chunk_size,
             contract=contract,
             waive_reason=waive_reason,
         )

@@ -289,6 +289,9 @@ def cuda_arch_of(target: str | None) -> str:
 class HostThreads(UniqueTag):
     """A loop whose iterations run on the host's threads: ``Schedule.parallel``."""
 
+    schedule: str | None = None
+    chunk_size: int | None = None
+
 
 @tag_dataclass
 class HostLanes(UniqueTag):
@@ -412,7 +415,10 @@ def _host_pragma(codegen_state: Any, iname: str) -> str | None:
     """The OpenMP pragma before the loop over ``iname``, or ``None``."""
     kernel = codegen_state.kernel
     tags = kernel.inames[iname].tags if iname in kernel.inames else frozenset()
-    if any(isinstance(tag, HostThreads) for tag in tags):
+    host_threads_tag = next(
+        (tag for tag in tags if isinstance(tag, HostThreads)), None
+    )
+    if host_threads_tag is not None:
         lanes = _lanes_around(kernel, iname)
         if lanes:
             raise ValueError(
@@ -422,7 +428,17 @@ def _host_pragma(codegen_state: Any, iname: str) -> str | None:
                 "compiler would refuse the code. Put simd() on a loop inside "
                 "the threads' loop, or leave one of the two steps out"
             )
-        head = "omp parallel for"
+        sched = host_threads_tag.schedule
+        chunk = host_threads_tag.chunk_size
+        if sched is not None:
+            if chunk is not None:
+                head = f"omp parallel for schedule({sched}, {chunk})"
+            else:
+                head = f"omp parallel for schedule({sched})"
+        elif chunk is not None:
+            head = f"omp parallel for schedule(static, {chunk})"
+        else:
+            head = "omp parallel for"
     elif any(isinstance(tag, HostLanes) for tag in tags):
         head = "omp simd"
     else:
@@ -446,7 +462,7 @@ def _host_pragma(codegen_state: Any, iname: str) -> str | None:
             outside |= written
             reads_outside.update(insn.read_dependency_names())
     inside -= atomic_temps
-    if head == "omp parallel for":
+    if head.startswith("omp parallel for"):
         # An array temporary whose every write inside ``iname`` already indexes
         # by ``iname`` is thread-partitioned in shared storage; marking it
         # ``private(...)`` would duplicate an O(extent(iname)) VLA onto every

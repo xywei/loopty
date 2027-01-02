@@ -66,6 +66,22 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any, no_type_check
 
 if TYPE_CHECKING:
+    from loopty.pipeline.cost_partition import (
+        CostBalancedResult as CostBalancedResult,
+    )
+    from loopty.pipeline.cost_partition import (
+        CostChunk as CostChunk,
+    )
+    from loopty.pipeline.cost_partition import (
+        CostPartition as CostPartition,
+    )
+    from loopty.pipeline.cost_partition import (
+        partition_by_cost as partition_by_cost,
+    )
+    from loopty.pipeline.cost_partition import (
+        run_cost_balanced as run_cost_balanced,
+    )
+
     compact_dst_indices: Any
     compact_scatter_indices: Any
     compact_scatter_values: Any
@@ -95,6 +111,9 @@ __all__ = [
     "RADIX_BLOCK_SIZE",
     "SUPPORTED_KEY_DTYPE_NAMES",
     "SUPPORTED_PAYLOAD_DTYPE_NAMES",
+    "CostBalancedResult",
+    "CostChunk",
+    "CostPartition",
     "compact",
     "compact_bundle",
     "compact_dst_indices",
@@ -108,11 +127,13 @@ __all__ = [
     "exclusive_scan_plus_one",
     "extract_radix_digits",
     "mask_to_flags",
+    "partition_by_cost",
     "radix_block_histogram",
     "radix_block_positions",
     "radix_scan_histograms",
     "radix_sort_bundle",
     "radix_sort_pairs",
+    "run_cost_balanced",
     "scatter_indices_by_pos",
     "scatter_pairs",
     "schedule_compact_dst_indices",
@@ -1031,9 +1052,24 @@ def radix_sort_pairs(
     return ka, va
 
 
+_COST_PARTITION_EXPORTS: frozenset[str] = frozenset(
+    {
+        "CostBalancedResult",
+        "CostChunk",
+        "CostPartition",
+        "partition_by_cost",
+        "run_cost_balanced",
+    }
+)
+
+
 def __getattr__(name: str) -> Any:
     if name in _KERNEL_NAMES:
         return _sort_csr_kernels()[name]
+    if name in _COST_PARTITION_EXPORTS:
+        from loopty.pipeline import cost_partition
+
+        return getattr(cost_partition, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 

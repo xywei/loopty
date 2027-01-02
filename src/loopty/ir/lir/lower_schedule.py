@@ -557,7 +557,23 @@ class _MinimalSpecLowerer(_TermLowerer):
                 if gc is not None:
                     inner = (LIRIf(gc, inner, (), uniform=False),)
             tag = self.tags.get(iname, "")
-            parallel = tag in ("threads", "parallel", "omp")
+            parallel = False
+            schedule_policy: str | None = None
+            schedule_chunk: int | None = None
+            if tag in ("threads", "parallel", "omp"):
+                parallel = True
+            elif isinstance(tag, str) and tag.startswith("threads:"):
+                parts = tag.split(":")
+                if len(parts) in (2, 3) and parts[1] in (
+                    "static",
+                    "dynamic",
+                    "guided",
+                    "worksteal",
+                ):
+                    parallel = True
+                    schedule_policy = parts[1]
+                    if len(parts) == 3 and parts[2].isdigit():
+                        schedule_chunk = int(parts[2])
             lanes = 4 if tag in ("lanes", "simd", "vectorize", "vec") else 1
             unroll: int | None = None
             if tag == "unr":
@@ -578,6 +594,8 @@ class _MinimalSpecLowerer(_TermLowerer):
                     parallel=parallel,
                     unroll=unroll,
                     vector_lanes=lanes,
+                    schedule_policy=schedule_policy,
+                    schedule_chunk=schedule_chunk,
                 ),
             )
         return list(cur)

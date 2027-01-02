@@ -416,6 +416,63 @@ Run in order ABBA for seed 91 and BAAB for seed 92. Each cell is the
 median of the four [process medians](device-runs/prepared.csv) for one
 guard. The measurements exclude compilation and preparation.
 
+## OpenMP runtime schedules & cost-balanced chunking
+
+Ragged and variable-cost workloads (CSR rows with skewed degrees, adaptive tree
+leaves, variable-length sequences) suffer severe thread imbalance under static
+OpenMP partitioning. Loopty provides two complementary, soundness-checked tools:
+
+1. **Checked OpenMP runtime schedules (`schedule="static" | "dynamic" | "guided"`,
+   `chunk_size`):** Pass `schedule=` and optional `chunk_size=` directly to
+   `Schedule.parallel(...)` / `Schedule.parallelize(...)` (for polyhedral
+   `@kernel`s, keeping full ISL loop-carried dependence checks) or to
+   `LIRSchedule.parallelize_disjoint(...)` / `schedule_dynamic(...)` (for
+   non-polyhedral `@kernel(non_polyhedral=True)` loops, keeping structural
+   disjointness / contract verification):
+
+```python
+import numpy as np
+from loopty import Arr, Fin, Real, Schedule, dims, kernel
+
+(n,) = dims("n")
+
+@kernel
+def scale(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+    for i in y.dom:
+        y[i] = 2.0 * x[i] + 1.0
+
+fn = (
+    Schedule(scale, target="c")
+    .parallel(scale.i, schedule="guided", chunk_size=16)
+    .compile("c")
+)
+```
+
+2. **Compiled cost-balanced partitioning (`loopty.pipeline.cost_partition`,
+   also re-exported from `loopty.pipeline` and `loopty.stdlib.sort_csr`):**
+   `partition_by_cost(costs, n_chunks=...)` (or `max_cost_per_chunk=...`) uses
+   compiled Loopty prefix-sum and binary-search kernels (`cost_prefix_sum`,
+   `cost_search_boundaries`, `cost_greedy_boundaries`) with zero per-item Python
+   loops to partition `[0, N)` into verified disjoint `[start, end)` chunks
+   (`CostPartition` carrying a `lanky.ledger.Fact` proof of exact disjoint cover
+   and cost conservation). Use `part.offsets_array()` to drive a single compiled
+   OpenMP chunk loop with static scheduling and near-`1.0` load balance, or use
+   `run_cost_balanced(fn, costs, n_chunks=..., workers=...)` for multi-threaded
+   execution of GIL-releasing Loopty C99 kernels:
+
+```python
+import numpy as np
+from loopty.pipeline.cost_partition import partition_by_cost, run_cost_balanced
+
+row_costs = np.array([2048, 2048, 4, 4, 4, 4, 2048, 2048], dtype=np.int64)
+part = partition_by_cost(row_costs, n_chunks=4)
+assert part.imbalance_ratio < 1.05
+offsets = part.offsets_array()  # contiguous int64 [0, end_0, ..., N]
+
+run = run_cost_balanced(lambda s, e: int(row_costs[s:e].sum()), row_costs, n_chunks=4, workers=4)
+assert sum(run.results) == int(row_costs.sum())
+```
+
 ## Local arrays and stack-size protection
 
 Prefer `work = local(Fin[m], Fin[n + D + 2], Real)` for kernel-local arrays.

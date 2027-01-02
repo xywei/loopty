@@ -15,6 +15,7 @@ _SUBMODULES = frozenset(
         "arena",
         "blocks",
         "conditioning",
+        "cost_partition",
         "edge_scales",
         "effects",
         "execution",
@@ -51,6 +52,12 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     # conditioning
     "PipelineConditioning": ("loopty.pipeline.conditioning", "PipelineConditioning"),
     "ScaleEdge": ("loopty.pipeline.conditioning", "ScaleEdge"),
+    # cost_partition
+    "CostBalancedResult": ("loopty.pipeline.cost_partition", "CostBalancedResult"),
+    "CostChunk": ("loopty.pipeline.cost_partition", "CostChunk"),
+    "CostPartition": ("loopty.pipeline.cost_partition", "CostPartition"),
+    "partition_by_cost": ("loopty.pipeline.cost_partition", "partition_by_cost"),
+    "run_cost_balanced": ("loopty.pipeline.cost_partition", "run_cost_balanced"),
     # expr
     "_eval_dim_expr": ("loopty.pipeline.expr", "eval_dim_expr"),
     "eval_dim_expr": ("loopty.pipeline.expr", "eval_dim_expr"),
@@ -116,6 +123,9 @@ __all__ = [
     "CompiledCPipeline",
     "CompiledOpenCLPipeline",
     "CompiledPipeline",
+    "CostBalancedResult",
+    "CostChunk",
+    "CostPartition",
     "CudaPipelineDriver",
     "DynamicDimHook",
     "IndexView",
@@ -143,12 +153,14 @@ __all__ = [
     "copy",
     "emit_cuda_driver",
     "emit_wasm_pipeline_driver",
+    "partition_by_cost",
     "plan_wasm_arena",
     "proved_by_lean",
     "read",
     "release",
     "require",
     "retire",
+    "run_cost_balanced",
     "wait",
 ]
 
@@ -205,6 +217,21 @@ if TYPE_CHECKING:
     )
     from loopty.pipeline.conditioning import (
         ScaleEdge as ScaleEdge,
+    )
+    from loopty.pipeline.cost_partition import (
+        CostBalancedResult as CostBalancedResult,
+    )
+    from loopty.pipeline.cost_partition import (
+        CostChunk as CostChunk,
+    )
+    from loopty.pipeline.cost_partition import (
+        CostPartition as CostPartition,
+    )
+    from loopty.pipeline.cost_partition import (
+        partition_by_cost as partition_by_cost,
+    )
+    from loopty.pipeline.cost_partition import (
+        run_cost_balanced as run_cost_balanced,
     )
     from loopty.pipeline.native_drivers import (
         CompiledCPipeline as CompiledCPipeline,
