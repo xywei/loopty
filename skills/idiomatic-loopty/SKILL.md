@@ -57,6 +57,8 @@ loopty run row_offsets.py     # compile the schedule and compare it with the Num
 
    Then put the body back. If the broken kernel passes, the claim says too little.
 
+   `loopty check --teeth row_offsets.py` does more of this for you. It changes the kernel in small ways and lists the changes that each claim and each `test_*` function rejects. Read two parts of it: a claim marked `NO TEETH` rejected none of them, and `Blind spots` are wrong kernels that nothing in the file rejects.
+
 ### Read a failed check
 
 | What you see | What it means | What to do |

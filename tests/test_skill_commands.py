@@ -156,6 +156,14 @@ def test_the_claim_has_teeth(tmp_path, capsys) -> None:
     assert shown.strip() in capsys.readouterr().out
 
 
+def test_loopty_breaks_the_kernel_itself(tmp_path, capsys) -> None:
+    """Rule 5: every wrong kernel it makes of the example is rejected."""
+    assert main(["check", "--teeth", "--strict", _write(tmp_path)]) == 0
+    said = capsys.readouterr().out
+    assert "  teeth       row_offsets's postcondition" in said
+    assert "Blind spots" not in said
+
+
 def test_without_the_claim_the_same_mistake_passes(tmp_path, capsys) -> None:
     """Rule 1: a legal kernel that computes the wrong thing."""
     claim = ROW_OFFSETS[ROW_OFFSETS.index(" -> (\n") : ROW_OFFSETS.index('):\n    """')]
