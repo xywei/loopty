@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from loopty.backends.aot.runtime import AOTLibrary
+    from loopty.backends.verdict.record import Verdict
 
 _SHARED_LIB_SUFFIX: str = (
     ".dylib"
@@ -891,6 +892,9 @@ class AOTBuildArtifact:
     wasm_c_path: Path | None = None
     execution_verified: bool = False
     execution_output: str = ""
+    #: What the build assumes, trusts and has checked, and the file it is in.
+    verdict: Verdict | None = field(default=None, repr=False, compare=False)
+    verdict_path: Path | None = None
     _runtime_bounds_checkers: Mapping[str, Any] = field(
         default_factory=dict, repr=False, compare=False
     )

@@ -8,6 +8,11 @@ from dataclasses import dataclass
 from loopty.ir.lean_program import LeanProgram, _quoted
 from loopty.schedule.certificate.reader import _read, _said, _sites
 
+#: Lean's count of steps for each definition and theorem of a certificate. It stops at
+#: the same place on every machine. Lean's kernel, which checks the finished proof,
+#: counts none, so the seconds ``certify`` allows stay as a guard.
+HEARTBEATS = 4_000_000
+
 
 class NoRule(ValueError):
     """A step that no theorem covers yet, with the part that stops it."""
@@ -139,7 +144,7 @@ class Certificate:
         return "\n".join([
             "import Certify",
             "open Loopty",
-            "set_option maxHeartbeats 0",
+            f"set_option maxHeartbeats {HEARTBEATS}",
             f"/-- Sizes: {', '.join(self.source.sizes)}. -/",
             f"def source : Code :=\n{self.source.code}",
             f"def target : Code :=\n{self.target.code}",

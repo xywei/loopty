@@ -8,6 +8,27 @@ All notable changes to loopty are recorded here. The format follows
 
 ### Added
 
+- **A verdict beside every build (`loopty.backends.verdict`, `loopty verdict`)** (#1112):
+  - `build_library`, `build_binary`, `WasmModule.save` and the `save` of Wasm pipelines and CUDA pipeline drivers write `NAME.verdict.json`. It lists what the build assumes and who checks it, what is not proved, the libraries and tools that are trusted, and the evidence of each fact. `verdict_of(built)` gives the same for builds that write no file.
+  - `loopty verdict NAME` prints it, assumptions first. `loopty verdict NEW --against OLD` exits with 1 where the new build assumes or trusts more, or proves less.
+- **`--only PREFIX`** for `loopty run` and `loopty check`: one kernel of a file by name.
+  Each says what it left out, and lists the names there are where none matches (#1123).
+- **`loopty check --report json`** prints what checking each kernel cost, isl's questions
+  among it. This and `loopty check --only` are Lanky's and need a release after 0.19.0;
+  with an older one the command says so (#1123).
+- **A tolerance stated once on the kernel (`@kernel(within=..., tie_margin=..., bounds=...)`)** (#1114):
+  - `within` says how far each real number a kernel writes may be from its value in exact arithmetic. `tie_margin` says which numbers are a tie, where either answer of a comparison, an `argmin` or an `argmax` is right. `precision`, `quantize_storage`, `rewrite`, steps that regroup a sum, and every build are refused where they are not shown to keep to it. The refusal names the step that spends too much. `quantize` and fast math are always refused on such a kernel (**decided with intervals of fractions**, not checked by Lean).
+  - `precision(tol=...)` works as before, and is refused where it allows more than `within`. `precision("auto")` needs no `tol` on such a kernel.
+  - `Schedule.tolerance_report()` shows the bounds as written and as scheduled. `loopty.verify.allowed_answers.judge_answer` says whether a run returned an allowed answer (**numerically tested**).
+  - The new page [Say how close is close enough](docs/tolerance.md) works through nearest centres in `float32`.
+- **`loopty check --teeth FILE`** says which claims would also hold of a wrong kernel (#1108).
+  It makes small changes to the kernels of a file, such as a bound off by one or a term dropped,
+  and runs the checks again under each. A postcondition or a `test_*` function that rejects no
+  wrong kernel has no teeth. A wrong kernel that nothing rejects is listed as a blind spot.
+  `--budget` and `--seed` choose the changes, and `--strict` fails on a claim without teeth.
+  From Python, `loopty.verify.teeth.check_teeth(path)`. See `docs/teeth.md`.
+- **[What you can rely on](docs/trust.md)** (#1116): one page that says what is proved,
+  decided and tested, what is trusted, what is not claimed, and which holes we know of.
 - **Hostile proposers for every search entry point** (`tests/soundness/test_hostile_proposers.py`):
   - A random and a hostile move generator drive the search, tuning and advice code on five small kernels. The result must agree with plain Python on edge-case sizes, or loopty must refuse (**numerically tested**).
   - The Zen page states the rule: search may propose anything; only the checker accepts.
@@ -17,8 +38,29 @@ All notable changes to loopty are recorded here. The format follows
   pass, show that the claim has teeth), and what to do about each message. A test
   runs the example, and checks the names, commands and presets in the skill.
 
+### Changed
+
+- **Lean stops at a count of its steps, the same on every machine.** Each definition and
+  theorem of a certificate has 4,000,000 heartbeats, where a certificate had no limit but ten
+  minutes. One that uses them up is `not checked` and says so. An answer that only a clock
+  decided reads `timed out (machine-dependent)`, in `Schedule.certify()` and in
+  `right_value()` (#1123).
+
 ### Fixed
 
+- `right_value()` no longer reports that Lean disagrees with a value where Lean used up its
+  heartbeats and gave no answer (#1123).
+- **A kept answer stands only for what it was given to** (#1116):
+  - isl's answers are kept under the code of the fast paths too, which answer for isl.
+    Answers from before are asked again once.
+  - The compiled Lean files are made from the text they are kept under, and kept by the
+    exact build of Lean. They are not read from a directory that other users can write to,
+    and with the cache off no longer from a known place in `/tmp`.
+  - The compiled AVX-512 templates, the BLAS sweep driver, the fast call extension and the
+    WebAssembly modules are not loaded from a known place in `/tmp` either. The first two
+    are made again for another compiler or processor.
+  - `loopty run` gives no answer for a file that was edited while it ran.
+  - An array of Python objects has no digest. Its bytes are addresses.
 - **Searches that could return a wrong kernel**:
   - A `DispatchSchedule` now checks its fallback against the base schedule, as it did its branches. `specialize_when(fallback_transform=...)` and `crossover_dispatch` could return another kernel's fallback. A fallback that assumes more about the sizes than the base schedule is refused too, since its coverage certificate said it takes every size (**structural-checked** and **ISL-decided**).
   - `EGraphKernelResult.kernel` refuses a changed statement without a verified proof, also with `verify=False`, and so does a `Schedule` of the result or of its `.term`. Before, an unproved rewrite became a kernel; its `.term` can still be read.

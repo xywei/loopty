@@ -1040,6 +1040,7 @@ class CachedLIRCKernel(_CachedCKernelMixin):
         ragged_offsets_map = getattr(self, "_ragged_offsets_map", None)
         if ragged_offsets_map:
             clone._ragged_offsets_map = dict(ragged_offsets_map)
+        clone.__dict__["_built_from"] = self.__dict__.get("_built_from")
         return clone
 
     def checking_once(self, *names: str) -> CachedLIRCKernel:

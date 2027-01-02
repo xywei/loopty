@@ -17,6 +17,7 @@ _SUBMODULES = frozenset(
         "cooperative",
         "dataflow",
         "decided",
+        "edited",
         "exact_run",
         "execution_evidence",
         "faithful",

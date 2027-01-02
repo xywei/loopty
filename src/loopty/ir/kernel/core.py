@@ -401,6 +401,9 @@ class Kernel(
         *,
         uses: Any = (),
         non_polyhedral: bool = False,
+        within: float | None = None,
+        tie_margin: float | None = None,
+        bounds: Mapping[str, Any] | None = None,
         _origin: Kernel | None = None,
         _type_bindings: dict[DType, Any] | None = None,
         _const_values: dict[str, Any] | None = None,
@@ -420,6 +423,15 @@ class Kernel(
                 _annotation_locals = _capture_annotation_locals(fn, sys._getframe(1))
         super().__init__(fn, _annotation_locals=_annotation_locals)
         self._origin: Kernel | None = _origin
+        #: How far the kernel may be from its meaning in real numbers, or ``None``.
+        self._tolerance: Any = None
+        if _origin is not None:
+            self._tolerance = _origin._tolerance
+        elif not (within is None and tie_margin is None and bounds is None):
+            from loopty.ir.tolerance import Tolerance
+
+            self._tolerance = Tolerance.of(within, tie_margin, bounds)
+            self._tolerance.check_names(inspect.signature(fn).parameters, fn.__name__)
         self._non_polyhedral: bool = (
             _origin._non_polyhedral if _origin is not None else non_polyhedral
         )
@@ -1009,6 +1021,9 @@ def kernel(
     *,
     uses: Any = (),
     non_polyhedral: bool = False,
+    within: float | None = None,
+    tie_margin: float | None = None,
+    bounds: Mapping[str, Any] | None = None,
 ) -> Kernel: ...
 
 
@@ -1019,6 +1034,9 @@ def kernel(
     *,
     uses: Any = (),
     non_polyhedral: bool = False,
+    within: float | None = None,
+    tie_margin: float | None = None,
+    bounds: Mapping[str, Any] | None = None,
 ) -> Callable[[Callable[..., Any]], Kernel]: ...
 
 
@@ -1028,6 +1046,9 @@ def kernel(
     *,
     uses: Any = (),
     non_polyhedral: bool = False,
+    within: float | None = None,
+    tie_margin: float | None = None,
+    bounds: Mapping[str, Any] | None = None,
 ) -> Any:
     """Decorate ``fn`` as a typed Loopty kernel running natively on NumPy.
 
@@ -1046,6 +1067,12 @@ def kernel(
           mathematically natural boundary (I/O-only params; declare temporaries
           as body locals ``tmp: Arr[...]``). Move tiling, tail peeling,
           batching, epilogues, and targets into :class:`~loopty.Schedule`.
+        - ``within=1e-6`` claims that each real number the kernel writes is that
+          close to its value in exact arithmetic. ``tie_margin=1e-6`` says that two
+          numbers that close are a tie, where either answer of a comparison or an
+          ``argmin`` is right. ``bounds={"x": (-1, 1)}`` is the range of the inputs
+          for both. ``precision``, ``quantize_storage`` and every build are refused
+          where they are not shown to keep the claim.
 
     Example::
 
@@ -1080,6 +1107,9 @@ def kernel(
                     function,
                     uses=theorems,
                     non_polyhedral=non_polyhedral,
+                    within=within,
+                    tie_margin=tie_margin,
+                    bounds=bounds,
                     _annotation_locals=locals_map,
                 )
             )
@@ -1096,6 +1126,9 @@ def kernel(
             fn,
             uses=uses,
             non_polyhedral=non_polyhedral,
+            within=within,
+            tie_margin=tie_margin,
+            bounds=bounds,
             _annotation_locals=locals_map,
         )
     )

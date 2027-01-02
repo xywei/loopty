@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import shutil
-import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -115,10 +114,10 @@ class WasmModule:
     def _ensure_wasm_file(self) -> Path:
         if self._wasm_cache_path is not None and self._wasm_cache_path.exists():
             return self._wasm_cache_path
+        from loopty.backends.disk_cache import own_directory
+
         digest = hashlib.sha256(self.wasm_bytes).hexdigest()[:16]
-        cache_dir = Path(tempfile.gettempdir()) / "loopty_wasm_cache"
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        path = cache_dir / f"mod_{digest}.wasm"
+        path = own_directory() / f"mod_{digest}.wasm"
         if not path.exists():
             tmp = path.with_suffix(".tmp")
             tmp.write_bytes(self.wasm_bytes)
@@ -192,8 +191,13 @@ class WasmModule:
             'globs = ["**/*.wasm"]\nfallthrough = true\n'
         )
 
-    def save(self, dir_path: str | Path, *, name: str | None = None) -> dict[str, Path]:
-        """Write ``<name>.wasm``, ``.mjs``, ``.worker.js``, and ``wrangler.toml``."""
+    def save(
+        self, dir_path: str | Path, *, name: str | None = None, verdict: bool = True
+    ) -> dict[str, Path]:
+        """Write ``<name>.wasm``, ``.mjs``, ``.worker.js``, and ``wrangler.toml``.
+
+        ``<name>.verdict.json`` is written with them, unless ``verdict`` is ``False``.
+        """
         out_dir = Path(dir_path)
         out_dir.mkdir(parents=True, exist_ok=True)
         if name is None:
@@ -211,12 +215,21 @@ class WasmModule:
         wrangler_path.write_text(
             self.emit_wrangler_toml(name=name.replace("_", "-"), main=worker_path.name)
         )
-        return {
+        saved = {
             "wasm": wasm_path,
             "mjs": mjs_path,
             "worker": worker_path,
             "wrangler": wrangler_path,
         }
+        if verdict:
+            from loopty.backends.verdict.gather import verdict_of, write_beside
+
+            _, path = write_beside(
+                lambda: verdict_of(self), out_dir, name, [wasm_path, mjs_path]
+            )
+            if path is not None:
+                saved["verdict"] = path
+        return saved
 
 
 class WasmCompiled:
@@ -290,7 +303,9 @@ def compile_wasm(
         flags = (f"-O{opt_level}", *(["-ffast-math"] * use_fast_math))
         flags += ("-mrelaxed-simd",) * relaxed_simd
         before = _cross_checks(items, flags)
-    return WasmModule(
+    from loopty.backends.verdict.gather import remember
+
+    made = WasmModule(
         wasm_bytes=wasm_bytes,
         c_source=c_source,
         exports=exports,
@@ -308,6 +323,7 @@ def compile_wasm(
         _kernels=kernels,
         _before_first=before,
     )
+    return remember(made, *(_unwrap_sched_or_kernel(obj) for _, obj in items))
 
 
 def _cross_checks(

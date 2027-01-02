@@ -52,6 +52,7 @@ from loopty.schedule.certificate import (
     _sites,
     _text,
 )
+from loopty.schedule.certificate.types import HEARTBEATS
 from loopty.schedule.rewrites import Added, Rewrite
 
 if TYPE_CHECKING:
@@ -347,7 +348,7 @@ class RemapCertificate:
             "import Certify",
             "import Remap",
             "open Loopty",
-            "set_option maxHeartbeats 0",
+            f"set_option maxHeartbeats {HEARTBEATS}",
             f"/-- Sizes: {', '.join(self.source.sizes)}. -/",
             f"def source : Code :=\n{self.source.code}",
             f"def target : Code :=\n{self.target.code}",
@@ -806,7 +807,7 @@ class BatchCertificate:
                 "import Certify",
                 "import Batch",
                 "open Loopty",
-                "set_option maxHeartbeats 0",
+                f"set_option maxHeartbeats {HEARTBEATS}",
                 f"/-- Old sizes: {', '.join(self.source.sizes)}; "
                 f"new sizes: {', '.join(self.target.sizes)}. -/",
                 f"def source : Code :=\n{self.source.code}",

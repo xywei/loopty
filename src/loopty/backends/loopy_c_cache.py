@@ -303,7 +303,7 @@ class CachedLoopyCKernel(_CachedCKernelMixin):
             )
         else:
             new_contract = self._contract.checking_once(target_names)
-        return CachedLoopyCKernel(
+        clone = CachedLoopyCKernel(
             name=self.name,
             c_source=self.c_source,
             shared=self._shared,
@@ -328,6 +328,8 @@ class CachedLoopyCKernel(_CachedCKernelMixin):
             call_gate=self._call_gate,
             diagnostics=self.diagnostics,
         )
+        clone.__dict__["_built_from"] = self.__dict__.get("_built_from")
+        return clone
 
     def _run_slow_validation(
         self,
@@ -690,6 +692,11 @@ def compile_loopy_c_cached(
     )
     cv_fn = getattr(getattr(schedule, "_source", None), "_effective_const_values", None)
     const_values = dict(cv_fn() or {}) if callable(cv_fn) else {}
+
+    if check_soundness:
+        from loopty.verify.tolerance_claim import check_claim
+
+        check_claim(schedule)  # here too, since kept code is returned first
 
     artifact_key: Any = None
     if cache and not _cache_disabled():
