@@ -12,6 +12,7 @@ Verbs:
 - ``loopty doctor``: tries the compilers and OpenCL devices here for known faults.
 - ``loopty skill [--zen]``: prints the bundled ``idiomatic-loopty`` agent skill
   (or The Zen of Loopty).
+- ``loopty verdict NAME``: prints what a build assumes, or compares two builds.
 - ``loopty install-skill``: installs the bundled skill for coding agents.
 
 ``RunVerb`` is registered under ``lanky.verbs`` so ``lanky run`` and
@@ -22,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -305,6 +307,10 @@ def _report_duplicates(claims: _Claims) -> bool:
     return bool(duplicated)
 
 
+class _NoSuchKernel(LookupError):
+    """``loopty run --only PREFIX`` names no kernel of the file."""
+
+
 class RunVerb:
     """The ``run`` subcommand, registered with lanky under ``lanky.verbs``."""
 
@@ -351,12 +357,23 @@ class RunVerb:
             ),
         )
 
+        parser.add_argument(
+            "--only",
+            default=None,
+            metavar="PREFIX",
+            help="run only the kernels and schedules whose name starts with PREFIX",
+        )
+
     def run(self, args: Any, /) -> int:
         from loopty.verify.edited import answered
-        found = answered(args.file, lambda: self._establish(args))
+        try:
+            found = answered(args.file, lambda: self._establish(args))
+        except _NoSuchKernel as exc:
+            print(f"loopty run: {exc}")
+            return 2
         return 1 if found is None else self._report(args, *found)
 
-    def _establish(self, args: Any) -> tuple[Any, _Claims, int]:
+    def _establish(self, args: Any) -> tuple[Any, _Claims, int, list[str]]:
         from lanky.check import import_path
         from lanky.ledger import Ledger
         from lanky.plugins import registry
@@ -374,6 +391,17 @@ class RunVerb:
         before = len(registry.objects)
         module = import_path(args.file)
         schedules, kernels = collect(module, registry.objects[before:])
+        left_out: list[str] = []
+        if (only := getattr(args, "only", None)) is not None:
+            names = list(dict.fromkeys(map(_name_of, [*schedules, *kernels])))
+            left_out = [name for name in names if not (only and name.startswith(only))]
+            if len(left_out) == len(names):
+                raise _NoSuchKernel(
+                    f"{args.file} has no kernel whose name starts with {only!r}; "
+                    f"it has {', '.join(names) or 'no kernels at all'}"
+                )
+            schedules = [s for s in schedules if _name_of(s) not in left_out]
+            kernels = [k for k in kernels if _name_of(k) not in left_out]
 
         scheduled = {id(_kernel_of(s)) for s in schedules}
         unscheduled = 0
@@ -471,9 +499,12 @@ class RunVerb:
                 getattr(fact.term, "lean_obligation", None)
             ):
                 ledger.add(prove(fact))
-        return ledger, claims, failures
+        return ledger, claims, failures, left_out
 
-    def _report(self, args: Any, ledger: Any, claims: _Claims, failures: int) -> int:
+    def _report(
+        self, args: Any, ledger: Any, claims: _Claims, failures: int,
+        left_out: list[str],
+    ) -> int:
         from lanky.cli import refutation_lines, report_raised
         from lanky.ledger import Status
         if len(ledger):
@@ -500,6 +531,9 @@ class RunVerb:
             print(f"REFUTED {fact.owner} at {fact.where}: {fact.statement}")
             for line in refutation_lines(fact):
                 print(f"  {line}")
+        if left_out:
+            print()
+            print(f"--only left out: {', '.join(left_out)}")
         return 1 if refuted or failures or duplicated else 0
 
     __call__ = run
@@ -567,6 +601,20 @@ def build_parser() -> argparse.ArgumentParser:
     check_p.add_argument("--json", dest="json_out", help="write the ledger as JSON")
     check_p.add_argument(
         "--verbose", action="store_true", help="say why an oracle was skipped"
+    )
+    check_p.add_argument(
+        "--only",
+        default=None,
+        metavar="PREFIX",
+        help="check only the kernels and claims whose name starts with PREFIX, and "
+        "what they use (as lanky check does)",
+    )
+    check_p.add_argument(
+        "--report",
+        choices=("json",),
+        default=None,
+        help="print what checking each kernel and claim cost, as JSON and nothing "
+        "else (as lanky check does)",
     )
     for flag, help_s in (
         (
@@ -811,36 +859,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="overwrite existing skill files if their contents differ",
     )
 
-    cache_p = verbs.add_parser(
-        "cache",
-        help="inspect or clear Loopty's persistent on-disk cache",
-    )
-    cache_sub = cache_p.add_subparsers(dest="cache_action")
-    cache_stats_p = cache_sub.add_parser(
-        "stats", help="show persistent disk cache location, sizes, and entry counts"
-    )
-    cache_stats_p.add_argument(
-        "--json", action="store_true", help="print stats as JSON"
-    )
-    cache_clear_p = cache_sub.add_parser(
-        "clear", help="remove cached binaries, emitted code, ISL verdicts, and builds"
-    )
-    cache_clear_p.add_argument(
-        "--tier",
-        action="append",
-        choices=(
-            "builds", "native_libs", "emitted_code", "isl_verdicts",
-            "checked_kernels", "compiler_checks", "isa_simd", "blas_sweep",
-        ),
-        default=None,
-        help="specific tier(s) to clear (repeatable; default: all tiers)",
-    )
-    cache_clear_p.add_argument(
-        "--json", action="store_true", help="print clear summary as JSON"
-    )
+    from loopty.backends import disk_cache
     from loopty.backends.aot.wheel import _register_cli_subparser
+    from loopty.backends.verdict import command
 
+    disk_cache.add_parser(verbs)
     _register_cli_subparser(verbs)
+    command.add_parser(verbs)
     return parser
 
 
@@ -848,6 +873,17 @@ def check(args: Any) -> int:
     """Run ``lanky check`` on the file, so that one ledger covers both halves."""
     from lanky.cli import CheckVerb
 
+    only, report = getattr(args, "only", None), getattr(args, "report", None)
+    for flag, value in (("--only", only), ("--report", report)):
+        if value is not None and getattr(args, "teeth", False):
+            print(f"loopty check: {flag} does not go with --teeth")
+            return 2
+        if value is not None and not _lanky_takes(flag):
+            print(
+                f"loopty check: {flag} needs a newer Lanky than the one installed; "
+                "upgrade it with: pip install --upgrade lanky"
+            )
+            return 2
     if (answer := _teeth_command.run(args)) is not None:
         return answer
     code = CheckVerb().run(
@@ -859,11 +895,23 @@ def check(args: Any) -> int:
             show_lean=getattr(args, "show_lean", None),
             proofs=getattr(args, "proofs", None),
             steps=getattr(args, "steps", None),
+            only=only,
+            report=report,
         )
     )
     for hint in idiom_hints(Path(args.file)):
-        print(hint)
+        # the report is the only thing on standard output
+        print(hint, file=sys.stderr if report is not None else None)
     return code
+
+
+def _lanky_takes(flag: str) -> bool:
+    """Whether the ``lanky check`` installed here has ``flag``."""
+    from lanky.cli import CheckVerb
+
+    parser = argparse.ArgumentParser(add_help=False)
+    CheckVerb().add_arguments(parser)
+    return flag in parser._option_string_actions
 
 
 def version_line() -> str:
@@ -1395,6 +1443,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 0
     from loopty.backends.aot.wheel import _cli_aot_wheel_build
+    from loopty.backends.verdict import command
 
     dispatch = {
         "run": RunVerb().run,
@@ -1405,6 +1454,7 @@ def main(argv: list[str] | None = None) -> int:
         "install-skill": install_skill,
         "cache": cache,
         "doctor": doctor,
+        "verdict": command.run,
         "aot-wheel-build": _cli_aot_wheel_build,
     }
     return dispatch.get(args.verb, check)(args)

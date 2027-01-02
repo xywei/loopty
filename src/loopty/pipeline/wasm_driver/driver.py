@@ -362,7 +362,9 @@ def compile_pipeline_wasm(
     )
     all_exports: dict[str, Any] = {entry_name: entry_sig, **wmod.exports}
     wmod.exports[entry_name] = entry_sig
-    return WasmPipelineModule(
+    from loopty.backends.verdict.gather import remember
+
+    built = WasmPipelineModule(
         wasm_bytes=wmod.wasm_bytes, c_source=wmod.c_source,
         driver_c_source=driver_c_source, arena_layout=layout,
         entry_name=entry_name, exports=all_exports,
@@ -372,3 +374,4 @@ def compile_pipeline_wasm(
         _size_hints=merged_sizes, _pipeline=pipeline,
         check_contract=check_contract,
     )
+    return remember(built, pipeline)

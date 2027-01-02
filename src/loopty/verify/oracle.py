@@ -822,6 +822,10 @@ class IslOracle:
         """``"decision-procedure"``: complete for the fragment, not a kernel."""
         return TRUST_CLASS
 
+    def limits(self) -> dict[str, int]:
+        """What one question may use, for ``lanky check --report json``: no clock."""
+        return {"operations_per_query": default_isl_max_ops()}
+
     def can_establish(self, fact: Any) -> bool:
         """Can this oracle decide ``fact``? It settles any claim, one way or another."""
         if isinstance(fact, Claim):

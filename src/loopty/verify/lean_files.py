@@ -61,6 +61,15 @@ class Checked:
     version: str
 
 
+#: The label of an answer that a clock decided: another machine may give another.
+TIMED_OUT = "timed out (machine-dependent)"
+
+
+def out_of_heartbeats(said: str) -> bool:
+    """Whether Lean stopped at its own count of steps, the same on every machine."""
+    return "(deterministic) timeout" in said
+
+
 def directory() -> Path:
     """Where the Lean files are, in an install or in a checkout."""
     here = Path(__file__).resolve()
@@ -162,12 +171,13 @@ def _compiled(lean: str, version: str, modules: tuple[str, ...]) -> Path:
 
 
 def check(
-    text: str, *, modules: tuple[str, ...] = VALUES, timeout: float = 60
+    text: str, *, modules: tuple[str, ...] = VALUES, timeout: float = 300
 ) -> Checked:
     """Give ``text`` to Lean.
 
     Raises :class:`LeanMissing` where Lean cannot run, and
-    :class:`subprocess.TimeoutExpired` after ``timeout`` seconds.
+    :class:`subprocess.TimeoutExpired` after ``timeout`` seconds. Lean stops
+    first at its heartbeats, unless the machine is slow (:func:`out_of_heartbeats`).
     """
     lean, version = find_lean()
     path = _compiled(lean, version, modules)

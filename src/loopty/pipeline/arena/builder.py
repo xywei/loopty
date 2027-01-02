@@ -125,7 +125,10 @@ def compile_pipeline(
         built._unplanned = functools.partial(
             _build_pipeline, pipeline, sizes=None, planned=False, **options
         )
-    return built
+    from loopty.backends.verdict.gather import remember
+
+    compiler = _find_c_compiler() if target == "c" else ""
+    return remember(built, pipeline, compiler=compiler)
 
 
 def _build_pipeline(

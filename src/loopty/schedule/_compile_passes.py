@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from loopty import _lazy_module
 from loopty.schedule.helpers import (
     UnbuildableSchedule,
+    _from_schedule,
     _joined,
     _refuse_compiled_fallback_if_options_dropped,
     _unbuildable_fix_hint,
@@ -116,7 +117,7 @@ class _ScheduleCompileMixin:
                     lowering=self._resolve_c_ozaki_lowering()
                 )
                 ozaki.basis = basis
-                return ozaki
+                return _from_schedule(ozaki, self)
             elif getattr(self._source, "is_generic", False):
                 inner = PolymorphicCompiled(self, queue)
             elif self._workgroup_plan is not None and self._target == "opencl":
@@ -146,7 +147,7 @@ class _ScheduleCompileMixin:
             )
         from loopty.schedule.split_complex import taking_arguments
 
-        return taking_arguments(inner, self)
+        return _from_schedule(taking_arguments(inner, self), self)
 
     def compile(
         self,
@@ -333,7 +334,7 @@ class _ScheduleCompileMixin:
                 from loopty.schedule.split_complex import taking_arguments
 
                 compiled_inner = taking_arguments(compiled_inner, sched)
-            return compiled_inner
+            return _from_schedule(compiled_inner, sched)
 
         def _try_lir_c_cached() -> Any:
             from loopty.backends.c_cache import compile_lir_c_cached
@@ -547,7 +548,7 @@ class _ScheduleCompileMixin:
                         extra_flags=extra_flags,
                     )
                     ozaki.basis = basis
-                    return ozaki
+                    return _from_schedule(ozaki, self)
             from loopty.backends.native_c import compile_native_c
             from loopty.schedule.split_complex import taking_arguments
 
@@ -567,7 +568,7 @@ class _ScheduleCompileMixin:
                 backend=backend,
                 diagnostics=diagnostics,
             )
-            return taking_arguments(compiled, self)
+            return _from_schedule(taking_arguments(compiled, self), self)
 
     def launch(
         self,

@@ -309,6 +309,7 @@ If you proved the conditions yourself, leave the checks out with
 breaks one can then read or write outside your arrays. The list still says `checked`,
 because it describes the calls with checks.
 
-See also [Can your claim fail?](teeth.md), [Lean checks](lean-checks.md), [The Lean checker](lean-meaning.md),
+See also [The verdict of a build](verdict.md),
+[Can your claim fail?](teeth.md), [Lean checks](lean-checks.md), [The Lean checker](lean-meaning.md),
 [Transform contracts](contracts.md), [CPU builds & SIMD](host.md), and
 [AOT libraries & peer backends](aot.md).

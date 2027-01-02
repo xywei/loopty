@@ -96,6 +96,7 @@ Two recipes can produce the same iteration order through different steps. [Compa
 | Would my claim also hold of a wrong kernel? | [Can your claim fail?](teeth.md) |
 | What is proved, what is tested, and what do I have to trust? | [What you can rely on](trust.md) |
 | How do `CheckedCallGate`, `lanky` proof witnesses, `PrecisionBudget`, `lint_numerics`, and Lean checks guarantee soundness? | [Soundness, precision & numerics](verification-and-numerics.md) and [Lean checks](lean-checks.md) |
+| What does my build assume, and did that grow since the last one? | [The verdict of a build](verdict.md) |
 | How far may a result be from the real value, and what is right at a tie? | [Say how close is close enough](tolerance.md) |
 | Which occurrence of a value do I mean? | [Select an expression](selection.md) |
 | When should a copy exist? | [Plan a movement](movement.md) |

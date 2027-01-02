@@ -470,6 +470,7 @@ class NativeCKernel(_NativeCInvocationMixin):
         clone._unit = self._unit
         clone.diagnostics = self.diagnostics
         clone._record_telemetry = self._record_telemetry
+        clone.__dict__["_built_from"] = self.__dict__.get("_built_from")
         return clone
 
     def checking_once(self, *names: str) -> NativeCKernel:

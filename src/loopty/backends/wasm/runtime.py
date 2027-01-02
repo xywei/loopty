@@ -195,8 +195,13 @@ class WasmModule:
             'globs = ["**/*.wasm"]\nfallthrough = true\n'
         )
 
-    def save(self, dir_path: str | Path, *, name: str | None = None) -> dict[str, Path]:
-        """Write ``<name>.wasm``, ``.mjs``, ``.worker.js``, and ``wrangler.toml``."""
+    def save(
+        self, dir_path: str | Path, *, name: str | None = None, verdict: bool = True
+    ) -> dict[str, Path]:
+        """Write ``<name>.wasm``, ``.mjs``, ``.worker.js``, and ``wrangler.toml``.
+
+        ``<name>.verdict.json`` is written with them, unless ``verdict`` is ``False``.
+        """
         out_dir = Path(dir_path)
         out_dir.mkdir(parents=True, exist_ok=True)
         if name is None:
@@ -214,12 +219,21 @@ class WasmModule:
         wrangler_path.write_text(
             self.emit_wrangler_toml(name=name.replace("_", "-"), main=worker_path.name)
         )
-        return {
+        saved = {
             "wasm": wasm_path,
             "mjs": mjs_path,
             "worker": worker_path,
             "wrangler": wrangler_path,
         }
+        if verdict:
+            from loopty.backends.verdict.gather import verdict_of, write_beside
+
+            _, path = write_beside(
+                lambda: verdict_of(self), out_dir, name, [wasm_path, mjs_path]
+            )
+            if path is not None:
+                saved["verdict"] = path
+        return saved
 
 
 class WasmCompiled:
@@ -307,7 +321,9 @@ def compile_wasm(
         flags = (f"-O{opt_level}", *(["-ffast-math"] * use_fast_math))
         flags += ("-mrelaxed-simd",) * relaxed_simd
         before = _cross_checks(items, flags)
-    return WasmModule(
+    from loopty.backends.verdict.gather import remember
+
+    made = WasmModule(
         wasm_bytes=wasm_bytes,
         c_source=c_source,
         exports=exports,
@@ -326,6 +342,7 @@ def compile_wasm(
         _before_first=before,
         _call_checks=calls,
     )
+    return remember(made, *(_unwrap_sched_or_kernel(obj) for _, obj in items))
 
 
 def _cross_checks(

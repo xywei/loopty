@@ -796,7 +796,7 @@ def right_value(
     inputs: Mapping[str, Any],
     *,
     lean: bool = True,
-    timeout: float = 120,
+    timeout: float = 600,
 ) -> RightValue:
     """The right value of ``kernel`` on ``inputs``, proved where Lean can.
 
@@ -825,7 +825,9 @@ def right_value(
         except lean_files.LeanMissing as exc:
             why = str(exc)
         except subprocess.TimeoutExpired:
-            why = f"it took more than {timeout:g} s"
+            why = f"Lean {lean_files.TIMED_OUT} after {timeout:g} s"
+        if checked is not None and lean_files.out_of_heartbeats(checked.said):
+            why, checked = "Lean used up its heartbeats, so it gave no verdict", None
         if checked is not None and not checked.accepted:
             raise LeanDisagrees(
                 f"Lean does not accept the value of {asked.name} that loopty "
@@ -896,7 +898,7 @@ def judge_runs(
     *,
     flags: Mapping[str, Sequence[str]] | None = None,
     lean: bool | None = None,
-    timeout: float = 120,
+    timeout: float = 600,
 ) -> Verdicts:
     """Judge what several backends or compilers left in the arrays of ``kernel``.
 

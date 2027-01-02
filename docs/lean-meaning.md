@@ -217,13 +217,18 @@ Each step has one of four verdicts:
 | `certified` | Lean proved it for every size. |
 | `refused` | Lean did not prove the certificate. The reason names what is missing. |
 | `not certified` | No rule covers the step, or Lean's syntax cannot say the kernel. |
-| `not checked` | There is no `lean` on the path, or it did not finish in time. |
+| `not checked` | There is no `lean` on the path, or it did not finish. |
 
 [The table below](#every-transform) says which steps have a rule. A parallel loop has to
 be right without barriers. Also not certified are a step that changes the loop of a sum
 that is not written out, a sum whose skipped terms `expand_reduction` adds as zeros, and
 a fusion of kernels or another step that makes a kernel which computes something else.
 Such a kernel says what it is derived from, not which instances it runs.
+
+Lean stops at a count of its own steps, its heartbeats, and the reason then says that it
+used them up. That is the same on every machine. The seconds `certify(timeout=...)` allows
+are a last resort, and what they stop reads `timed out (machine-dependent)`: a faster
+machine may certify it.
 
 Lean takes a few seconds for a kernel with one or two statements, and up to a minute or
 more for ten. Only `certify()` starts it, so a build takes as long as before. The first
