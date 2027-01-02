@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from loopty.backends.cuda.arch import parse_cuda_sm, resolve_cuda_arch
+from loopty.backends.cuda.arch import CudaArchSpec, parse_cuda_sm, resolve_cuda_arch
 
 if TYPE_CHECKING:
     from loopty.diagnostics import DiagnosticsConfig, DiagnosticsInput
@@ -294,34 +294,51 @@ def contraction_flags(source: str, given: tuple[str, ...] = ()) -> tuple[str, ..
     return ("-fmad=false",) if exact and not says else ()
 
 
-def build_cubin(source: str, *, arch: str, nvcc: str = "nvcc",
+def build_cubin(source: str, *, arch: str | CudaArchSpec, nvcc: str = "nvcc",
                 include_dirs: tuple[Path, ...] = (),
                 extra_flags: tuple[str, ...] = (),
-                diagnostics: DiagnosticsInput = None) -> Build:
+                diagnostics: DiagnosticsInput = None,
+                compiler_hints: Sequence[Any] = ()) -> Build:
     """Compile ``source`` to a cubin for ``arch``, or return the kept build."""
     from loopty.backends.build_cache import _alone
     from loopty.diagnostics import resolve_diagnostics
+
+    eff_source = source
+    eff_extra = tuple(extra_flags)
+    if compiler_hints:
+        from loopty.ir.compiler_hints import (
+            apply_compiler_hints_to_source,
+            collect_compiler_hint_cflags,
+        )
+
+        eff_source = apply_compiler_hints_to_source(
+            eff_source, compiler_hints, target="cuda"
+        )
+        hint_flags = collect_compiler_hint_cflags(compiler_hints, target="cuda")
+        if hint_flags:
+            dedup_hints = tuple(f for f in hint_flags if f not in eff_extra)
+            eff_extra = (*eff_extra, *dedup_hints)
 
     diag_cfg = resolve_diagnostics(diagnostics)
     roots = tuple(Path(d).resolve() for d in include_dirs)
     nvcc_path = _program(nvcc, "CUDA compiler")
     ccbin, compat_flags = _select_host_compiler(nvcc_path)
-    compat = tuple(f for f in compat_flags if f not in extra_flags)
-    exact = contraction_flags(source, extra_flags)
+    compat = tuple(f for f in compat_flags if f not in eff_extra)
+    exact = contraction_flags(eff_source, eff_extra)
     arch_spec = resolve_cuda_arch(arch)
-    base_flags = _apply_cuda_diagnostic_flags(FLAGS, diag_cfg, extra_flags=extra_flags)
+    base_flags = _apply_cuda_diagnostic_flags(FLAGS, diag_cfg, extra_flags=eff_extra)
     flags = (
         *base_flags,
         *compat,
         *exact,
-        *extra_flags,
+        *eff_extra,
         arch_spec.nvcc_arch_flag,
         "-ccbin",
         ccbin,
         *(flag for root in roots for flag in ("-I", str(root))),
     )
     name = key(
-        source,
+        eff_source,
         flags,
         nvcc=nvcc_path,
         ccbin=ccbin,
@@ -346,7 +363,7 @@ def build_cubin(source: str, *, arch: str, nvcc: str = "nvcc",
     staging = Path(tempfile.mkdtemp(dir=parent, prefix=f".{name[:12]}-"))
     try:
         t0 = time.perf_counter()
-        (staging / "kernel.cu").write_text(source)
+        (staging / "kernel.cu").write_text(eff_source)
         command = (nvcc_path, *flags, "-o", str(staging / "kernel.cubin"),
                    str(staging / "kernel.cu"))
         done = subprocess.run(command, capture_output=True, text=True)
@@ -423,15 +440,10 @@ def build_kernel(
     if "arch" in kwargs:
         raise TypeError("build_kernel takes the architecture from the target")
     source = lp.generate_code_v2(t_unit).device_code()
-    if compiler_hints:
-        from loopty.ir.compiler_hints import (
-            apply_compiler_hints_to_source,
-            collect_compiler_hint_cflags,
-        )
-
-        source = apply_compiler_hints_to_source(source, compiler_hints, target="cuda")
-        hint_flags = collect_compiler_hint_cflags(compiler_hints, target="cuda")
-        if hint_flags:
-            extra = tuple(kwargs.get("extra_flags", ()))
-            kwargs["extra_flags"] = (*extra, *hint_flags)
-    return build_cubin(source, arch=arch, diagnostics=diagnostics, **kwargs)
+    return build_cubin(
+        source,
+        arch=arch,
+        diagnostics=diagnostics,
+        compiler_hints=compiler_hints,
+        **kwargs,
+    )

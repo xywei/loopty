@@ -82,14 +82,43 @@ class CudaArchSpec:
     default_roofline_profile: str = "generic_gpu"
 
     def __post_init__(self) -> None:
-        if _ARCH_RE.fullmatch(self.arch) is None:
-            raise ValueError(f"invalid CUDA architecture {self.arch!r}")
+        sm_num, parsed_major, parsed_minor, parsed_accel = _parse_arch_parts(self.arch)
+        if not self.family or not self.family.strip():
+            raise ValueError(f"CudaArchSpec.family must be non-empty for {self.arch!r}")
+        if not self.min_ptx_isa or not self.min_ptx_isa.strip():
+            raise ValueError(
+                f"CudaArchSpec.min_ptx_isa must be non-empty for {self.arch!r}"
+            )
         if self.sm_major <= 0 or self.sm_minor < 0:
             raise ValueError(
                 f"invalid SM compute capability ({self.sm_major}, {self.sm_minor})"
             )
+        if self.sm_major != parsed_major or self.sm_minor != parsed_minor:
+            raise ValueError(
+                f"CudaArchSpec {self.arch!r} (sm_{sm_num}) does not match "
+                f"sm_major={self.sm_major}, sm_minor={self.sm_minor}"
+            )
+        if bool(self.arch_accelerated) != parsed_accel:
+            raise ValueError(
+                f"CudaArchSpec {self.arch!r} "
+                f"arch_accelerated={self.arch_accelerated!r} "
+                f"conflicts with arch suffix (expected {parsed_accel!r})"
+            )
         if self.warp_size <= 0:
             raise ValueError(f"warp_size must be positive, got {self.warp_size}")
+        if self.max_smem_per_block_kb < 0:
+            raise ValueError(
+                f"max_smem_per_block_kb must be non-negative, got "
+                f"{self.max_smem_per_block_kb}"
+            )
+        if self.tmem_per_sm_kb < 0:
+            raise ValueError(
+                f"tmem_per_sm_kb must be non-negative, got {self.tmem_per_sm_kb}"
+            )
+        if self.registers_per_sm <= 0:
+            raise ValueError(
+                f"registers_per_sm must be positive, got {self.registers_per_sm}"
+            )
         if not isinstance(self.capabilities, frozenset):
             object.__setattr__(self, "capabilities", frozenset(self.capabilities))
         if not isinstance(self.tensor_core_families, tuple):
@@ -120,6 +149,60 @@ class CudaArchSpec:
         if cap in self.capabilities:
             return
         raise ValueError(_format_missing_capability(self, cap, context=context))
+
+    def supports_dtype(self, dtype: str) -> bool:
+        """Return ``True`` iff this architecture supports storage/compute ``dtype``."""
+        key = dtype.strip().lower()
+        if key in (
+            "fp64",
+            "float64",
+            "f64",
+            "double",
+            "fp32",
+            "float32",
+            "f32",
+            "float",
+        ):
+            return True
+        cap = _DTYPE_TO_CAPABILITY.get(key)
+        if cap is None:
+            raise ValueError(
+                f"unknown CUDA dtype {dtype!r}; expected one of fp64, fp32, tf32, "
+                "fp16, bf16, fp8_e4m3, fp8_e5m2, fp4_e2m1"
+            )
+        return self.supports(cap)
+
+
+_DTYPE_TO_CAPABILITY: Mapping[str, str] = MappingProxyType(
+    {
+        "tf32": "tf32",
+        "fp16": "fp16",
+        "float16": "fp16",
+        "f16": "fp16",
+        "half": "fp16",
+        "__half": "fp16",
+        "fp16_fp32acc": "fp16",
+        "bf16": "bf16",
+        "bfloat16": "bf16",
+        "__nv_bfloat16": "bf16",
+        "bf16_fp32acc": "bf16",
+        "fp8": "fp8_e4m3",
+        "fp8_e4m3": "fp8_e4m3",
+        "fp8_e4m3fn": "fp8_e4m3",
+        "float8_e4m3fn": "fp8_e4m3",
+        "__nv_fp8_e4m3": "fp8_e4m3",
+        "fp8_e4m3_scaled": "fp8_e4m3",
+        "fp8_e5m2": "fp8_e5m2",
+        "float8_e5m2": "fp8_e5m2",
+        "__nv_fp8_e5m2": "fp8_e5m2",
+        "fp4": "fp4_e2m1",
+        "nvfp4": "fp4_e2m1",
+        "fp4_e2m1": "fp4_e2m1",
+        "float4_e2m1fn": "fp4_e2m1",
+        "__nv_fp4_e2m1": "fp4_e2m1",
+        "nvfp4_scaled": "fp4_e2m1",
+    }
+)
 
 
 def _format_missing_capability(

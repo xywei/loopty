@@ -68,6 +68,11 @@ def emit_decode_fp16_gqa_cuda(
     validate_in("n_warps", n_warps, (2, 4, 8))
 
     out_spec = resolve_out_dtype(out_dtype)
+    if out_spec.name in ("float16", "bfloat16"):
+        arch_spec.require(
+            "bf16" if out_spec.name == "bfloat16" else "fp16",
+            context=f"decode_fp16_gqa (out_dtype={out_spec.name})",
+        )
     extra_hdr = (
         f"{out_spec.header}\n"
         if out_spec.header and out_spec.header != in_spec.header

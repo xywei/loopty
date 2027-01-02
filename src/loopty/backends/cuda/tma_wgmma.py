@@ -352,7 +352,16 @@ def emit_fa3_wgmma_cuda(
         )
 
     in_spec = resolve_half_dtype(dtype, context="FA3 WGMMA")
+    arch_spec.require(
+        "bf16" if in_spec.name == "bfloat16" else "fp16",
+        context=f"fa3_wgmma ({in_spec.name})",
+    )
     out_spec = resolve_out_dtype(out_dtype)
+    if out_spec.name in ("float16", "bfloat16"):
+        arch_spec.require(
+            "bf16" if out_spec.name == "bfloat16" else "fp16",
+            context=f"fa3_wgmma (out_dtype={out_spec.name})",
+        )
     extra_hdr = (
         f"{out_spec.header}\n"
         if out_spec.header and out_spec.header != in_spec.header

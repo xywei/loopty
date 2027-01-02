@@ -11,6 +11,7 @@ import numbers
 import os
 import re
 import shutil
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -103,12 +104,20 @@ _DTYPE_ALIASES: dict[str, str] = {
     "bfloat16": "bfloat16",
     "__nv_bfloat16": "bfloat16",
     "__bf16": "bfloat16",
+    "fp8_e4m3": "float8_e4m3fn",
     "fp8_e4m3fn": "float8_e4m3fn",
     "f8_e4m3fn": "float8_e4m3fn",
     "float8_e4m3fn": "float8_e4m3fn",
+    "__nv_fp8_e4m3": "float8_e4m3fn",
     "fp8_e5m2": "float8_e5m2",
     "f8_e5m2": "float8_e5m2",
     "float8_e5m2": "float8_e5m2",
+    "__nv_fp8_e5m2": "float8_e5m2",
+    "fp4": "float4_e2m1fn",
+    "nvfp4": "float4_e2m1fn",
+    "fp4_e2m1": "float4_e2m1fn",
+    "float4_e2m1fn": "float4_e2m1fn",
+    "__nv_fp4_e2m1": "float4_e2m1fn",
     "fp16": "float16",
     "f16": "float16",
     "half": "float16",
@@ -331,6 +340,7 @@ class CompiledCudaKernel:
         compile_now: bool = False,
         nvcc: str = "nvcc",
         extra_flags: tuple[str, ...] = (),
+        compiler_hints: Sequence[Any] = (),
     ) -> None:
         if not isinstance(emitted, EmittedCudaKernel):
             raise TypeError(
@@ -341,6 +351,20 @@ class CompiledCudaKernel:
         self.default_n_splits = int(default_n_splits)
         self._nvcc = nvcc
         self._extra_flags = tuple(extra_flags)
+        self._compiler_hints: tuple[Any, ...] = tuple(compiler_hints)
+        self._source: str = emitted.source
+        if self._compiler_hints:
+            from loopty.ir.compiler_hints import (
+                apply_compiler_hints_to_source,
+                resolve_compiler_hint,
+            )
+
+            self._compiler_hints = tuple(
+                resolve_compiler_hint(h) for h in self._compiler_hints
+            )
+            self._source = apply_compiler_hints_to_source(
+                emitted.source, self._compiler_hints, target="cuda"
+            )
         self._build: Build | None = None
         self._stats_cache: dict[str | None, PtxasStats] = {}
         self._driver_module: ctypes.c_void_p | None = None
@@ -349,9 +373,25 @@ class CompiledCudaKernel:
         if compile_now:
             self.compile()
 
+    def _effective_symbol(self, base_symbol: str) -> str:
+        """Resolve ``base_symbol`` after applying any CUDA symbol-naming hints."""
+        if not self._compiler_hints:
+            return base_symbol
+        from loopty.ir.compiler_hints import (
+            apply_compiler_hints_to_source,
+            extract_cuda_global_symbol,
+        )
+
+        probe = apply_compiler_hints_to_source(
+            f'extern "C" __global__ void {base_symbol}()',
+            self._compiler_hints,
+            target="cuda",
+        )
+        return extract_cuda_global_symbol(probe) or base_symbol
+
     @property
     def name(self) -> str:
-        return self.emitted.name
+        return self._effective_symbol(self.emitted.name)
 
     @property
     def arch(self) -> str:
@@ -359,7 +399,11 @@ class CompiledCudaKernel:
 
     @property
     def source(self) -> str:
-        return self.emitted.source
+        return self._source
+
+    @property
+    def compiler_hints(self) -> tuple[Any, ...]:
+        return self._compiler_hints
 
     @property
     def template(self) -> str:
@@ -388,6 +432,7 @@ class CompiledCudaKernel:
                 arch=self.emitted.arch,
                 nvcc=eff_nvcc,
                 extra_flags=(*inc_flags, *user_flags),
+                compiler_hints=self._compiler_hints,
             )
         return self._build
 
@@ -482,10 +527,15 @@ class CompiledCudaKernel:
             return
         meta = self.emitted.metadata
         if self.template == "decode_fp16_gqa":
-            self._ensure_loaded(str(meta["stage1_name"]), self.emitted.smem_bytes)
-            self._ensure_loaded(str(meta["stage2_name"]), 0)
+            self._ensure_loaded(
+                self._effective_symbol(str(meta["stage1_name"])),
+                self.emitted.smem_bytes,
+            )
+            self._ensure_loaded(
+                self._effective_symbol(str(meta["stage2_name"])), 0
+            )
             return
-        self._ensure_loaded(self.emitted.name, self.emitted.smem_bytes)
+        self._ensure_loaded(self.name, self.emitted.smem_bytes)
 
     def launch_raw(
         self,
@@ -571,7 +621,7 @@ class CompiledCudaKernel:
             _size(self.name, "n_kv", n_kv),
         )
         self.launch_raw(
-            self.emitted.name,
+            self.name,
             ((n_q + block_r - 1) // block_r, batch * n_q_heads, 1),
             self.emitted.block_dim,
             c_args,
@@ -635,7 +685,7 @@ class CompiledCudaKernel:
         out_ptr = _cptr(self.name, "out", out, meta.get("out_dtype", "float32"))
         sink_ptr = _cptr(self.name, "sink", sink, "float32")
         self.launch_raw(
-            str(meta["stage1_name"]),
+            self._effective_symbol(str(meta["stage1_name"])),
             (splits, n_kv_heads, batch),
             self.emitted.block_dim,
             (
@@ -653,7 +703,7 @@ class CompiledCudaKernel:
         )
         s2_block = tuple(int(x) for x in meta["stage2_block_dim"])
         self.launch_raw(
-            str(meta["stage2_name"]),
+            self._effective_symbol(str(meta["stage2_name"])),
             (n_q_heads, batch, 1),
             (s2_block[0], s2_block[1], s2_block[2]),
             (
@@ -714,7 +764,7 @@ class CompiledCudaKernel:
                 )
             )
         self.launch_raw(
-            self.emitted.name,
+            self.name,
             (
                 (n_dim + block_n - 1) // block_n,
                 (m_dim + block_m - 1) // block_m,
@@ -790,6 +840,7 @@ def compile_emitted_cuda(
     compile_now: bool = False,
     nvcc: str = "nvcc",
     extra_flags: tuple[str, ...] = (),
+    compiler_hints: Sequence[Any] = (),
 ) -> CompiledCudaKernel:
     """Convenience constructor returning a :class:`CompiledCudaKernel`."""
     return CompiledCudaKernel(
@@ -798,4 +849,5 @@ def compile_emitted_cuda(
         compile_now=compile_now,
         nvcc=nvcc,
         extra_flags=extra_flags,
+        compiler_hints=compiler_hints,
     )

@@ -80,14 +80,23 @@ def _shfl_xor_preamble(preamble_info: Any) -> Any:
         )
 
 
-#: Declarative mapping from CUDA C++ storage typename to
+#: Declarative mapping from CUDA C++ storage/vector typename to
 #: ``(required_capability, preamble_key, include_directive)``.
 _CUDA_TYPE_HEADERS: tuple[tuple[str, str, str, str], ...] = (
     ("__half", "fp16", "00_loopty_cuda_fp16", "#include <cuda_fp16.h>"),
+    ("half", "fp16", "00_loopty_cuda_fp16", "#include <cuda_fp16.h>"),
+    ("__half2", "fp16", "00_loopty_cuda_fp16", "#include <cuda_fp16.h>"),
     ("__nv_bfloat16", "bf16", "00_loopty_cuda_bf16", "#include <cuda_bf16.h>"),
+    ("__nv_bfloat162", "bf16", "00_loopty_cuda_bf16", "#include <cuda_bf16.h>"),
     ("__nv_fp8_e4m3", "fp8_e4m3", "00_loopty_cuda_fp8", "#include <cuda_fp8.h>"),
+    ("__nv_fp8x2_e4m3", "fp8_e4m3", "00_loopty_cuda_fp8", "#include <cuda_fp8.h>"),
+    ("__nv_fp8x4_e4m3", "fp8_e4m3", "00_loopty_cuda_fp8", "#include <cuda_fp8.h>"),
     ("__nv_fp8_e5m2", "fp8_e5m2", "00_loopty_cuda_fp8", "#include <cuda_fp8.h>"),
+    ("__nv_fp8x2_e5m2", "fp8_e5m2", "00_loopty_cuda_fp8", "#include <cuda_fp8.h>"),
+    ("__nv_fp8x4_e5m2", "fp8_e5m2", "00_loopty_cuda_fp8", "#include <cuda_fp8.h>"),
     ("__nv_fp4_e2m1", "fp4_e2m1", "00_loopty_cuda_fp4", "#include <cuda_fp4.h>"),
+    ("__nv_fp4x2_e2m1", "fp4_e2m1", "00_loopty_cuda_fp4", "#include <cuda_fp4.h>"),
+    ("__nv_fp4x4_e2m1", "fp4_e2m1", "00_loopty_cuda_fp4", "#include <cuda_fp4.h>"),
 )
 
 #: Capabilities that affect CUDA dtype registry entries.
@@ -121,7 +130,20 @@ def _half_type_headers(preamble_info: Any) -> Any:
         for dtype in preamble_info.seen_dtypes
     }
     arch_ref = getattr(target, "arch_spec", getattr(target, "arch", "sm_80"))
-    yield from cuda_type_headers_for_names(arch_ref, names)
+    required_headers = cuda_type_headers_for_names(arch_ref, names)
+    existing = tuple(
+        (str(k), str(code))
+        for k, code in getattr(preamble_info.kernel, "preambles", ())
+    )
+    for key, include in required_headers:
+        inc_keys = [k for k, code in existing if include in code]
+        if inc_keys:
+            first_inc_key = min(inc_keys)
+            # Safe to skip emitting a duplicate include iff no earlier preamble
+            # precedes the one that already supplies ``include``.
+            if not any(k < first_inc_key for k, _ in existing):
+                continue
+        yield (key, include)
 
 
 def vector_load_preamble() -> tuple[str, str]:
@@ -196,7 +218,7 @@ def detect_cuda_arch(device: int = 0) -> str:
     without a CUDA GPU or driver.
     """
     try:
-        import cuda.core as core
+        import cuda.core as core  # pyright: ignore[reportMissingImports]
 
         dev = core.Device(device)
         cap = dev.compute_capability
