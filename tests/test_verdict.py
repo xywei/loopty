@@ -214,6 +214,35 @@ def test_an_undecided_access_is_listed_and_so_is_its_waiver() -> None:
     assert entry["accepted"] == "the caller sorts idx"
 
 
+def test_it_lists_the_ranges_that_a_tolerance_takes_as_given() -> None:
+    def twice(**claim):
+        @kernel(**claim)
+        def double(x: Arr[Fin[n], Real], y: Arr[Fin[n], Real]):
+            for i in y.dom:
+                y[i] = 2 * x[i] + 0.1
+
+        return double
+
+    small = twice(within=1e-6, bounds={"x": (-1, 1)})
+    for built in (small, Schedule(small, target="c").compile_c()):
+        found = _kernel(verdict_of(built))
+        given = _by_id(found["assumes"])
+        assert given["range:x"]["condition"] == "-1.0 <= x <= 1.0"
+        assert given["range:x"]["checked_by"] == "nobody"
+        assert given["rounding"]["checked_by"] == "nobody"
+        assert _by_id(found["facts"])[f"within:{small.qualname}"]["tier"] == "decided"
+    wide = twice(within=1e-6, bounds={"x": (-2, 2)})
+    assert any("2.0 <= x" in each
+               for each in _weaker(verdict_of(small), verdict_of(wide)))
+
+    tight = twice(within=1e-30, bounds={"x": (-1, 1)})
+    with waive(f"within:{tight.qualname}", reason="only a sketch"):
+        rough = Schedule(tight, target="c").compile_c()
+    entry = _by_id(_kernel(verdict_of(rough))["not_proved"])[f"within:{tight.qualname}"]
+    assert entry["needed"] is True
+    assert entry["accepted"] == "only a sketch"
+
+
 def test_a_waiver_made_after_the_build_is_not_said_of_it() -> None:
     built = Schedule(open_gather, target="c").compile()
     (entry,) = _kernel(verdict_of(built))["not_proved"]

@@ -260,6 +260,10 @@ def _all_facts(parts: Parts) -> list[Any]:
         ]
     if "_step_texts" in getattr(parts.source, "__dict__", {}):
         found += parts.source.facts()
+    else:
+        from loopty.verify.tolerance_claim import claim_facts
+
+        found += claim_facts(parts.source)
     return list({fact.id: fact for fact in found}.values())
 
 
@@ -474,6 +478,7 @@ def _assumes(parts: Parts, checks: Checks) -> list[dict[str, Any]]:
             "condition": f"{guard.matrix_name} is {guard.parity}",
             "checked_by": checks.symmetry,
         })
+    out += _tolerance_takes(parts.source)
     arrays = [name for name, typ in types.items() if isinstance(typ, ArrType)]
     if len(arrays) > 1 and any(s.assignee.array in arrays for s in parts.term.stmts):
         out.append({
@@ -490,6 +495,29 @@ def _assumes(parts: Parts, checks: Checks) -> list[dict[str, Any]]:
             "checked_by": checks.arguments,
         })
     return out
+
+
+def _tolerance_takes(source: Any) -> Iterable[dict[str, Any]]:
+    """What the claim of ``@kernel(within=..., tie_margin=...)`` takes as given."""
+    from loopty.verify.tolerance_claim import bounds_of, has_claim
+
+    if not has_claim(source):
+        return
+    for name, (low, high) in (bounds_of(source) or {}).items():
+        yield {
+            "id": f"range:{name}",
+            "text": f"the values of {name} are finite and in [{low:g}, {high:g}], for "
+            "which the kernel states its tolerance",
+            "condition": f"{low!r} <= {name} <= {high!r}",
+            "checked_by": NOBODY,
+        }
+    yield {
+        "id": "rounding",
+        "text": "each operation rounds as its standard says, on which the tolerance of "
+        "the kernel rests",
+        "condition": "standard rounding",
+        "checked_by": NOBODY,
+    }
 
 
 #: Calls that become operators or moves in every target, and no call of a library.

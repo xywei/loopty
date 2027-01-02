@@ -154,8 +154,9 @@ require_no_weaker(before, now)  # raises VerdictWeaker where now is weaker
 - A verdict is loopty's own account. Nobody checks it independently. Loopty, isl, the
   compiler and the C library are trusted, which is why they are listed.
 - Facts are about indices, order and the steps of the schedule. How close a
-  floating-point result is to the exact one is not among them, unless a step states
-  a fact about it.
+  floating-point result is to the exact one is not among them, unless the kernel
+  [states a tolerance](tolerance.md) or a step states a fact about it. The ranges that
+  a tolerance is stated for are in `assumes`, and nobody checks them.
 - For a pipeline, loopty plans the memory that the stages share, and no oracle
   decides that plan. It is listed as not proved.
 - There is no verdict yet for `StageBundle` and `DispatchBundle`, MPI, adaptive
