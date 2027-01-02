@@ -159,6 +159,7 @@ class _KernelFactsMixin:
         assembled = (
             *self._applied(term, self._decided(term, tested)),
             faithful,
+            *self._tolerance_facts(),
         )
         if self._non_polyhedral:
             assembled = tuple(
@@ -169,6 +170,14 @@ class _KernelFactsMixin:
             )
         self._facts = known = assembled
         return known
+
+    def _tolerance_facts(self) -> tuple[Fact, ...]:
+        """What the kernel claims of its rounding, as it is written."""
+        if self._tolerance is None:
+            return ()
+        from loopty.verify.tolerance_claim import claim_facts
+
+        return claim_facts(self)
 
     def _applied(self, term: Term, facts: list[Fact]) -> list[Fact]:
         """``facts`` with what each cited theorem gives, after the postcondition."""

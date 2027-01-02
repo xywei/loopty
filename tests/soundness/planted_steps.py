@@ -446,7 +446,7 @@ NO_BUG_TO_PLANT: dict[str, str] = {
             "region", "region_lineage", "regions", "roofline",
             "scheduled_facts", "show_regions", "storage_facts",
             "strict_soundness", "suggest_optimizations", "to_aot_spec",
-            "verify_numerics", "waive", "wasm_arena_layout",
+            "tolerance_report", "verify_numerics", "waive", "wasm_arena_layout",
         ),
         _READS,
     ),

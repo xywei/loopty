@@ -14,6 +14,7 @@ BLOCK = re.compile(r"^```python\n(.*?)^```$", re.M | re.S)
 #: Each page, and how many blocks of it run at least.
 PAGES = {
     "README.md": 3, "docs/index.md": 2, "docs/layers.md": 1, "docs/derive.md": 9,
+    "docs/tolerance.md": 5,
     "docs/trust.md": 1,
 }
 
