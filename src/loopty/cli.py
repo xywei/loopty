@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from loopty import __version__
-from loopty._idioms import idiom_hints
+from loopty.diagnose.idioms import idiom_hints
 from loopty.verify.teeth import _command as _teeth_command
 
 __all__ = [
