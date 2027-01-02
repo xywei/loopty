@@ -652,6 +652,9 @@ NOTHING_TO_REFUTE: dict[str, str] = {
     "derive-bound":
         "intervals decide it for a function loopty knows; for a caller's function it "
         "is tested or assumed, so nothing a caller gives makes a decided one false",
+    **dict.fromkeys(("within", "tie-margin"),
+        "a claim that is not shown is assumed, and the step or the build is refused; "
+        "test_tolerance_claim.py plants steps that overspend and wrong answers"),
     "packed-rows":
         "made only where the formula was decided; test_packed_triangles.py plants a "
         "wrong sum of the rows, and the array then keeps its table of row starts",
@@ -694,6 +697,7 @@ UNREAD: dict[str, tuple[str, ...]] = {
     "verify/rewriting/equality.py:equality_facts": (),
     "verify/rewriting/structural.py:hoisted_facts": (),
     "verify/rewriting/structural.py:structural_facts": (),
+    "verify/tolerance_claim.py:claim_facts": ("within", "tie-margin"),
     "verify/typing/assemble.py:_settled_where": (),
     "verify/typing/calls.py:_argument_fact": (),
     "verify/upstream.py:facts": ("upstream",),

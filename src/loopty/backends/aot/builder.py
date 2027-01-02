@@ -43,6 +43,7 @@ from loopty.backends.aot.prepare import (
     _prepare_kernel,
     _PreparedKernel,
 )
+from loopty.backends.fast_math import refuse_fast_math_flags
 
 # ---------------------------------------------------------------------------
 # Public Builder Entrypoints: build_library & build_binary
@@ -106,6 +107,9 @@ def build_library(
 
     ext_mods = _normalize_external_modules(external_modules)
     specs = _normalize_kernel_specs(kernels, allow_empty=bool(ext_mods))
+    refuse_fast_math_flags(
+        ((each.source, each.name or "the kernel") for each in specs), extra_flags
+    )
     prepared: list[_PreparedKernel] = []
     seen_names: set[str] = set()
     for spec in specs:
@@ -555,6 +559,9 @@ def build_binary(
 
     ext_mods = _normalize_external_modules(external_modules)
     specs = _normalize_kernel_specs(kernels, allow_empty=bool(ext_mods))
+    refuse_fast_math_flags(
+        ((each.source, each.name or "the kernel") for each in specs), extra_flags
+    )
     prepared: list[_PreparedKernel] = []
     seen_names: set[str] = set()
     for spec in specs:

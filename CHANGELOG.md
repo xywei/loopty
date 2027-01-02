@@ -13,6 +13,17 @@ All notable changes to loopty are recorded here. The format follows
 - **`loopty check --report json`** prints what checking each kernel cost, isl's questions
   among it. This and `loopty check --only` are Lanky's and need a release after 0.19.0;
   with an older one the command says so (#1123).
+- **A tolerance stated once on the kernel (`@kernel(within=..., tie_margin=..., bounds=...)`)** (#1114):
+  - `within` says how far each real number a kernel writes may be from its value in exact arithmetic. `tie_margin` says which numbers are a tie, where either answer of a comparison, an `argmin` or an `argmax` is right. `precision`, `quantize_storage`, `rewrite`, steps that regroup a sum, and every build are refused where they are not shown to keep to it. The refusal names the step that spends too much. `quantize` and fast math are always refused on such a kernel (**decided with intervals of fractions**, not checked by Lean).
+  - `precision(tol=...)` works as before, and is refused where it allows more than `within`. `precision("auto")` needs no `tol` on such a kernel.
+  - `Schedule.tolerance_report()` shows the bounds as written and as scheduled. `loopty.verify.allowed_answers.judge_answer` says whether a run returned an allowed answer (**numerically tested**).
+  - The new page [Say how close is close enough](docs/tolerance.md) works through nearest centres in `float32`.
+- **`loopty check --teeth FILE`** says which claims would also hold of a wrong kernel (#1108).
+  It makes small changes to the kernels of a file, such as a bound off by one or a term dropped,
+  and runs the checks again under each. A postcondition or a `test_*` function that rejects no
+  wrong kernel has no teeth. A wrong kernel that nothing rejects is listed as a blind spot.
+  `--budget` and `--seed` choose the changes, and `--strict` fails on a claim without teeth.
+  From Python, `loopty.verify.teeth.check_teeth(path)`. See `docs/teeth.md`.
 - **[What you can rely on](docs/trust.md)** (#1116): one page that says what is proved,
   decided and tested, what is trusted, what is not claimed, and which holes we know of.
 - **Hostile proposers for every search entry point** (`tests/soundness/test_hostile_proposers.py`):

@@ -627,11 +627,18 @@ class _ScheduleRegionMixin:
         if getattr(self, "_pipeline", None) is not None:
             arena_mod = importlib.import_module("loopty.pipeline.arena")
             return arena_mod.emit_pipeline_c(self._pipeline, **kwargs)
+        from loopty.verify.tolerance_claim import check_claim
+
+        check_claim(self)
         return self._as_lir_schedule().emit_c(**kwargs)
 
     def to_aot_spec(self, **kwargs: Any) -> Any:
         """Package this schedule as an :class:`AOTKernelSpec`."""
         aot_mod = importlib.import_module("loopty.backends.aot")
+        if getattr(self, "_pipeline", None) is None:
+            from loopty.verify.tolerance_claim import check_claim
+
+            check_claim(self)
         if self._is_lir_backed():
             if getattr(self, "_origin_schedule", None) is not None:
                 return aot_mod.AOTKernelSpec(

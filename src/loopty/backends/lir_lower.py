@@ -436,7 +436,12 @@ def compile_lir_backed_schedule(
             f"compile(target={eff_target!r}): expected 'c', 'aot_native', or 'aot_wasm'"
         )
 
+    from loopty.backends.fast_math import refuse_fast_math_flags
+    from loopty.verify.tolerance_claim import check_claim
+
+    check_claim(sched)
     lir_sched = sched._lir_schedule
+    refuse_fast_math_flags([(sched, lir_sched.kernel.name)], extra_flags)
     eff_preset = preset
     if eff_target in ("aot_native", "aot_wasm") and eff_preset is None:
         eff_preset = eff_target

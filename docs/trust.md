@@ -93,7 +93,8 @@ A mistake in one of these can make a wrong answer look right.
   the kernel computes what you meant is a question for your tests, or for a
   [proof](right-values.md) of a small one.
 - **The last bits.** Some steps change how a sum is rounded. The ledger says within which
-  tolerance two runs agreed.
+  tolerance two runs agreed. A kernel can state its own, and what is right at a tie:
+  [Say how close is close enough](tolerance.md).
 - **OpenCL and CUDA text.** It is not compared with the schedule.
   [CUDA](cuda.md#what-is-not-checked-yet) lists more that is not checked.
 - **Device drivers**, and what a kernel does on a device that nobody ran it on.

@@ -134,6 +134,7 @@ def _prepare_stage_bundle_for_wheel(
         _param_specs_from_lir,
         _rename_lir_kernel,
     )
+    from loopty.backends.fast_math import refuse_fast_math_flags
     from loopty.ir.lir._foreign_c import (
         collect_foreign_calls,
         collect_foreign_cflags,
@@ -179,9 +180,12 @@ def _prepare_stage_bundle_for_wheel(
             seen_inc.add(inc)
             extra_includes.append(inc)
 
+    given_flags = (*stage_bundle._extra_flags, *(str(f) for f in extra_flags))
+    refuse_fast_math_flags(
+        ((entry.source, entry.export_name) for entry in entries), given_flags
+    )
     merged_cflags: list[str] = [
-        *stage_bundle._extra_flags,
-        *(str(f) for f in extra_flags),
+        *given_flags,
         *collect_foreign_cflags(all_foreign_specs),
     ]
     merged_links: list[str] = list(collect_foreign_link_flags(all_foreign_specs))
@@ -332,6 +336,7 @@ def _prepare_aot_spec_for_wheel(
         _normalize_link_lib,
         _prepare_kernel,
     )
+    from loopty.backends.fast_math import refuse_fast_math_flags
 
     eff_omp = spec.openmp if openmp_override is None else openmp_override
     eff_opt = spec.opt_level if opt_level_override is None else opt_level_override
@@ -343,6 +348,10 @@ def _prepare_aot_spec_for_wheel(
 
     ext_mods = _normalize_external_modules(spec.external_modules)
     kernel_specs = _normalize_kernel_specs(spec.kernels, allow_empty=bool(ext_mods))
+    refuse_fast_math_flags(
+        ((each.source, each.name or "the kernel") for each in kernel_specs),
+        (*spec.extra_flags, *extra_flags),
+    )
     prepared = []
     seen_names: set[str] = set()
     for kspec in kernel_specs:

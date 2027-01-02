@@ -125,9 +125,11 @@ GROUPS = {
     "Evidence & search": {
         "trust": "What you can rely on",
         "verification-and-numerics": "Soundness, precision & numerics",
+        "teeth": "Can your claim fail?",
         "lean-checks": "Lean checks",
         "lean-meaning": "The Lean checker",
         "right-values": "The right value",
+        "tolerance": "How close is close enough",
         "plan-models": "Models of shared memory",
         "reuse": "Reuse proof decisions",
         "egraphs": "E-graphs",

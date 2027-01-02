@@ -1,10 +1,12 @@
-"""The ``[idiom]`` lines ``loopty check`` prints under its ledger."""
+"""The hints ``loopty check`` prints on patterns ``docs/zen.md`` advises against."""
 
 from __future__ import annotations
 
 import ast
 from pathlib import Path
 from typing import Any
+
+__all__ = ["idiom_hints"]
 
 
 def _annotation_uses_scratch(node: Any) -> bool:

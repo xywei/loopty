@@ -3,7 +3,8 @@
 Verbs:
 - ``loopty run FILE``: imports the file, lowers its kernels through loopy, runs
   them on the requested target, and compares against the native numpy run.
-- ``loopty check FILE``: alias of ``lanky check FILE``.
+- ``loopty check FILE``: alias of ``lanky check FILE``. With ``--teeth``, breaks the
+  file's kernels in small ways and says which of its claims and tests notice.
 - ``loopty migrate FILE``: lifts a legacy Loopy/OpenCL/CUDA/Python/Julia kernel
   into verified Loopty.
 - ``loopty roofline FILE``: offline 3-layer hardware-pipe roofline analysis.
@@ -26,6 +27,8 @@ from pathlib import Path
 from typing import Any
 
 from loopty import __version__
+from loopty.diagnose.idioms import idiom_hints
+from loopty.verify.teeth import _command as _teeth_command
 
 __all__ = [
     "RunVerb",
@@ -632,6 +635,7 @@ def build_parser() -> argparse.ArgumentParser:
             flag, nargs="?", const="", default=None, metavar="TEXT", help=help_s
         )
 
+    _teeth_command.add_options(check_p)
     mig_p = verbs.add_parser(
         "migrate",
         help=(
@@ -891,16 +895,19 @@ def check(args: Any) -> int:
     """Run ``lanky check`` on the file, so that one ledger covers both halves."""
     from lanky.cli import CheckVerb
 
-    from loopty.diagnose.idioms import idiom_hints
-
     only, report = getattr(args, "only", None), getattr(args, "report", None)
     for flag, value in (("--only", only), ("--report", report)):
+        if value is not None and getattr(args, "teeth", False):
+            print(f"loopty check: {flag} does not go with --teeth")
+            return 2
         if value is not None and not _lanky_takes(flag):
             print(
                 f"loopty check: {flag} needs a newer Lanky than the one installed; "
                 "upgrade it with: pip install --upgrade lanky"
             )
             return 2
+    if (answer := _teeth_command.run(args)) is not None:
+        return answer
     code = CheckVerb().run(
         argparse.Namespace(
             file=args.file,

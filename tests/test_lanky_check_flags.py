@@ -89,6 +89,12 @@ def test_check_says_that_an_older_lanky_has_no_such_flag(
     assert cli.main(["check", str(file)]) == 0
 
 
+def test_the_flags_are_refused_with_teeth_rather_than_ignored(file, capsys) -> None:
+    for flags in (["--only", "double"], ["--report", "json"]):
+        assert cli.main(["check", "--teeth", *flags, str(file)]) == 2
+        assert f"{flags[0]} does not go with --teeth" in capsys.readouterr().out
+
+
 @newer_lanky
 def test_check_only_checks_one_kernel(file, capsys) -> None:
     assert cli.main(["check", "--only", "add", str(file)]) == 0
